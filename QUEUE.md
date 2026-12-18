@@ -13,9 +13,10 @@
   VMPal (app/MCP/AppleScript/CLI/SSH — что сработает), запуск VM, shell в госте, проверка shared folder `~/Downloads`, 7-Zip в госте, демонстрация copy in/out, `docs/VM.md`.
   Готово, когда: VM поднята с Маака, команда выполнена в госте, файл вынесен, `docs/VM.md` написан.
   Итог: путь — `vmpal` CLI / MCP `vmpal_*` + SSH `kirill@192.168.128.3`; stop/start, exec(--admin), cp in/out, скриншот проверены; `Z:\Downloads` = `~/Downloads`; 7-Zip 26.06 arm64; DNS гостя → 1.1.1.1 (fake-ip прокси Маака); Windows обновилась до 26300.10251.
-- **Q2. [in-progress] Данные: распаковка полной игры и дифф с демо** — Agent C.
+- **Q2. [done] Данные: распаковка полной игры и дифф с демо** — Agent C. Коммит «Q2: полная игра 1.05 — распаковка, JSON, дифф с демо».
   Ждёт `runtime/full-game/Knights of Honor + MOD.exe` (торрент, ~1.3 GiB). Определить тип установщика,.unpack, инвентарь, KAPB-паки → `extracted/full/`, дефы→JSON → `docs/data/json-full/`, рендер арта, дифф demo↔full (все таблицы), RU-тексты (EN↔RU), ответы на открытые вопросы из отчёта.
   Готово, когда: `extracted/full/` на месте, JSON полные, `reports/full-vs-demo.md` написан.
+  Итог: SFX — RAR5 m5:25, распаковал только `unar`; 24 пака (KAPB + `.pk1`), 30 570 файлов → `extracted/full/`; RUS 1.05 (Readme 01/25/07, exe 2007-01-24, StarForce снят); в раздаче два мода россыпью (мод «А» и World Scenario) — для ремейка берём только паки. JSON → `docs/data/json-full/` + `names_en_ru.json`; арт → `art/full/` (13 163 PNG). Из 20 открытых вопросов: 6 закрыто данными, 4 частично, 10 → Q23 (список — `reports/full-vs-demo.md` §10). Русская озвучка есть.
 
 ## M1 — данные и карта
 
@@ -57,7 +58,7 @@
 
 ## VM и калибровка
 
-- **Q23. [queued] Установка игры в VM + скриншоты + замеры** — после Q1+Q2: install в госте, проверка 1.05.1532 запускается, все экраны → `screenshots/ingame/`, 18 открытых вопросов → `docs/calibration.md` (что закрылось данными Q2, что замерами). Зависит: Q1, Q2.
+- **Q23. [queued] Установка игры в VM + скриншоты + замеры** — после Q1+Q2: install в госте, проверка 1.05.1532 запускается, все экраны → `screenshots/ingame/`, 18 открытых вопросов → `docs/calibration.md` (что закрылось данными Q2, что замерами). Вопросов в отчёте 20; что осталось для VM — `reports/full-vs-demo.md` §10; запускать ваниль (без россыпи `defs/` поверх `packs/`). Зависит: Q1, Q2.
 
 ## M7 — полировка
 

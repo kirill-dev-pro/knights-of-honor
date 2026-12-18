@@ -1,0 +1,105 @@
+{
+ "claims": {
+  "ai_claims": {
+   "war": {
+    "chance": "100",
+    "ai_no": {
+     "relation": "500"
+    },
+    "player_yes": {
+     "peace": "1"
+    },
+    "player_no": {
+     "relation": "-1000"
+    }
+   },
+   "peace": {
+    "chance": "80",
+    "ai_no": {
+     "relation": "500"
+    },
+    "player_yes": {
+     "relation": "500"
+    },
+    "player_no": {
+     "war": "1"
+    }
+   },
+   "nap": {
+    "chance": "65",
+    "ai_no": {
+     "relation": "500"
+    },
+    "player_yes": {
+     "relation": "500"
+    },
+    "player_no": {
+     "war": "1"
+    }
+   },
+   "alliance": {
+    "chance": "50",
+    "ai_no": {
+     "relation": "500"
+    },
+    "player_yes": {
+     "relation": "1000"
+    },
+    "player_no": {
+     "war": "1"
+    }
+   }
+  },
+  "player_claims": {
+   "war": {
+    "chance": "70",
+    "player_no": {
+     "peace": "1"
+    },
+    "ai_yes": {
+     "peace": "1"
+    },
+    "ai_no": {
+     "relation": "-500"
+    }
+   },
+   "peace": {
+    "chance": "70",
+    "player_no": {
+     "relation": "500"
+    },
+    "ai_yes": {
+     "relation": "-500"
+    },
+    "ai_no": {
+     "war": "1"
+    }
+   },
+   "nap": {
+    "chance": "70",
+    "player_no": {
+     "relation": "500"
+    },
+    "ai_yes": {
+     "relation": "-500"
+    },
+    "ai_no": {
+     "war": "1"
+    }
+   },
+   "alliance": {
+    "chance": "50",
+    "player_no": {
+     "relation": "1000"
+    },
+    "ai_yes": {
+     "relation": "-1000"
+    },
+    "ai_no": {
+     "war": "1"
+    }
+   }
+  }
+ },
+ "claims_source": "Defs/Misc/claim.in2"
+}

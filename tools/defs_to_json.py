@@ -32,8 +32,14 @@ from collections import OrderedDict, Counter
 # ---------------------------------------------------------------------------
 
 
+# 8-bit fallback for files that are neither UTF-16 nor UTF-8.  The English
+# demo uses cp1252; the Russian full game ("texts = 5.00.RUS" in
+# Texts/settings.ini) writes its 8-bit files in cp1251.  main() picks it.
+LEGACY_ENCODING = "cp1252"
+
+
 def read_text(path):
-    """Read a data file with a tolerant decoder (UTF-16 BOM, UTF-8, cp1252)."""
+    """Read a data file with a tolerant decoder (UTF-16 BOM, UTF-8, LEGACY_ENCODING)."""
     with open(path, "rb") as fh:
         raw = fh.read()
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
@@ -44,8 +50,20 @@ def read_text(path):
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
-            text = raw.decode("cp1252", "replace")
+            text = raw.decode(LEGACY_ENCODING, "replace")
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def detect_legacy_encoding(texts_dir):
+    """cp1251 when Texts/settings.ini says texts = ...RUS, else cp1252."""
+    sp = os.path.join(texts_dir, "settings.ini")
+    try:
+        with open(sp, "rb") as fh:
+            s = fh.read().decode("latin-1")
+    except OSError:
+        return "cp1252"
+    m = re.search(r"texts\s*=\s*([^\r\n]*)", s, re.I)
+    return "cp1251" if m and "RUS" in m.group(1).upper() else "cp1252"
 
 
 # ---------------------------------------------------------------------------
@@ -974,7 +992,11 @@ def build_constants(D, base):
     out["econst"].update(flat_constants(load_def(p)))
     p = os.path.join(D, "Misc", "relation.ini")
     out["relation_ini"] = OrderedDict([("_source", "Defs/Misc/relation.ini [constants]")])
-    out["relation_ini"].update(flat_constants(load_def(p)))
+    if os.path.exists(p):
+        out["relation_ini"].update(flat_constants(load_def(p)))
+    else:
+        # the retail 1.05 packs no longer ship relation.ini (econst.in2 is the live copy)
+        out["relation_ini"]["_absent"] = True
     inf = load_def(os.path.join(D, "Misc", "inflation.in2"))
     out["inflation"] = OrderedDict([
         ("_source", "Defs/Misc/inflation.in2"),
@@ -1209,8 +1231,10 @@ def build_map(M, T):
                   "Scotland or Bohemia in the High period (Texts/newsf/demo.ini), i.e. the "
                   "'1000' setup; all three setups ship in the data."),
         ("period_labels", labels),
-        ("demo_period_key", "1000"),
-        ("demo_playable_kingdoms", ["Scotland", "Bohemia"]),
+        # demo-only facts; the retail build has no Texts/newsf/demo.ini
+        ("demo_period_key", "1000" if T.source("demo", "playeurope_trailer") else None),
+        ("demo_playable_kingdoms",
+         ["Scotland", "Bohemia"] if T.source("demo", "playeurope_trailer") else None),
         ("realms", list(realms.values())),
         ("periods", periods),
         ("map_ini", OrderedDict(load_def(os.path.join(E, "map.ini")).child("map").kv)),
@@ -1235,6 +1259,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("extracted", help="extracted demo folder holding Defs/, Texts/, Maps/")
     ap.add_argument("--out", default=None, help="output folder for JSON files")
+    ap.add_argument("--encoding", default=None,
+                    help="8-bit fallback encoding (default: cp1251 if Texts/settings.ini "
+                         "says RUS, else cp1252)")
     a = ap.parse_args(argv)
     base = os.path.abspath(a.extracted)
     D = os.path.join(base, "Defs")
@@ -1246,6 +1273,9 @@ def main(argv=None):
     out = a.out or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "docs", "data", "json")
     os.makedirs(out, exist_ok=True)
+    global LEGACY_ENCODING
+    LEGACY_ENCODING = a.encoding or detect_legacy_encoding(Tdir)
+    print("8-bit fallback encoding:", LEGACY_ENCODING)
     T = Texts(Tdir)
     buildings = build_buildings(D, T, base)
     goods, advantages = build_goods_and_advantages(D, T, buildings)

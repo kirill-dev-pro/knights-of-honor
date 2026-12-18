@@ -1,0 +1,837 @@
+{
+ "quest_timers": {
+  "CQEPlague": {
+   "probability": 1,
+   "check_time": 1,
+   "spawn_time": 8,
+   "first_time": 8,
+   "gold_base": 100,
+   "gold_percent": 10
+  },
+  "CQEMarriage": {
+   "probability": 1,
+   "check_time": 1,
+   "spawn_time": 8,
+   "first_time": 60,
+   "gold_base": 100,
+   "gold_percent": 20
+  },
+  "CQELosingWar": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 45,
+   "first_time": 45
+  },
+  "CQGetRealm": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 30,
+   "init_time": 3,
+   "running_time": 15,
+   "first_time": 30,
+   "gold_base": 500,
+   "gold_percent": 20
+  },
+  "CQExiledKnight": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 30,
+   "init_time": 3,
+   "running_time": 10,
+   "first_time": 30
+  },
+  "CQEDowry": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 20,
+   "first_time": 20,
+   "gold_base": 200,
+   "gold_percent": 20,
+   "piety_base": 100,
+   "piety_percent": 20
+  },
+  "CQKillKing": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 30,
+   "init_time": 1,
+   "running_time": 7,
+   "first_time": 30,
+   "gold_base": 300,
+   "gold_percent": 20
+  },
+  "CQEMinorityPay": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 10,
+   "first_time": 10,
+   "gold_base": 100,
+   "gold_percent": 40
+  },
+  "CQERevolt": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 10,
+   "first_time": 10,
+   "gold_base": 200,
+   "gold_percent": 50,
+   "piety_base": 100,
+   "piety_percent": 10
+  },
+  "CQGrail": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 45,
+   "init_time": 3,
+   "running_time": 15,
+   "first_time": 45,
+   "piety_base": 200,
+   "piety_percent": 30
+  },
+  "CQReligionWar": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 40,
+   "init_time": 2,
+   "running_time": 12,
+   "first_time": 40,
+   "gold_base": 800,
+   "gold_percent": 20
+  },
+  "CQFamine": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 30,
+   "init_time": 1,
+   "running_time": 10,
+   "first_time": 30,
+   "gold_base": 8000,
+   "gold_percent": 0,
+   "piety_base": 500,
+   "piety_percent": 20
+  },
+  "CQEStopTrade": {
+   "probability": 20,
+   "check_time": 1,
+   "spawn_time": 15,
+   "first_time": 15
+  },
+  "CQEUniteRegion": {
+   "probability": 1000,
+   "check_time": 1,
+   "spawn_time": 0,
+   "first_time": 0
+  },
+  "CQEDiplomacyShift": {
+   "probability": 1000,
+   "check_time": 1,
+   "spawn_time": 0,
+   "first_time": 0
+  }
+ },
+ "quest_timers_source": "Defs/Quests/questinfo.ini",
+ "unite_events": [
+  {
+   "file": "Defs/Quests/unite_almohads.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "early",
+    "calc_for_kingdoms": [
+     "Zenata",
+     "Zirid",
+     "Cordoba"
+    ]
+   },
+   "conditions": {
+    "has_realms": [
+     "Fez",
+     "Oran",
+     "Al Djazair",
+     "Tunisia",
+     "Tangiers",
+     "Granada",
+     "Andalucia"
+    ],
+    "religion_is": [
+     "muslim"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Almohads",
+    "add_gold": 5000,
+    "join_realms": [
+     "Marakesh",
+     "Toledo",
+     "Valencia"
+    ],
+    "change_flag": 985859,
+    "change_politcolor": 119
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_aragon.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "early",
+    "calc_for_kingdoms": "Spain"
+   },
+   "conditions": {
+    "has_realms": [
+     "Sardenia",
+     "Valencia"
+    ],
+    "religion_is": [
+     "catholic"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Aragon",
+    "join_realms": [
+     "Sicily"
+    ],
+    "add_gold": 5000,
+    "change_flag": 854286,
+    "change_politcolor": 198,
+    "relation_1": {
+     "with_kingdom": "Cordoba",
+     "delta": -500,
+     "stance": 1
+    }
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_bulgaria.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": [
+     "late",
+     "high",
+     "early"
+    ],
+    "calc_for_kingdoms": [
+     "Bdin",
+     "Dobrudzha",
+     "Turnovo"
+    ]
+   },
+   "conditions": {
+    "has_realms": [
+     "Bdin",
+     "Moesia",
+     "Karvuna"
+    ],
+    "kingdoms_not_exist": [
+     "Bulgaria",
+     "Dobrudzha",
+     "Turnovo",
+     "Bdin",
+     "Moesia",
+     "Karvuna"
+    ],
+    "religion_is": [
+     "Ortodox",
+     "Catholic"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Bulgaria",
+    "rename_kingdom_type": "Empire",
+    "rename_king_title": "Tzar",
+    "rename_queen_title": "Tzarina",
+    "join_realms": [
+     "Macedonia"
+    ],
+    "add_gold": 10000,
+    "change_flag": 917770,
+    "change_politcolor": 153,
+    "relation_1": {
+     "with_kingdom": "Serbia",
+     "delta": -200
+    }
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_burgundy.ini",
+   "info": {
+    "event_id": "event_unite_fr",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "early",
+    "calc_for_kingdoms": "Burgundy"
+   },
+   "conditions": {
+    "has_realms": [
+     "Auvergne",
+     "Alsace"
+    ]
+   },
+   "reward": {
+    "add_gold": 5000,
+    "join_realms": [
+     "Flanders",
+     "Lorraine"
+    ]
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_byzantia.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "high",
+    "calc_for_kingdoms": [
+     "Epir",
+     "Nicaea",
+     "Trebizond"
+    ],
+    "religion_is": "othodox"
+   },
+   "conditions": {
+    "has_realms": [
+     "Epirus",
+     "Hellas",
+     "Solun",
+     "Thrace",
+     "Nicaea",
+     "Anatolia",
+     "Antalya",
+     "Trebizond"
+    ],
+    "kingdoms_not_exist": [
+     "Saloniki",
+     "Athens",
+     "Latins"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Byzantia",
+    "add_gold": 20000,
+    "add_piety": 1000,
+    "add_books": 500,
+    "add_power": 3,
+    "join_realms": [
+     "Cyprus",
+     "Cappadocia",
+     "Rum",
+     "Kilikia",
+     "Crete"
+    ],
+    "change_flag": 984337,
+    "change_politcolor": 48
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_england.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "early",
+    "calc_for_kingdoms": "Normandy"
+   },
+   "conditions": {
+    "has_realms": [
+     "Kent",
+     "Cornwall",
+     "Anglia",
+     "Mercia"
+    ],
+    "kingdoms_not_exist": [
+     "Wessex",
+     "Anglia"
+    ],
+    "religion_is": [
+     "Catholic"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "England",
+    "rename_king": "William",
+    "rename_kingdom_type": "Kingdom",
+    "rename_king_title": "King",
+    "rename_queen_title": "Queen",
+    "join_realms": [
+     "Kent",
+     "Cornwall",
+     "Anglia",
+     "Mercia",
+     "York"
+    ],
+    "add_gold": 10000,
+    "change_flag": 984074,
+    "change_politcolor": 1,
+    "relation_1": {
+     "with_kingdom": "France",
+     "delta": -500,
+     "stance": 1
+    }
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_france.ini",
+   "info": {
+    "event_id": "event_unite_fr",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "late",
+    "calc_for_kingdoms": "France",
+    "religion_is": "catholic"
+   },
+   "conditions": {
+    "has_realms": [
+     "Acquitaine",
+     "Burgundy",
+     "Flanders"
+    ],
+    "kingdoms_not_exist": [
+     "Burgundy"
+    ]
+   },
+   "reward": {
+    "add_gold": 5000,
+    "add_power": 1,
+    "join_realms": [
+     "Bretagne",
+     "Provence"
+    ]
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_germany.ini",
+   "info": {
+    "event_id": "event_unite_fr",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "late",
+    "calc_for_kingdoms": "Germany",
+    "religion_is": "catholic"
+   },
+   "conditions": {
+    "has_realms": [
+     "Frieseland",
+     "Tyrolia",
+     "Franconia"
+    ]
+   },
+   "reward": {
+    "add_gold": 5000,
+    "add_power": 2,
+    "join_realms": [
+     "Hannover",
+     "Brandenburg",
+     "Pfalz"
+    ]
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_golden horde.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "early",
+    "calc_for_kingdoms": "Khazars"
+   },
+   "conditions": {
+    "has_realms": [
+     "Perjaslavl",
+     "Voronezh",
+     "Yedisan",
+     "Crimea"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Golden Horde",
+    "add_gold": 5000,
+    "change_flag": 920585,
+    "change_politcolor": 255
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_ireland.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": [
+     "early",
+     "late"
+    ],
+    "calc_for_kingdoms": [
+     "Ulster",
+     "Leinster",
+     "Munster"
+    ]
+   },
+   "conditions": {
+    "has_realms": [
+     "Ulster",
+     "Leinster",
+     "Munster"
+    ],
+    "kingdoms_not_exist": [
+     "Ulster",
+     "Leinster",
+     "Munster"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Ireland",
+    "add_gold": 7500,
+    "change_flag": 131340,
+    "change_politcolor": 161
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_italy.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "late",
+    "calc_for_kingdoms": [
+     "Tuscany",
+     "Savoy",
+     "Lombardy"
+    ],
+    "religion_is": "catholic"
+   },
+   "conditions": {
+    "has_realms": [
+     "Tuscany",
+     "Savoy",
+     "Lombardy"
+    ],
+    "kingdoms_not_exist": [
+     "Tuscany",
+     "Savoy",
+     "Lombardy"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Italy",
+    "add_gold": 5000,
+    "add_power": 1,
+    "join_realms": [
+     "Corsica"
+    ],
+    "change_flag": 590091,
+    "change_politcolor": 141,
+    "relation_1": {
+     "with_kingdom": "Genoa",
+     "delta": -300,
+     "stance": 1
+    }
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_ottomans.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "high",
+    "calc_for_kingdoms": "Seljuks",
+    "religion_is": "muslim"
+   },
+   "conditions": {
+    "has_realms": [
+     "Kilikia",
+     "Trebizond",
+     "Antioch"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Ottomans",
+    "add_gold": 5000,
+    "add_power": 1,
+    "join_realms": [
+     "Sinope",
+     "Anatolia",
+     "Antalya"
+    ],
+    "change_flag": 986391,
+    "change_politcolor": 255
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_russia.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": [
+     "late",
+     "high",
+     "early"
+    ],
+    "calc_for_kingdoms": [
+     "Novgorod",
+     "Suzdal",
+     "Kazan",
+     "Muscovy",
+     "Kiev",
+     "Ryazan",
+     "Ukraine"
+    ]
+   },
+   "conditions": {
+    "has_realms": [
+     "Novgorod",
+     "Tver",
+     "Vladimir",
+     "Kazan",
+     "Muscovy",
+     "Ryazan",
+     "Chernigov",
+     "Kiev",
+     "Voronezh",
+     "Saratov",
+     "Smolensk"
+    ],
+    "religion_is": [
+     "Ortodox"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Russia",
+    "join_realms": [
+     "Nyland",
+     "Olonets",
+     "Karelia",
+     "Vladimir",
+     "Polotsk",
+     "Volgograd",
+     "Lugansk",
+     "Perjaslavl",
+     "Yedisan",
+     "Lviv",
+     "Turov"
+    ],
+    "add_gold": 20000,
+    "add_piety": 100,
+    "add_books": 500,
+    "add_power": 2,
+    "relation_1": {
+     "with_kingdom": "Khazars",
+     "delta": -500,
+     "stance": 1
+    }
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_scotland.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "early",
+    "calc_for_kingdoms": [
+     "Highlands",
+     "Lothian"
+    ]
+   },
+   "conditions": {
+    "has_realms": [
+     "Highlands",
+     "Strathclyde"
+    ],
+    "kingdoms_not_exist": [
+     "Highlands",
+     "Lothian"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Scotland",
+    "add_gold": 5000,
+    "change_flag": 984584,
+    "change_politcolor": 67
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_serbia.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": "early",
+    "calc_for_kingdoms": "Zeta"
+   },
+   "conditions": {
+    "has_realms": [
+     "Raska",
+     "Macedonia"
+    ],
+    "religion_is": [
+     "orthodox"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Serbia",
+    "join_realms": [
+     "Epirus"
+    ],
+    "add_gold": 5000,
+    "add_piety": 500,
+    "change_flag": 986385,
+    "change_politcolor": 9,
+    "relation_1": {
+     "with_kingdom": "Bulgaria",
+     "delta": -500,
+     "stance": 1
+    }
+   }
+  },
+  {
+   "file": "Defs/Quests/unite_spain.ini",
+   "info": {
+    "event_id": "event_unite",
+    "affect": [
+     "AI",
+     "player"
+    ],
+    "reward": [
+     "AI",
+     "player"
+    ],
+    "periods": [
+     "high",
+     "late"
+    ],
+    "calc_for_kingdoms": [
+     "Castilia",
+     "Navarra",
+     "Leon",
+     "Aragon"
+    ]
+   },
+   "conditions": {
+    "has_realms": [
+     "Leon",
+     "Castilia",
+     "Navarra",
+     "Catalonia",
+     "Saragossa",
+     "Toledo",
+     "Valencia"
+    ],
+    "religion_is": [
+     "Catholic"
+    ]
+   },
+   "reward": {
+    "rename_kingdom": "Spain",
+    "join_realms": [
+     "Andalucia"
+    ],
+    "add_gold": 10000,
+    "add_piety": 1000,
+    "add_power": 1,
+    "change_flag": 264453,
+    "change_politcolor": 193,
+    "relation_1": {
+     "with_kingdom": "Almohads",
+     "delta": -500,
+     "stance": 1
+    }
+   }
+  }
+ ]
+}
