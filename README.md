@@ -4,6 +4,21 @@
 
 **Начинать с отчёта:** [reports/Разбор Knights of Honor.md](reports/Разбор%20Knights%20of%20Honor.md).
 
+## Ремейк в браузере (Rust + Bevy → WebAssembly)
+
+План и вехи — [PLAN.md](PLAN.md), очередь задач — [QUEUE.md](QUEUE.md), сборка и тулчейн — [docs/ENGINE.md](docs/ENGINE.md).
+Сейчас (M0): карта Европы с рамкой HUD оригинала, перетаскивание и зум, номер и имя провинции под курсором.
+
+```sh
+brew install trunk                       # один раз; Rust — через rustup
+./dev.sh                                 # http://localhost:8080
+./dev.sh test                            # cargo test (headless, на настоящих данных карты)
+./dev.sh build                           # релиз в web/dist/
+python3 web/prepare_assets.py            # пересобрать web/assets/ из extracted/demo/ и art/ (нужен Pillow)
+```
+
+Код — `src/` (крейт `koh`), оболочка и ассеты — `web/`. Ассеты в `web/assets/` закоммичены, так что `extracted/` и `art/` для запуска не нужны.
+
 ## Что где лежит
 
 | Папка | Что внутри |
@@ -18,6 +33,7 @@
 | `art/` | Вся графика демо в PNG (`png/`), 49 листов-галерей (`sheets/`), 164 окна интерфейса и композиты экранов 1024×768 (`screens/`), карта Европы (`maps/`), заставки в mp4 (`movies/`). Формат спрайтов описан в `README.md`. |
 | `extracted/demo/` | Распакованные `.pak` демо-версии, 470 МБ: `Defs` (текстовые конфиги), `Texts`, `Images`, `Maps`, `Sounds`, `Voice`, `Movies`, `Fonts`, `Scripts`, `Tutorial`. |
 | `tools/` | Инструменты, перечислены ниже. |
+| `src/`, `web/` | Ремейк: Rust-крейт и веб-оболочка (`index.html`, `assets/`, `prepare_assets.py`). Сборка — `docs/ENGINE.md`. |
 | `runtime/` | Wine Staging 11.23 для macOS, Wine-префикс, архив демо, `run-demo.sh`. В Git не класть: 1,8 ГБ. |
 
 ## Инструменты

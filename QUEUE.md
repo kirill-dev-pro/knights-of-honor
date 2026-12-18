@@ -6,9 +6,10 @@
 
 ## Сейчас
 
-- **Q0. [in-progress] M0: каркас Rust+Bevy→WASM и просмотрщик карты** — Agent A.
+- **Q0. [done] M0: каркас Rust+Bevy→WASM и просмотрщик карты** — Agent A. Коммит «Q0: каркас Rust+Bevy→WASM, просмотрщик карты Европы».
   Крийт `src/` + оболочка `web/`, trunk dev-server, карта Европы (пан/зум), hover-провинции через декодер политической карты, рамка HUD, `cargo test`, `docs/ENGINE.md`, README.
   Готово, когда: чистый клон → `./dev.sh` → браузер показывает карту, пан/зум работает, `cargo test` зелёный.
+  Итог: Bevy 0.20.1 (фичи `2d`+`web`, WebGL2), rustc 1.100, trunk 0.22.2; `./dev.sh` → :8080, `./dev.sh build` → релиз 21 МБ wasm (6,6 МБ gzip). Номер провинции = **синий байт палитры** `realms.bmp` (не индекс). Карта 1400 px, зум 0,55–4×, HUD-рамка с прозрачным центром + миникарта, hover → `#id имя`. `cargo test` 17 зелёных (4 — на настоящей политкарте). Ассеты `web/assets/` (≈5 МБ) в git, сборка — `web/prepare_assets.py`. Шрифты: решено `.bft` → атлас (Q25). Стратегия мира 28 672 px на M1 — `docs/ENGINE.md` §«Что дальше».
 - **Q1. [done] VM: контроль Windows VM 2 с Маака** — Agent B. Коммит «Q1: docs/VM.md».
   VMPal (app/MCP/AppleScript/CLI/SSH — что сработает), запуск VM, shell в госте, проверка shared folder `~/Downloads`, 7-Zip в госте, демонстрация copy in/out, `docs/VM.md`.
   Готово, когда: VM поднята с Маака, команда выполнена в госте, файл вынесен, `docs/VM.md` написан.

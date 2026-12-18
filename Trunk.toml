@@ -1,0 +1,12 @@
+# trunk 0.22: `trunk serve` (dev) / `trunk build --release` (релиз). См. docs/ENGINE.md.
+[build]
+target = "web/index.html"
+dist = "web/dist"
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080
+
+[watch]
+# крейт лежит вне web/, поэтому следим явно (иначе trunk видит только web/)
+watch = ["src", "Cargo.toml", "web/index.html", "web/assets"]

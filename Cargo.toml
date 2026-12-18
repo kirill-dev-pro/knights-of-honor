@@ -1,0 +1,36 @@
+[package]
+name = "koh"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.97"
+description = "Knights of Honor (2004) — личный preservation-ремейк в браузере (Rust + Bevy → WebAssembly)"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "koh"
+path = "src/main.rs"
+
+[dependencies]
+# Bevy 0.20.1 (2026-10-28). Только 2D-набор: спрайты, текст, камера, ассеты, winit/web.
+# `web` — web-time/wasm-bindgen для bevy_platform на wasm32 (на нативе ничего не включает).
+bevy = { version = "=0.20.1", default-features = false, features = ["2d", "web"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Нативный dev: свой код быстро, зависимости оптимизированы (иначе Bevy в debug еле ползёт).
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false # без этого dev-wasm весит ~100 МБ из-за debuginfo Bevy
+
+# Релиз wasm: размер важнее последних процентов скорости.
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true # без этого в wasm остаётся секция имён на ~33 МБ
