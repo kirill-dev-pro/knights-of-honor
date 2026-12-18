@@ -1,0 +1,13 @@
+Merchant (Kupiec) 
+Głównym zadaniem kupca jest generowanie przychodów w oparciu o istniejące szlaki handlowe (trade roads). Kupiec dysponuje kilkoma głównymi funkcjami. Aby wyświetlić ich przyciski należy kliknąć na jego wizerunku. Oto lista przycisków kupca (od lewej):
+Govern province 
+Funkcja ta uruchamiana jest po kliknięciu na skrajnie lewym przycisku kupca. Umożliwia ona przypisanie go do wybranej prowincji. Po przypisaniu do prowincji kupiec nieznacznie zwiększy jej przychody. Jest to opcja mało przydatna i nie polecam jej stosowania. Nie dość, że blokuje kupca to oferuje dużo mniejsze zyski niż handel.
+Trade with kingdom 
+Funkcja ta pozwala na generowanie przychodów w oparciu o szlaki handlowe. Należy pamiętać, iż szlak handlowy powstaje po podpisaniu traktatu handlowego z innym księstwem. Kupiec może bądź wymieniać dostępne dobra za złoto, bądź też za inny towar. Opcja druga jest przydatna szczególnie wtedy, gdy próbujemy kompletować dobra wymagane do wielkiego osiągnięcia. Polecam wykorzystywanie kupców przede wszystkim do handlu za gotówkę. Najbardziej przydatnym elementem w tej grze jest złoto, o czym jeszcze przeczytacie w dalszych rozdziałach. 
+Educate Merchant 
+Funkcja ta umożliwia zwiększenie umiejętności kupca. Wzrost umiejętności kosztuje zawsze 1000 książek. Niestety przychody z racji dodatkowego wykształcenia liczyć należy w sztukach złota. Z tego powodu inwestycje w kupców są raczej nieopłacalne i warto trzymać książki dla bardziej wartościowych pod tym względem specjalistów.
+Exile 
+Kliknięcie na tym przycisku powoduje wyrzucenie kupca z dworu królewskiego. 
+
+
+Knights of Honor: Marszałek

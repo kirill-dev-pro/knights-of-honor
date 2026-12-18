@@ -1,0 +1,11 @@
+Landlord (Rządca ziemski) 
+Główną funkcją rządcy ziemskiego jest zwiększanie liczby żywności generowanej przez prowincję, do której został przydzielony. Zwiększa on też przyrost naturalny i dzięki racjonalnemu zarządzaniu żywnością czas jaki może wytrzymać prowincja podczas oblężenia. Profesja ta jest raczej nieprzydatna ze względu na to, iż sprawdza się tylko tam gdzie istnieje silnie rozbudowana infrastruktura agrarna. Gdyby miejsc w dworze królewskim było więcej to sens powoływania tego specjalisty byłby oczywisty. Niestety miejsc jest mało i w świetle tej sytuacji warto jest powoływać przedstawicieli innych profesji. Oto przyciski rządcy ziemskiego (od lewej):
+Govern province\Recall knight 
+Pierwszy przycisk umożliwia przypisanie rządcy ziemskiego do prowincji. Drugi przycisk umożliwia odwołanie go z funkcji.
+Educate landlord 
+Akcja ta umożliwia kształcenie rządcy ziemskiego. Im bardziej wykształcony rządca ziemski tym większe jego oddziaływanie na produkcję żywności, przyrost naturalny i wytrzymałość prowincji podczas oblężeń.
+Exile 
+Umożliwia wypędzenie specjalisty z dworu królewskiego.
+
+
+Knights of Honor: Papież i Patriarcha

@@ -1,0 +1,896 @@
+{
+ "actions": [
+  {
+   "id": "sign_peace",
+   "c1": 30,
+   "c2": 5,
+   "a1": 20,
+   "a2": 5,
+   "a3": 5,
+   "r1": 500,
+   "r2": 10,
+   "r3": 10,
+   "r4": 3,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "ai1": 10000,
+   "name": "Peace Persuasion",
+   "tooltip": "Click to order <TITLE:cap> <NOBLE> to persuade <INFKINGTITLE:cap> <INFKINGNAME> of <INFKINGDOM> to sign a peace treaty with you!",
+   "available_when_spy_is": [
+    "marshal"
+   ],
+   "formula_comments": [
+    "chance to get caught",
+    "c1 - stars * c2",
+    "action chance of success",
+    "num_marshals * a1 + all_stars * a2 + king_skill * a3",
+    "random event chance",
+    "rel > r1 AND no_fight > r2 mins THEN r3% chance every r4 minutes",
+    "AI:",
+    "MUST be at war with the kingdom;",
+    "0...ai1 pts          benefit from the peace maps to",
+    "basic_chance...100%  probability to try the action"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [sign_peace]"
+  },
+  {
+   "id": "army_revolt",
+   "c1": 30,
+   "c2": 5,
+   "a1": 20,
+   "a2": 5,
+   "a3": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "ai1": 50,
+   "ai2": 50,
+   "name": "Instigate Army Revolt",
+   "tooltip": "Click to order <TITLE:cap> <NOBLE> to instigate an army revolt in <INFKINGDOM>!",
+   "available_when_spy_is": [
+    "marshal"
+   ],
+   "formula_comments": [
+    "chance to get caught",
+    "c1 - stars * c2",
+    "action chance of success",
+    "num_marshals * a1 + all_stars * a2 + king_skill * a3",
+    "AI:",
+    "at war => +ai1%",
+    "relationship -1000...1000 maps to +ai2...-ai2%"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [army_revolt]"
+  },
+  {
+   "id": "defect",
+   "c1": 30,
+   "c2": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "name": "Desert",
+   "tooltip": "Click to order <TITLE:cap> <NOBLE> to desert from the armies of <INFKINGTITLE:cap> <INFKINGNAME> of <INFKINGDOM> and return to your Royal Court!",
+   "available_when_spy_is": [
+    "marshal",
+    "spy",
+    "cleric",
+    "trader",
+    "farmer",
+    "builder",
+    "rebel",
+    "pope",
+    "crusader"
+   ],
+   "formula_comments": [
+    "chance to get caught",
+    "c1 - stars * c2",
+    "AI:"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [defect]"
+  },
+  {
+   "id": "hand_town_keys",
+   "c1": 30,
+   "c2": 5,
+   "a1": 10,
+   "a2": 5,
+   "a3": 5,
+   "a4": 0,
+   "a5": 10,
+   "a6": 5,
+   "a7": 10,
+   "a8": 500,
+   "a9": -10,
+   "a10": -10,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "ai1": 50,
+   "ai2": 50,
+   "ai3": 50,
+   "name": "Hand over Town",
+   "tooltip": "Click to make <TITLE:cap> <NOBLE>, who is currently governing <INFTOWN> in <INFREALM>, hand over the town!",
+   "available_when_spy_is": [
+    "cleric",
+    "trader",
+    "farmer",
+    "builder"
+   ],
+   "formula_comments": [
+    "chance to get caught",
+    "c1 - stars * c2",
+    "action chance of success",
+    "a1 + all_stars * a2 + king_skill * a3 + (happines < a4 ? a5) +",
+    "(in_peace_with_us ? a6) + (nostalgy ? a7) + (relationship < a8 ? a9) +",
+    "(different_religion ? a10)",
+    "AI:",
+    "at war with the kingdom => +ai1%",
+    "the city is adjacent to our kingdom => +ai2%",
+    "relationship -1000...1000 maps to +ai3...-ai3%"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [hand_town_keys]"
+  },
+  {
+   "id": "raise_independance",
+   "c1": 30,
+   "c2": 5,
+   "a1": 10,
+   "a2": 5,
+   "a3": 5,
+   "a4": -5,
+   "a5": 20,
+   "a6": 4,
+   "a7": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "ai1": 50,
+   "ai2": 50,
+   "name": "Claim Independency",
+   "tooltip": "Click to make <TITLE:cap> <NOBLE>, who is currently governing <INFTOWN> in <INFREALM>, claim independence!",
+   "available_when_spy_is": [
+    "cleric",
+    "trader",
+    "farmer",
+    "builder"
+   ],
+   "formula_comments": [
+    "chance to get caught",
+    "c1 - stars * c2",
+    "action chance of success",
+    "a1 + all_stars * a2 + king_skill * a3 + (happiness < a4 ? a5) +",
+    "+ (a6 - town_level) * a7",
+    "AI:",
+    "at war with the kingdom => +ai1%",
+    "relationship -1000...1000 maps to +ai2...-ai2%"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [raise_independance]"
+  },
+  {
+   "id": "kill_prince",
+   "c1": 40,
+   "c2": 5,
+   "a1": 10,
+   "a2": 5,
+   "a3": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "ai1": 80,
+   "ai2": 20,
+   "ai3": 50,
+   "ai4": 50,
+   "name": "Assassinate Royal Family",
+   "tooltip": "Click to order <TITLE:cap> <NOBLE> to kill a member of the Royal Family in <INFKINGDOM>!",
+   "available_when_spy_is": [
+    "spy"
+   ],
+   "formula_comments": [
+    "chance to get caught",
+    "c1 - stars * c2",
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + king_skill * a3",
+    "AI:",
+    "the prince has a chance to claim our land: +ai1%",
+    "the prince is a marshal/governor/trader/etc: +ai2% (applies if we hate them)",
+    "at war: +ai3%",
+    "relationship -1000...1000 maps to +ai4...-ai4%"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [kill_prince]"
+  },
+  {
+   "id": "kill_king",
+   "c1": 50,
+   "c2": 5,
+   "a1": 10,
+   "a2": 5,
+   "a3": 5,
+   "a4": -5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "ai1": 80,
+   "ai2": 20,
+   "ai3": 50,
+   "ai4": 50,
+   "name": "Assassinate King",
+   "tooltip": "Click to order <TITLE:cap> <NOBLE> to kill <INFKINGTITLE:cap> <INFKINGNAME> of <INFKINGDOM>!",
+   "available_when_spy_is": [
+    "spy"
+   ],
+   "formula_comments": [
+    "chance to get caught",
+    "c1 - stars * c2",
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + spy_king_skill * a3 + victim_king_skill * a4",
+    "AI:",
+    "suitable mariage so we can claim land: +ai1%",
+    "the king is a marshal/governor/trader/etc: +ai2% (applies if we hate them)",
+    "at war: +ai3%",
+    "relationship -1000...1000 maps to +ai4...-ai4%"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [kill_king]"
+  },
+  {
+   "id": "nasty_gossips",
+   "a1": 20,
+   "a2": 5,
+   "a3": 5,
+   "c1": 30,
+   "c2": 5,
+   "p1": -500,
+   "check_interval": 60000,
+   "basic_chance": 100,
+   "name": "Nasty Gossips",
+   "tooltip": "Click to spoil your relations with <INFKINGDOM>!",
+   "available_when_spy_is": [
+    "spy"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + spy_king_skill * a3",
+    "chance to get caught",
+    "c1 - stars * c2",
+    "relation += p1",
+    "AI:",
+    "if the WP:PP ratio is sufficient to threaten the other kingdom with a war,",
+    "this action is tried with basic_chance, else it is not tried at all"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [nasty_gossips]"
+  },
+  {
+   "id": "spread_heresy",
+   "a1": 20,
+   "a2": 5,
+   "a3": 5,
+   "c1": 30,
+   "c2": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "ai1": 50,
+   "ai2": 50,
+   "name": "Spread Heresy",
+   "tooltip": "Click to make one of the <INFKINGDOM:ish> provinces to return to paganism!",
+   "available_when_spy_is": [
+    "cleric"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + spy_king_skill * a3",
+    "chance to get caught",
+    "c1 - stars * c2",
+    "AI:",
+    "at war with the kingdom => +ai1%",
+    "relationship -1000...1000 maps to +ai2...-ai2%"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [spread_heresy]"
+  },
+  {
+   "id": "spread_religion",
+   "a1": 20,
+   "a2": 5,
+   "a3": 5,
+   "c1": 30,
+   "c2": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "ai1": 50,
+   "ai2": 50,
+   "name": "Spread %1<PLAYERRELIGION>% religion",
+   "tooltip": "Click to convert one of the <INFKINGDOM:ish> provinces to <PLAYERRELIGION:ism>!",
+   "available_when_spy_is": [
+    "cleric"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + spy_king_skill * a3",
+    "chance to get caught",
+    "c1 - stars * c2",
+    "AI:",
+    "at war with the kingdom => +ai1%",
+    "relationship -1000...1000 maps to +ai2...-ai2%"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [spread_religion]"
+  },
+  {
+   "id": "propagade_culture",
+   "a1": 20,
+   "a2": 5,
+   "a3": 5,
+   "c1": 30,
+   "c2": 5,
+   "p1": -5,
+   "p2": 100,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "ai1": 50,
+   "ai2": 50,
+   "name": "Propagate Culture <COST>",
+   "tooltip": "Click to raise nostalgic feelings in all bordering provinces of <INFKINGDOM>!",
+   "available_when_spy_is": [
+    "cleric"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + spy_king_skill * a3",
+    "chance to get caught",
+    "c1 - stars * c2",
+    "add p1 to nostalgy and take p2 books per realm",
+    "AI:",
+    "at war with the kingdom => +ai1%",
+    "relationship -1000...1000 maps to +ai2...-ai2%"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [propagade_culture]"
+  },
+  {
+   "id": "steal_treasury",
+   "a1": 10,
+   "a2": 5,
+   "a3": 5,
+   "c1": 30,
+   "c2": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "name": "Steal Gold",
+   "tooltip": "Click to order <TITLE:cap> <NOBLE> to steal gold from <INFKINGTITLE:cap> <INFKINGNAME> of <INFKINGDOM>!",
+   "available_when_spy_is": [
+    "trader"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + spy_king_skill * a3",
+    "chance to get caught",
+    "c1 - stars * c2",
+    "AI:"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [steal_treasury]"
+  },
+  {
+   "id": "trade_scandal",
+   "a1": 20,
+   "a2": 5,
+   "a3": 5,
+   "c1": 30,
+   "c2": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "name": "Sabotage Trade Route",
+   "tooltip": "Click to order <TITLE:cap> <NOBLE> to sabotage the <INFKINGDOM:ish> trade route with <INFOTHERKINGDOM>!",
+   "available_when_spy_is": [
+    "trader"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + spy_king_skill * a3",
+    "chance to get caught",
+    "c1 - stars * c2",
+    "AI:"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [trade_scandal]"
+  },
+  {
+   "id": "arrange_anexion",
+   "a1": 20,
+   "a2": 5,
+   "a3": 5,
+   "a4": 40,
+   "c1": 40,
+   "c2": 5,
+   "p1": 2,
+   "p2": 10,
+   "check_interval": 60000,
+   "basic_chance": 100,
+   "name": "Arrange Annexation <COST>",
+   "tooltip": "Click to annex all the provinces of <INFKINGDOM>!",
+   "available_when_spy_is": [
+    "trader"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + spy_king_skill * a3 + MAP(relation, -1000, 1000, 0, a4)",
+    "chance to get caught",
+    "c1 - stars * c2",
+    "map cost between p1 and p2 realms ratio",
+    "AI:",
+    "Tried with the basic chance and only if the infiltrated kongdom is our vassal"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [arrange_anexion]"
+  },
+  {
+   "id": "invade",
+   "check_interval": 60000,
+   "basic_chance": 100,
+   "name": "Invade Kingdom",
+   "tooltip": "Click to order your Marshal who is currently leading a rebel army to invade another Kingdom!",
+   "available_when_spy_is": [
+    "rebel"
+   ],
+   "formula_comments": [
+    "AI:",
+    "Tried always when possible with a constant probabiltiy (basic_chance) on the",
+    "most hateful target available."
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [invade]"
+  },
+  {
+   "id": "excomunicate",
+   "a1": 30,
+   "a2": 5,
+   "a3": 5,
+   "c1": 30,
+   "c2": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "name": "Excommunicate",
+   "tooltip": "Click to make the Pope Excommunicate a Catholic Kingdom from the Church!",
+   "available_when_spy_is": [
+    "pope"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + spy_king_skill * a3",
+    "chance to get caught",
+    "c1 - stars * c2",
+    "AI:"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [excomunicate]"
+  },
+  {
+   "id": "preach_crusade",
+   "a1": 30,
+   "a2": 5,
+   "a3": 5,
+   "c1": 30,
+   "c2": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "name": "Call for a crusade <COST>",
+   "tooltip": "Click to make the Pope call for a crusade against a kingdom!",
+   "available_when_spy_is": [
+    "pope"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "num_spies * a1 + all_stars * a2 + spy_king_skill * a3",
+    "chance to get caught",
+    "c1 - stars * c2",
+    "AI:"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [preach_crusade]"
+  },
+  {
+   "id": "divert_crusade",
+   "a1": 20,
+   "a2": 5,
+   "a3": 5,
+   "c1": 30,
+   "c2": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "name": "Divert Crusade",
+   "tooltip": "Click to divert a Crusade against some other Kingdom!",
+   "available_when_spy_is": [
+    "crusader"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "a1 + all_stars * a2 + spy_king_skill * a3",
+    "chance to get caught",
+    "c1 - stars * c2",
+    "AI:"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [divert_crusade]"
+  },
+  {
+   "id": "declare_war",
+   "a1": 5,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "name": "Declare war",
+   "tooltip": "Click to make <INFKINGDOM> declare war against another kingdom!",
+   "available_when_spy_is": [
+    "king"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "(spy_stars - king_stars) * a1",
+    "AI:"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [declare_war]"
+  },
+  {
+   "id": "hand_crown",
+   "a1": 3,
+   "check_interval": 60000,
+   "basic_chance": 5,
+   "name": "Hand over Crown",
+   "tooltip": "Click to make <TITLE:cap> <NOBLE>, who is currently <INFKINGTITLE:cap> in <INFKINGDOM>, hand over the crown!",
+   "available_when_spy_is": [
+    "king"
+   ],
+   "formula_comments": [
+    "action chance of success",
+    "(spy_stars - king_stars) * a1",
+    "AI:"
+   ],
+   "texts_file_exists": true,
+   "_source": "Defs/Knights/spies.ini [hand_crown]"
+  }
+ ],
+ "legacy_defs_spies": [
+  {
+   "file": "bribe_knight.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    10,
+    30
+   ],
+   "params": "knight",
+   "filter": "m",
+   "exp": 100,
+   "skill": "spy_persuader"
+  },
+  {
+   "file": "bribe_town.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    5,
+    30
+   ],
+   "params": "knight",
+   "filter": "g",
+   "exp": 100,
+   "skill": "spy_persuader"
+  },
+  {
+   "file": "counterspy.in2",
+   "section": "action",
+   "cost": 1000,
+   "persist": 1,
+   "counter": 1,
+   "prob": [
+    10,
+    50
+   ],
+   "exp": 100,
+   "skill": "spy_protector"
+  },
+  {
+   "file": "decrease_happiness.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    5,
+    50
+   ],
+   "interval": [
+    10,
+    10
+   ],
+   "amount": [
+    30
+   ],
+   "params": "realm",
+   "exp": 100,
+   "skill": "spy_diplomat"
+  },
+  {
+   "file": "espionage.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    30,
+    70
+   ],
+   "interval": [
+    30,
+    30
+   ],
+   "exp": 100,
+   "skill": "spy_thief"
+  },
+  {
+   "file": "general.in2",
+   "section": "spies",
+   "hire_gold": 2000,
+   "gold_chance": [
+    1,
+    5
+   ]
+  },
+  {
+   "file": "impel_war.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    5,
+    30
+   ],
+   "params": "src_kingdom",
+   "filter": "np",
+   "exp": 100,
+   "skill": "spy_diplomat"
+  },
+  {
+   "file": "improve_relation.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    5,
+    50
+   ],
+   "interval": [
+    10,
+    10
+   ],
+   "amount": [
+    10
+   ],
+   "exp": 100,
+   "skill": "spy_diplomat"
+  },
+  {
+   "file": "incite_disorder.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    5,
+    30
+   ],
+   "startup": 30,
+   "params": "kingdom,realm",
+   "exp": 100
+  },
+  {
+   "file": "incite_revolt.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    5,
+    30
+   ],
+   "params": "realm",
+   "exp": 100
+  },
+  {
+   "file": "increase_happiness.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    5,
+    50
+   ],
+   "interval": [
+    10,
+    10
+   ],
+   "amount": [
+    30
+   ],
+   "params": "realm",
+   "exp": 100,
+   "skill": "spy_diplomat"
+  },
+  {
+   "file": "infiltrate.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    100,
+    100
+   ],
+   "params": "kingdom",
+   "startup": 5
+  },
+  {
+   "file": "kill_king.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    2,
+    20
+   ],
+   "exp": 100,
+   "skill": "spy_assassin"
+  },
+  {
+   "file": "kill_knight.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    5,
+    20
+   ],
+   "params": "knight",
+   "exp": 100,
+   "skill": "spy_assassin"
+  },
+  {
+   "file": "kill_prince.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    2,
+    30
+   ],
+   "params": "family",
+   "exp": 100,
+   "skill": "spy_assassin"
+  },
+  {
+   "file": "kill_rebel.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    10,
+    60
+   ],
+   "startup": 30,
+   "params": "rebel",
+   "exp": 100,
+   "skill": "spy_assassin"
+  },
+  {
+   "file": "look_for_peace.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    5,
+    30
+   ],
+   "filter": "wn",
+   "exp": 100,
+   "skill": "spy_diplomat"
+  },
+  {
+   "file": "protect_family.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    10,
+    50
+   ],
+   "persist": 1,
+   "counter": 1,
+   "exp": 100,
+   "skill": "spy_protector"
+  },
+  {
+   "file": "protect_king.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    10,
+    50
+   ],
+   "persist": 1,
+   "counter": 1,
+   "exp": 100,
+   "skill": "spy_protector"
+  },
+  {
+   "file": "protect_knight.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    10,
+    50
+   ],
+   "params": "knight",
+   "persist": 1,
+   "counter": 1,
+   "exp": 100,
+   "skill": "spy_protector"
+  },
+  {
+   "file": "protect_treasury.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    30,
+    70
+   ],
+   "persist": 1,
+   "counter": 1,
+   "exp": 100,
+   "skill": "spy_protector"
+  },
+  {
+   "file": "ruin_relation.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    5,
+    50
+   ],
+   "interval": [
+    10,
+    10
+   ],
+   "amount": [
+    10
+   ],
+   "exp": 100,
+   "skill": "spy_diplomat"
+  },
+  {
+   "file": "rumours.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    30,
+    60
+   ],
+   "persist": 1,
+   "exp": 100,
+   "skill": "spy_thief"
+  },
+  {
+   "file": "steal_gold.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    10,
+    60
+   ],
+   "interval": [
+    30,
+    30
+   ],
+   "amount": [
+    50,
+    100
+   ],
+   "exp": 100,
+   "skill": "spy_thief"
+  },
+  {
+   "file": "troops_movement.in2",
+   "section": "action",
+   "cost": 1000,
+   "prob": [
+    30,
+    70
+   ],
+   "params": "realm",
+   "persist": 1,
+   "exp": 100,
+   "skill": "spy_thief"
+  }
+ ]
+}

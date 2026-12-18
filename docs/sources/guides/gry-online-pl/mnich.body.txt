@@ -1,0 +1,15 @@
+Cleric (Mnich) 
+Głównym zadaniem mnicha jest krzewienie wiary wśród własnych pobratymców i innowierców. Zwiększa on też liczbę książek i punktów pobożności generowanych przez prowincję, którą zarządza. Należy pamiętać, iż mnich będzie użyteczny tylko wtedy gdy zostanie przypisany do którejś z prowincji. Mnisi są przydatni szczególnie wtedy, gdy w imperium występują różnice wyznaniowe. Oto akcje, które może wykonać jako zarządca (od lewej):
+Recall Knight 
+Kliknięcie na tym przycisku umożliwia zwolnienie danego z specjalisty z nakazu zarządzania prowincją. Specjalista po upływie pewnego czasu wróci na dwór królewski po nowe zadanie.
+Convert province 
+Akcja ta umożliwia zmianę religii obowiązującej w danej prowincji na religię obowiązującą w królestwie gracza. Warto pamiętać, iż różnice religijne zwiększają ryzyko buntów na tle wyznaniowym.
+Adopt population 
+Akcja ta umożliwia uspokojenie ludności zamieszkującej prowincję. W wyniku jej zastosowania wskaźnik nostalgii w prowincji spada o około 20 punktów. Jako, że jest on jedną z głównych przyczyn buntów w podbitych prowincjach, akcja ta może być bardzo przydatna.
+Educate cleric 
+Funkcja ta umożliwia zwiększenie umiejętności mnicha. Wzrost umiejętności kosztuje zawsze 1000 książek. Im bardziej wyedukowany mnich tym więcej książek i punktów pobożności generuje zarządzana przez niego prowincja. Warto wiedzieć, iż maksymalnie wykształcony mnich będzie miał szansę zostać papieżem.
+Exile 
+Akcja ta umożliwia wypędzenie wybranego specjalisty z dworu królewskiego.
+
+
+Knights of Honor: Kupiec

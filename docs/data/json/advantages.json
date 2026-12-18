@@ -1,0 +1,359 @@
+{
+ "advantages": [
+  {
+   "id": "glorious conquest",
+   "name": "Glorious Conquest",
+   "description": "Creation of the Glorious Conquest will improve your military ability immensely. It causes all of your units to fight even more bravely and have a higher morale of +3%.",
+   "requires": [
+    "leather",
+    "horses",
+    "silver",
+    "dyes",
+    "silk"
+   ],
+   "params": [
+    3
+   ],
+   "designer_comment": "army morale bonus",
+   "_source": "Defs/economy/advantages.in2 [glorious conquest]"
+  },
+  {
+   "id": "secret order",
+   "name": "Secret Order",
+   "description": "Establishing the Secret Order gives your spies a significant advantage in espionage. Your spies get better training and gain more knowledge, this will improve their chance of success by 10%.",
+   "requires": [
+    "silver",
+    "parchment",
+    "ink",
+    "wine",
+    "clothes",
+    "gems"
+   ],
+   "params": [
+    10
+   ],
+   "designer_comment": "Espionage chances to success += %",
+   "_source": "Defs/economy/advantages.in2 [secret order]"
+  },
+  {
+   "id": "great cathedral",
+   "name": "Grand Cathedral",
+   "description": "The main achievement of the Grand Cathedral is to increase the faith within your kingdom. Visitors to your cathedrals will be awed and the bonus of all Cathedrals is doubled.",
+   "requires": [
+    "books",
+    "statues",
+    "silver",
+    "wax",
+    "dyes",
+    "amber",
+    "gems"
+   ],
+   "params": [
+    200
+   ],
+   "designer_comment": "Cathedral bonuses doubled (in %)",
+   "_source": "Defs/economy/advantages.in2 [great cathedral]"
+  },
+  {
+   "id": "silk route",
+   "name": "Silk Route",
+   "description": "Discovery of the famous Silk Route grants you access to previously unknown precious goods. The demand for these goods is so high that the income of all your merchants is doubled.",
+   "requires": [
+    "horses",
+    "wool",
+    "hides",
+    "honey",
+    "wax",
+    "linen",
+    "silk",
+    "ivory"
+   ],
+   "params": [
+    200
+   ],
+   "designer_comment": "Trade profit doubled in %",
+   "_source": "Defs/economy/advantages.in2 [silk route]"
+  },
+  {
+   "id": "age of discoveries",
+   "name": "Age Of Discoveries",
+   "description": "Entering the Age of Discoveries will allow you to access never before seen riches. Your ships return fully loaded from the New World and cause all your coastal villages to raise +5 gold.",
+   "requires": [
+    "meat",
+    "salt",
+    "tackling",
+    "linen",
+    "wax",
+    "clothes"
+   ],
+   "params": [
+    5
+   ],
+   "designer_comment": "Harbors +5 gold",
+   "_source": "Defs/economy/advantages.in2 [age of discoveries]"
+  },
+  {
+   "id": "age of enlightment",
+   "name": "Age Of Enlightenment",
+   "description": "Accessing the Age of Enlightenment will allow you to hire the most respected scientists, doctors and philosophers to teach at your universities. The written books in your universities are doubled.",
+   "requires": [
+    "books",
+    "ink",
+    "parchment",
+    "ivory",
+    "silk"
+   ],
+   "params": [
+    200
+   ],
+   "designer_comment": "Universities bonus doubled (in %)",
+   "_source": "Defs/economy/advantages.in2 [age of enlightment]"
+  },
+  {
+   "id": "great fortress",
+   "name": "Grand Fortress",
+   "description": "Creating the Grand Fortress makes your population feel safer because of your protection. During sieges, your towns stand 30% longer against the besieging enemy.",
+   "requires": [
+    "columns",
+    "statues",
+    "silver",
+    "dyes",
+    "ebony",
+    "ivory"
+   ],
+   "params": [
+    130
+   ],
+   "designer_comment": "Siege times when defending +30%",
+   "_source": "Defs/economy/advantages.in2 [great fortress]"
+  },
+  {
+   "id": "crop rotation",
+   "name": "Crop Rotation",
+   "description": "The Crop Rotation is an outstanding achievement of farming. It enables your farmers to exploit your farmlands even more and it increases the food output by +1% and grants +100% additional storage within your towns.",
+   "requires": [
+    "leather",
+    "wax",
+    "salt",
+    "horses"
+   ],
+   "params": [
+    1,
+    100
+   ],
+   "designer_comment": "+1 food all farms; +100 food storage",
+   "_source": "Defs/economy/advantages.in2 [crop rotation]"
+  },
+  {
+   "id": "urbanization",
+   "name": "Urbanisation",
+   "description": "Starting the Urbanisation of your kingdom attracts more serfs from other kingdoms to move into your towns. Your population increases by 30%.",
+   "requires": [
+    "meat",
+    "clothes",
+    "wax",
+    "linen",
+    "salt",
+    "spices"
+   ],
+   "params": [
+    130
+   ],
+   "designer_comment": "+1, 2, 3, 4 max population for castles 0,4,8,12 | +30% max pop (in %)",
+   "_source": "Defs/economy/advantages.in2 [urbanization]"
+  },
+  {
+   "id": "spring festival",
+   "name": "Spring Festivals",
+   "description": "Granting the Spring Festivals to your citizens is a welcome alternative from their daily hard work. The ale consumption increases and famous performing bards entertain the people. It increases the happiness in towns that have an inn by +2% and happiness in those that have a hostel by +5%.",
+   "requires": [
+    "wine",
+    "honey",
+    "meat",
+    "silver",
+    "statues",
+    "sugar"
+   ],
+   "params": [
+    2,
+    5
+   ],
+   "designer_comment": "All Inns give +2 and hostels +5 happiness additionally",
+   "_source": "Defs/economy/advantages.in2 [spring festival]"
+  }
+ ],
+ "legacy_misc_advantages": [
+  {
+   "id": "Royal Nobility",
+   "req": [
+    "copper",
+    "glass",
+    "marble",
+    "silver"
+   ],
+   "index": 0,
+   "params": [
+    3
+   ],
+   "group": 0
+  },
+  {
+   "id": "Code Of Chivalry",
+   "req": [
+    "silk",
+    "tin",
+    "marble",
+    "silver"
+   ],
+   "index": 1,
+   "group": 0
+  },
+  {
+   "id": "Cornucopia",
+   "req": [
+    "silver",
+    "wax",
+    "tin",
+    "wine"
+   ],
+   "index": 2,
+   "params": [
+    1,
+    1
+   ],
+   "group": 0
+  },
+  {
+   "id": "Round Table",
+   "req": [
+    "sulphur",
+    "glass",
+    "salt",
+    "herbs"
+   ],
+   "index": 3,
+   "params": [
+    100
+   ],
+   "group": 1
+  },
+  {
+   "id": "Grand Cathedral",
+   "req": [
+    "sheep",
+    "hides",
+    "marble",
+    "parchment"
+   ],
+   "index": 4,
+   "params": [
+    1,
+    4,
+    50
+   ],
+   "group": 1
+  },
+  {
+   "id": "Secret Order",
+   "req": [
+    "sulphur",
+    "hides",
+    "salt",
+    "silver"
+   ],
+   "index": 5,
+   "params": [
+    25,
+    50
+   ],
+   "group": 1
+  },
+  {
+   "id": "Iron Fist",
+   "req": [
+    "sheep",
+    "honey",
+    "wax",
+    "herbs"
+   ],
+   "index": 6,
+   "params": [
+    75
+   ],
+   "group": 2
+  },
+  {
+   "id": "Great Mine",
+   "req": [
+    "honey",
+    "wine",
+    "tin",
+    "copper"
+   ],
+   "index": 7,
+   "params": [
+    1,
+    1
+   ],
+   "group": 2
+  },
+  {
+   "id": "Glorious Conquest",
+   "req": [
+    "copper",
+    "linen",
+    "salt",
+    "herbs"
+   ],
+   "index": 8,
+   "params": [
+    2,
+    150
+   ],
+   "group": 2
+  },
+  {
+   "id": "Age Of Exploration",
+   "req": [
+    "parchment",
+    "ink",
+    "silver",
+    "hides"
+   ],
+   "index": 9,
+   "params": [
+    4,
+    150
+   ],
+   "group": 3
+  },
+  {
+   "id": "Free Ale",
+   "req": [
+    "tin",
+    "linen",
+    "wine",
+    "ink"
+   ],
+   "index": 10,
+   "params": [
+    5
+   ],
+   "group": 3
+  },
+  {
+   "id": "Tree Of Life",
+   "req": [
+    "copper",
+    "salt",
+    "tin",
+    "glass"
+   ],
+   "index": 11,
+   "params": [
+    5
+   ],
+   "group": 3
+  }
+ ]
+}

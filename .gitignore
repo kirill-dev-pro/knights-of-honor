@@ -1,0 +1,21 @@
+# Build
+target/
+dist/
+node_modules/
+venv/
+*.log
+
+# macOS
+.DS_Store
+
+# Тяжёлые regenerable каталоги (восстанавливаются из tools/ + оригинала)
+runtime/
+extracted/
+art/*
+!art/README.md
+screenshots/*
+!screenshots/web/INDEX.md
+
+# Временные файлы
+*.aria2
+*.tmp

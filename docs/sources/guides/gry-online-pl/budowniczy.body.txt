@@ -1,0 +1,11 @@
+Builder (Budowniczy) 
+Budowniczy jest profesją bardzo podobną do rządcy ziemskiego. Jego zadaniem jest optymalne zarządzanie budowami. W praktyce zwiększa on zdolności produkcyjno-budowlane w prowincji, do której go przydzielono. Jego przydatność jest dokładnie taka sama jak rządcy ziemskiego. Niestety nie warto marnować na niego miejsca w dworze królewskim. Oto jego przyciski:
+Govern province\Recall knight 
+Pierwszy przycisk umożliwia przypisanie budowniczego do prowincji. Drugi przycisk umożliwia odwołanie go z funkcji.
+Educate landlord 
+Akcja ta umożliwia kształcenie budowniczego. Im bardziej wykształcony budowniczy tym większe jego oddziaływanie na wydajność produkcyjno-budowlaną.
+Exile 
+Umożliwia wypędzenie specjalisty z dworu królewskiego.
+
+
+Knights of Honor: Rządca ziemski

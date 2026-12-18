@@ -1,0 +1,618 @@
+{
+ "goods": [
+  {
+   "id": "wax",
+   "name": "Wax",
+   "description": "The Trade Good Wax is used to make fine candles and to polish materials. It is also a component when making tackling. It is extracted by the Wax Maker.",
+   "produced_by": [
+    "wax maker"
+   ],
+   "used_by_advantages": [
+    "great cathedral",
+    "silk route",
+    "age of discoveries",
+    "crop rotation",
+    "urbanization"
+   ],
+   "_source": "Defs/economy/valuables.in2 [wax]"
+  },
+  {
+   "id": "honey",
+   "name": "Honey",
+   "description": "The Trade Good Honey does not spoil because of its high sugar concentration. It is also used in traditional folk medicines. It is produced at the Apiary.",
+   "produced_by": [
+    "hives"
+   ],
+   "used_by_advantages": [
+    "silk route",
+    "spring festival"
+   ],
+   "_source": "Defs/economy/valuables.in2 [honey]"
+  },
+  {
+   "id": "wine",
+   "name": "Wine",
+   "description": "The Trade Good Wine was considered as a valuable trade item during medieval times and is mainly consumed by the Nobles as often water is not fit to drink. It is produced in the Winery.",
+   "produced_by": [
+    "winery"
+   ],
+   "used_by_advantages": [
+    "secret order",
+    "spring festival"
+   ],
+   "_source": "Defs/economy/valuables.in2 [wine]"
+  },
+  {
+   "id": "ink",
+   "name": "Ink",
+   "description": "The Trade Good Ink is used by artists and scribes for drawing or writing books. It is produced in the Ink Maker.",
+   "produced_by": [
+    "ink maker"
+   ],
+   "used_by_advantages": [
+    "secret order",
+    "age of enlightment"
+   ],
+   "_source": "Defs/economy/valuables.in2 [ink]"
+  },
+  {
+   "id": "linen",
+   "name": "Linen",
+   "description": "The Trade Good Linen has a greater breaking strength when it is wet than when it is dry. Due to its strength, during the medieval times it was used in the manufacture of shields and gambesons as well as underwear and other clothing items. It is produced by the Weaver.",
+   "produced_by": [
+    "weaver"
+   ],
+   "used_by_advantages": [
+    "silk route",
+    "age of discoveries",
+    "urbanization"
+   ],
+   "_source": "Defs/economy/valuables.in2 [linen]"
+  },
+  {
+   "id": "salt",
+   "name": "Salt",
+   "description": "The Trade Good Salt is one of the most valuable commodities known to man, mainly because of its preservative ability. It is produced in the Salt Mine.",
+   "produced_by": [
+    "brinepit mine"
+   ],
+   "used_by_advantages": [
+    "age of discoveries",
+    "crop rotation",
+    "urbanization"
+   ],
+   "_source": "Defs/economy/valuables.in2 [salt]"
+  },
+  {
+   "id": "silver",
+   "name": "Silver",
+   "description": "The Trade Good Silver is used for ornaments, utensils and trade, and is the basis of many monetary systems. It is produced in the Silver Mine.",
+   "produced_by": [
+    "silver mine"
+   ],
+   "used_by_advantages": [
+    "glorious conquest",
+    "secret order",
+    "great cathedral",
+    "great fortress",
+    "spring festival"
+   ],
+   "_source": "Defs/economy/valuables.in2 [silver]"
+  },
+  {
+   "id": "hides",
+   "name": "Hides",
+   "description": "The Trade Good Hides are the skins of wild animals such as bears, wolves or foxes and processed in order to make leather. It is gathered in the Hunters' Huts.",
+   "produced_by": [
+    "hunters huts"
+   ],
+   "used_by_advantages": [
+    "silk route"
+   ],
+   "_source": "Defs/economy/valuables.in2 [hides]"
+  },
+  {
+   "id": "parchment",
+   "name": "Parchment",
+   "description": "The Trade Good Parchment was made from calf and sheep-skin in medieval times and it is the material used for the pages of books. It is produced in the Parchment Maker.",
+   "produced_by": [
+    "parchment maker"
+   ],
+   "used_by_advantages": [
+    "secret order",
+    "age of enlightment"
+   ],
+   "_source": "Defs/economy/valuables.in2 [parchment]"
+  },
+  {
+   "id": "books",
+   "name": "Illustrated Books",
+   "description": "The Trade Good Illustrated Books allows the scribers to add illustrations to their stories. They are made and illustrated in the University.",
+   "produced_by": [
+    "university"
+   ],
+   "used_by_advantages": [
+    "great cathedral",
+    "age of enlightment"
+   ],
+   "_source": "Defs/economy/valuables.in2 [books]"
+  },
+  {
+   "id": "wool",
+   "name": "Wool",
+   "description": "The Trade Good Wool, shorn from sheep, is highly water-resistant. It was a serious source of income to the crown during the medieval time period. It is produced in the Spinning Mill.",
+   "produced_by": [
+    "spinnig-wheel"
+   ],
+   "used_by_advantages": [
+    "silk route"
+   ],
+   "_source": "Defs/economy/valuables.in2 [wool]"
+  },
+  {
+   "id": "meat",
+   "name": "Meat",
+   "description": "The Trade Good Meat is mainly muscle tissue from animals. During medieval times it was a welcome alternative to the cereal foods in the towns. It is produced at the Cattle Farm.",
+   "produced_by": [
+    "cattle farm"
+   ],
+   "used_by_advantages": [
+    "age of discoveries",
+    "urbanization",
+    "spring festival"
+   ],
+   "_source": "Defs/economy/valuables.in2 [meat]"
+  },
+  {
+   "id": "leather",
+   "name": "Leather",
+   "description": "The Trade Good Leather is created through the tanning of hides. In medieval times it was a very important clothing material. It is produced in the Tannery.",
+   "produced_by": [
+    "tannery"
+   ],
+   "used_by_advantages": [
+    "glorious conquest",
+    "crop rotation"
+   ],
+   "_source": "Defs/economy/valuables.in2 [leather]"
+  },
+  {
+   "id": "horses",
+   "name": "Horses",
+   "description": "The Trade Good Horses were by far the most important military resource in medieval times. Without them it is impossible to have calvary units. Horses are bred in the Stud Farm.",
+   "produced_by": [
+    "horse breed"
+   ],
+   "used_by_advantages": [
+    "glorious conquest",
+    "silk route",
+    "crop rotation"
+   ],
+   "_source": "Defs/economy/valuables.in2 [horses]"
+  },
+  {
+   "id": "statues",
+   "name": "Statues",
+   "description": "The Trade Good Statues is representative of the culture of medieval life. During medieval times sculptures were made mainly to honour great leaders or were religious in origin. They are produced in the Sculptors Guild.",
+   "produced_by": [
+    "sculptors guild"
+   ],
+   "used_by_advantages": [
+    "great cathedral",
+    "great fortress",
+    "spring festival"
+   ],
+   "_source": "Defs/economy/valuables.in2 [statues]"
+  },
+  {
+   "id": "columns",
+   "name": "Columns",
+   "description": "The Trade Good Columns are vertical posts, that are usually round and made of stone. They were used in medieval times for decorating palaces or monuments. They are produced at the Stonemason.",
+   "produced_by": [
+    "stonemason"
+   ],
+   "used_by_advantages": [
+    "great fortress"
+   ],
+   "_source": "Defs/economy/valuables.in2 [columns]"
+  },
+  {
+   "id": "clothes",
+   "name": "Clothes",
+   "description": "The Trade Good Clothes are a statement of socio-economic class or religious affiliation. The demand for a variety of clothes increased due to the bourgeoisie in medieval times. They are made at the Tailor.",
+   "produced_by": [
+    "tailor"
+   ],
+   "used_by_advantages": [
+    "secret order",
+    "age of discoveries",
+    "urbanization"
+   ],
+   "_source": "Defs/economy/valuables.in2 [clothes]"
+  },
+  {
+   "id": "tackling",
+   "name": "Tackling",
+   "description": "The Trade Good Tackling became important in medieval times when the coastline became less important than shipping across the open sea. They are made at the Rigger's Store.",
+   "produced_by": [
+    "tackling maker"
+   ],
+   "used_by_advantages": [
+    "age of discoveries"
+   ],
+   "_source": "Defs/economy/valuables.in2 [tackling]"
+  },
+  {
+   "id": "dyes",
+   "name": "Dyes",
+   "description": "The Trade Good Dyes are substances obtained from minerals that are used for colouring clothes. Only the noble people could afford coloured clothes during medieval times. They are made in the Dyes Workshop.",
+   "produced_by": [
+    "dyes workshop"
+   ],
+   "used_by_advantages": [
+    "glorious conquest",
+    "great cathedral",
+    "great fortress"
+   ],
+   "_source": "Defs/economy/valuables.in2 [dyes]"
+  }
+ ],
+ "exotics": [
+  {
+   "id": "gems",
+   "name": "Gemstones",
+   "description": "Gemstones are precious stones that have been cut and polished in particular ways. This Exotic Good is known for its great beauty and perfection.",
+   "cost": {
+    "gold": 5000
+   },
+   "import_time_ms": 120000,
+   "requires": [
+    "admiralty"
+   ],
+   "used_by_advantages": [
+    "secret order",
+    "great cathedral"
+   ],
+   "_source": "Defs/economy/exotics.in2 [gems]"
+  },
+  {
+   "id": "silk",
+   "name": "Silk",
+   "description": "The Exotic Good Silk is a fine soft thread, that is produced by silkworms. It became very popular in early medieval times, and silk cloth is the favoured material for many nobles' clothing.",
+   "cost": {
+    "gold": 5000
+   },
+   "import_time_ms": 120000,
+   "requires": [
+    "admiralty"
+   ],
+   "used_by_advantages": [
+    "glorious conquest",
+    "silk route",
+    "age of enlightment"
+   ],
+   "_source": "Defs/economy/exotics.in2 [silk]"
+  },
+  {
+   "id": "ebony",
+   "name": "Ebony",
+   "description": "The Exotic Good Ebony's legendary black timber has given rise to many a metaphor and cliché. A great deal of the nobility's furniture was carved from ebony during medieval times.",
+   "cost": {
+    "gold": 5000
+   },
+   "import_time_ms": 120000,
+   "requires": [
+    "admiralty"
+   ],
+   "used_by_advantages": [
+    "great fortress"
+   ],
+   "_source": "Defs/economy/exotics.in2 [ebony]"
+  },
+  {
+   "id": "ivory",
+   "name": "Ivory",
+   "description": "The Exotic Good Ivory is obtained from the tusks of an elephant. They are hard, white and opaque and were used prior to the introduction of plastics as buttons and other ornamental items.",
+   "cost": {
+    "gold": 5000
+   },
+   "import_time_ms": 120000,
+   "requires": [
+    "admiralty"
+   ],
+   "used_by_advantages": [
+    "silk route",
+    "age of enlightment",
+    "great fortress"
+   ],
+   "_source": "Defs/economy/exotics.in2 [ivory]"
+  },
+  {
+   "id": "spices",
+   "name": "Spices",
+   "description": "The Exotic Good Spices is of major economic importance. Spices brought to Europe from distant lands are some of the most valuable commodities for trade considering their weight. Spices were sometimes considered more valuable than gold.",
+   "cost": {
+    "gold": 5000
+   },
+   "import_time_ms": 120000,
+   "requires": [
+    "admiralty"
+   ],
+   "used_by_advantages": [
+    "urbanization"
+   ],
+   "_source": "Defs/economy/exotics.in2 [spices]"
+  },
+  {
+   "id": "sugar",
+   "name": "Sugar",
+   "description": "The Exotic Good Sugar is associated with one of the primary taste sensations in culinary terms, that of sweetness. Crusaders brought sugar home with them after their campaigns in the Holy Land.",
+   "cost": {
+    "gold": 5000
+   },
+   "import_time_ms": 120000,
+   "requires": [
+    "admiralty"
+   ],
+   "used_by_advantages": [
+    "spring festival"
+   ],
+   "_source": "Defs/economy/exotics.in2 [sugar]"
+  },
+  {
+   "id": "amber",
+   "name": "Amber",
+   "description": "The Exotic Good Amber is a hard clear yellowish-brown fossilized resin. In medieval times it was mainly used to manufacture ornamental objects and jewellery.",
+   "cost": {
+    "gold": 5000
+   },
+   "import_time_ms": 120000,
+   "requires": [
+    "admiralty"
+   ],
+   "used_by_advantages": [
+    "great cathedral"
+   ],
+   "_source": "Defs/economy/exotics.in2 [amber]"
+  }
+ ],
+ "province_features": [
+  {
+   "id": "fish",
+   "name": "Fishery",
+   "description": "This coastal area has rich fishing grounds with many different varieties of fish. It allows you to grant a Fishmonger to this province.",
+   "enables_buildings": [
+    "fisherman"
+   ],
+   "_source": "Defs/economy/assets.in2 [fish]"
+  },
+  {
+   "id": "game",
+   "name": "Gameland",
+   "description": "Large areas of deeply wooded land with a large population of game animals. It allows you to grant Hunter's Huts to this province.",
+   "enables_buildings": [
+    "hunters huts"
+   ],
+   "_source": "Defs/economy/assets.in2 [game]"
+  },
+  {
+   "id": "pasture",
+   "name": "Pasture",
+   "description": "Wide open lands which can be employed for grazing sheep and cattle. It allows you to grant a Sheep Farm, a Cattle Farm and a Stud Farm to this province.",
+   "enables_buildings": [
+    "sheep farm",
+    "cattle farm",
+    "horse breed"
+   ],
+   "_source": "Defs/economy/assets.in2 [pasture]"
+  },
+  {
+   "id": "marble deposits",
+   "name": "Marble Deposits",
+   "description": "Very valuable mountain areas with marble deposits, which increase the cultural lifestyle of the people. It allows you to grant a Quarry to this province.",
+   "enables_buildings": [
+    "quarry"
+   ],
+   "_source": "Defs/economy/assets.in2 [marble deposits]"
+  },
+  {
+   "id": "silver deposits",
+   "name": "Silver Ore",
+   "description": "These mountains contain many highly valuable silver ore deposits. It allows you to grant a Silver Mine to this province.",
+   "enables_buildings": [
+    "silver mine"
+   ],
+   "_source": "Defs/economy/assets.in2 [silver deposits]"
+  },
+  {
+   "id": "sal",
+   "name": "Brine Deposits",
+   "description": "There are many salty lakes without connection to the open sea in the inner lands, that contain a high percentage of brine. It allows you to grant a Salt Mine to this province.",
+   "enables_buildings": [
+    "brinepit mine"
+   ],
+   "_source": "Defs/economy/assets.in2 [sal]"
+  },
+  {
+   "id": "fertile soil",
+   "name": "Fertile Soil",
+   "description": "This land has a large area of fertile soil that can be used to grow a great variety of crops. It allows you to grant a Hemp Field, Vineyard and Apiary to this province.",
+   "enables_buildings": [
+    "hemp field",
+    "vineyard",
+    "hives"
+   ],
+   "_source": "Defs/economy/assets.in2 [fertile soil]"
+  },
+  {
+   "id": "minerals",
+   "name": "Mineral Deposits",
+   "description": "The ground and mountains in this area contain many valuable minerals that can be processed. It allows you to grant a Dyes Workshop and an Ink Maker to this province.",
+   "enables_buildings": [
+    "dyes workshop",
+    "ink maker"
+   ],
+   "_source": "Defs/economy/assets.in2 [minerals]"
+  }
+ ],
+ "legacy_misc_design": {
+  "Defs/Misc/valuables.in2": [
+   {
+    "id": "copper",
+    "index": 0
+   },
+   {
+    "id": "tin",
+    "index": 1
+   },
+   {
+    "id": "silver",
+    "index": 2
+   },
+   {
+    "id": "salt",
+    "index": 3
+   },
+   {
+    "id": "marble",
+    "index": 4
+   },
+   {
+    "id": "hides",
+    "index": 5
+   },
+   {
+    "id": "sheep",
+    "index": 6
+   },
+   {
+    "id": "linen",
+    "index": 7
+   },
+   {
+    "id": "herbs",
+    "index": 8
+   },
+   {
+    "id": "ink",
+    "index": 9
+   },
+   {
+    "id": "parchment",
+    "index": 10
+   },
+   {
+    "id": "glass",
+    "index": 11
+   },
+   {
+    "id": "wine",
+    "index": 12
+   },
+   {
+    "id": "honey",
+    "index": 13
+   },
+   {
+    "id": "sulphur",
+    "index": 14
+   },
+   {
+    "id": "wax",
+    "index": 15
+   }
+  ],
+  "Defs/Misc/exotics.in2": [
+   {
+    "id": "gems",
+    "index": 0,
+    "cost": "5000g",
+    "importtime": 120000
+   },
+   {
+    "id": "silk",
+    "index": 1,
+    "cost": "5000g",
+    "importtime": 120000
+   },
+   {
+    "id": "ebony",
+    "index": 2,
+    "cost": "5000g",
+    "importtime": 120000
+   },
+   {
+    "id": "ivory",
+    "index": 3,
+    "cost": "5000g",
+    "importtime": 120000
+   },
+   {
+    "id": "spices",
+    "index": 4,
+    "cost": "5000g",
+    "importtime": 120000
+   },
+   {
+    "id": "sugar",
+    "index": 5,
+    "cost": "5000g",
+    "importtime": 120000
+   },
+   {
+    "id": "amber",
+    "index": 6,
+    "cost": "5000g",
+    "importtime": 120000
+   },
+   {
+    "id": "dyes",
+    "index": 7,
+    "cost": "5000g",
+    "importtime": 120000
+   }
+  ],
+  "Defs/Misc/assets.in2": [
+   {
+    "id": "iron_ore",
+    "index": 0
+   },
+   {
+    "id": "marble",
+    "index": 1
+   },
+   {
+    "id": "silver_ore",
+    "index": 2
+   },
+   {
+    "id": "copper_ore",
+    "index": 3
+   },
+   {
+    "id": "fertile_soil",
+    "index": 4
+   },
+   {
+    "id": "minerals",
+    "index": 5
+   },
+   {
+    "id": "salt",
+    "index": 6
+   },
+   {
+    "id": "fish",
+    "index": 7
+   },
+   {
+    "id": "game",
+    "index": 8
+   },
+   {
+    "id": "oasis",
+    "index": 9
+   }
+  ]
+ }
+}

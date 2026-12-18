@@ -1,0 +1,15 @@
+Rodzina królewska to ludzie, którzy bądź mają prawo do rządzenia danym królestwem, bądź też maja prawo do życia na jego koszt. Oto członkowie rodziny królewskiej, wraz z opisami:
+Król 
+Król jest głową rodziny królewskiej i aktualnie panującym władcą.
+Funkcje 
+Władca królestwaReproduktor rodu królewskiegoW przypadku nominacji, także specjalistaJego umiejętności generują premie, które wpływają na całe królestwoUmiejętności 
+Warfare (Zmysł taktyczny) - Im więcej gwiazdek (maksymalnie trzy) tym większa premia do morale wojsk dowodzonych przez króla. Umiejętność ta ma znaczenie TYLKO WTEDY, gdy król prowadzi do boju armię jako jej Marshal (Marszałek).
+Economy (Zmysł ekonomiczny) - Im więcej gwiazdek tym większa premia do generowanych wpływów. Jedna gwiazdka to około 10 dodatkowych monet na 5 sekund, czyli 120 na minutę realnego czasu. Umiejętność ta wpływa też na przychody z handlu i trybutów.
+Religion (Pobożność) - Im więcej gwiazdek tym łatwiej o zmianę religii z aktualnie obowiązującej na pożądaną.
+Espionage (Szpiegostwo) - Im więcej gwiazdek tym większe szanse na sukces w zleconych akcjach wywiadowczych i kontrwywiadowczych.
+Diplomacy (Zmysł dyplomatyczny) - Im więcej gwiazdek tym łatwiejsze negocjacje z innymi królami.
+Porady 
+Główną funkcją króla jest płodzenie królewskich potomków (niezbędne do utrzymania dynastii). Należy pamiętać, iż nie wychodzi to zbyt dobrze, gdy król tuła się po świecie z armią lub realizuje zadania poza dworem królewskim.Król nie powinien być nominowany na marszałka. Głównym powodem jest to, iż nominacja taka wiąże się z ryzykiem śmierci, co może się okazać prawdziwą katastrofą. Aczkolwiek dobrym pomysłem jest nominowanie króla na szpiega zajmującego się kontrwywiadem (o ile tyko dysponuje 3 gwiazdkami w Espionage).Nowy król jest koronowany z chwilą śmierci panującego króla.Tron może odziedziczyć wyłącznie królewski syn.Aby nominować następcę tronu należy przejść do ekranu dynastii i kliknąć na wizerunku następcy, który ma zostać królem po śmierci swojego ojca. Aktualnie nominowany książę oznaczany jest ikoną korony, która znajduje się po lewej od jego wizerunku.Należy pamiętać, by następcą był zawsze syn starszy. Nominowanie syna młodszego w większości przypadków skończy się wojną bratobójczą, która zaowocuje rozbiorem królestwa.Nie wolno dopuścić do tego, by dynastia pozostała bez następcy tronu. Efektem tego będzie wojna domowa i rozbiór królestwa.Aby król mógł spłodzić królewskiego syna lub córę musi najpierw poślubić królową. Aby zaaranżować mariaż należy skorzystać z ekranu dyplomacji i wystosować odpowiednią propozycję do królestwa pragnącego wydać za mąż księżniczkę.Trudno to jednoznacznie stwierdzić, ale wygląda na to, iż księżniczki arabskie oraz Słowianki są bardziej płodne niż kobiety z księstw zachodnich.
+
+
+Knights of Honor: Wielkie osiągnięcia
