@@ -9,9 +9,10 @@
 - **Q0. [in-progress] M0: каркас Rust+Bevy→WASM и просмотрщик карты** — Agent A.
   Крийт `src/` + оболочка `web/`, trunk dev-server, карта Европы (пан/зум), hover-провинции через декодер политической карты, рамка HUD, `cargo test`, `docs/ENGINE.md`, README.
   Готово, когда: чистый клон → `./dev.sh` → браузер показывает карту, пан/зум работает, `cargo test` зелёный.
-- **Q1. [in-progress] VM: контроль Windows VM 2 с Маака** — Agent B.
+- **Q1. [done] VM: контроль Windows VM 2 с Маака** — Agent B. Коммит «Q1: docs/VM.md».
   VMPal (app/MCP/AppleScript/CLI/SSH — что сработает), запуск VM, shell в госте, проверка shared folder `~/Downloads`, 7-Zip в госте, демонстрация copy in/out, `docs/VM.md`.
   Готово, когда: VM поднята с Маака, команда выполнена в госте, файл вынесен, `docs/VM.md` написан.
+  Итог: путь — `vmpal` CLI / MCP `vmpal_*` + SSH `kirill@192.168.128.3`; stop/start, exec(--admin), cp in/out, скриншот проверены; `Z:\Downloads` = `~/Downloads`; 7-Zip 26.06 arm64; DNS гостя → 1.1.1.1 (fake-ip прокси Маака); Windows обновилась до 26300.10251.
 - **Q2. [in-progress] Данные: распаковка полной игры и дифф с демо** — Agent C.
   Ждёт `runtime/full-game/Knights of Honor + MOD.exe` (торрент, ~1.3 GiB). Определить тип установщика,.unpack, инвентарь, KAPB-паки → `extracted/full/`, дефы→JSON → `docs/data/json-full/`, рендер арта, дифф demo↔full (все таблицы), RU-тексты (EN↔RU), ответы на открытые вопросы из отчёта.
   Готово, когда: `extracted/full/` на месте, JSON полные, `reports/full-vs-demo.md` написан.
