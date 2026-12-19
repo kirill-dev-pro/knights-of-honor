@@ -34,3 +34,7 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = true # без этого в wasm остаётся секция имён на ~33 МБ
+
+[dev-dependencies]
+# Проверка шейдера политкарты в тестах: та же naga, что у wgpu (WGSL → GLSL ES 3.00 для WebGL2).
+naga = { version = "=30.0.2", features = ["wgsl-in", "glsl-out"] }

@@ -1,5 +1,5 @@
 {
- "_source": "extracted/demo/Maps/Europe/map/realms.ini + docs/data/json/kingdoms_provinces.json (web/prepare_assets.py)",
+ "_source": "extracted/full/Maps/Europe/map/realms.ini + names_en_ru.json provinces.en (web/prepare_assets.py)",
  "_coords": "bounds и castle_pt — в сетке 1792×1792 (16 px мира на клетку; мир 28672 px, map.ini sizepels). Политкарта 1400×1400: px = grid × 1400/1792.",
  "grid_size": 1792,
  "world_size_pels": 28672,

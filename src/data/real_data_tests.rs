@@ -103,3 +103,253 @@ fn known_points() {
     assert_eq!(name(752, 648), Some("Bohemia"));
     assert_eq!(name(1232, 828), Some("Crimea"));
 }
+
+// --- Q3: WorldData, гербы, семьи, окна, шрифты (полная RU 1.05) ---
+
+use crate::data::bft::BftFont;
+use crate::data::screens::{IRect, WindowLayout};
+use crate::data::world::{Period, WorldData, WorldSources};
+
+fn world() -> WorldData {
+    let f = |n: &str| asset(&format!("data/{n}.json"));
+    let (kp, names, b, pr, her, kings, texts) = (
+        f("kingdoms_provinces"),
+        f("names_en_ru"),
+        f("buildings"),
+        f("provinces"),
+        f("heraldry"),
+        f("kings"),
+        f("ui_texts"),
+    );
+    WorldData::from_sources(&WorldSources {
+        kingdoms_provinces: &kp,
+        names_en_ru: &names,
+        buildings: &b,
+        provinces: &pr,
+        heraldry: &her,
+        kings: &kings,
+        ui_texts: &texts,
+    })
+    .expect("WorldData")
+}
+
+#[test]
+fn provinces_168_granada_first() {
+    let w = world();
+    assert_eq!(w.provinces.len(), 168);
+    let g = w.province(1).unwrap();
+    assert_eq!(g.key, "Granada");
+    assert_eq!(g.name.ru, "Гранада");
+    assert_eq!(g.name.en, "Granada");
+    assert_eq!(g.castle_pt, [223, 1444]);
+    assert_eq!(g.climate.as_deref(), Some("palms"));
+    assert_eq!(g.religion.as_deref(), Some("muslim"));
+    assert_eq!(g.rural.get("village"), Some(&3));
+    assert_eq!(w.province(168).unwrap().key, "Hordaland");
+    assert!(w.province(0).is_none() && w.province(169).is_none());
+    // EN-имя из словаря, не латинский ключ: Navarra → Navarre
+    assert_eq!(w.province_by_key("Navarra").unwrap().name.en, "Navarre");
+    // castle_level: 3 у 94 провинций, 0 у 73, 2 у одной
+    let lvl = |l| w.provinces.iter().filter(|p| p.castle_level == l).count();
+    assert_eq!((lvl(3), lvl(0), lvl(2)), (94, 73, 1));
+}
+
+#[test]
+fn kingdom_counts_per_period() {
+    let w = world();
+    let counts: Vec<(usize, usize)> = Period::ALL
+        .iter()
+        .map(|&p| {
+            let s = w.period(p);
+            (s.kingdoms.len(), s.landed().count())
+        })
+        .collect();
+    assert_eq!(counts, vec![(50, 48), (57, 54), (69, 61)]);
+    for p in Period::ALL {
+        let s = w.period(p);
+        // каждая из 168 провинций кому-то принадлежит, ровно одному
+        assert_eq!(s.owner[1..].iter().filter(|o| o.is_some()).count(), 168);
+        // столица (если задана) лежит в своих землях
+        for k in &s.kingdoms {
+            if let Some(c) = k.capital {
+                assert!(k.provinces.contains(&c), "{} {}", p.key(), k.key);
+            }
+        }
+    }
+    let byz = w.period(Period::Early).kingdom("Byzantia").unwrap();
+    assert_eq!(byz.provinces.len(), 17);
+    assert!(byz.human); // в Ранней эпохе human = 1 у Англии и Византии
+    let germany = w.period(Period::High).kingdom("Germany").unwrap();
+    assert_eq!(germany.provinces.len(), 17);
+    assert_eq!(germany.name.ru, "Германия");
+    // Гранада в Высоком Средневековье — у кого-то из мусульман
+    let owner = w.period(Period::High).owner_of(1).unwrap();
+    assert_eq!(owner.religion, "muslim");
+}
+
+#[test]
+fn vassals_high_period() {
+    let w = world();
+    let s = w.period(Period::High);
+    let mut pairs: Vec<(String, String)> = s
+        .vassal_pairs()
+        .into_iter()
+        .map(|(v, l)| (v.key.clone(), l.key.clone()))
+        .collect();
+    pairs.sort();
+    let mut want: Vec<(String, String)> = [
+        ("Brittany", "France"),
+        ("Wales", "England"),
+        ("Pomerania", "Germany"),
+        ("Bohemia", "Germany"),
+        ("Switzerland", "Germany"),
+        ("Italy", "Germany"),
+        ("Croatia", "Hungary"),
+        ("Athens", "Latins"),
+        ("Saloniki", "Latins"),
+        ("Kazan", "Golden Horde"),
+        ("Ryazan", "Golden Horde"),
+        ("Muscovy", "Golden Horde"),
+        ("Serbia", "Bulgaria"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    want.sort();
+    assert_eq!(pairs, want);
+    assert_eq!(w.period(Period::Early).vassal_pairs().len(), 1); // Лотарингия → Франция
+    assert_eq!(w.period(Period::Late).vassal_pairs().len(), 5);
+}
+
+#[test]
+fn royal_families_and_names() {
+    let w = world();
+    let s = w.period(Period::High);
+    let eng = s.kingdom("England").unwrap();
+    assert!(eng.human);
+    assert_eq!(eng.name.ru, "Англия");
+    let fam = eng.family.as_ref().unwrap();
+    let king = fam.king.as_ref().unwrap();
+    assert_eq!(king.name, "Richard I");
+    assert!(
+        king.skills
+            .iter()
+            .any(|k| k.skill == "conqueror" && k.level == 2)
+    );
+    assert_eq!(fam.queen.as_ref().unwrap().name, "Martha");
+    let ger = s.kingdom("Germany").unwrap().family.as_ref().unwrap();
+    assert_eq!(ger.king.as_ref().unwrap().name, "Frederick I Barbarossa");
+    assert_eq!(ger.princes.len(), 2);
+    // Семья ищется по имени файла `kings/<государство>;<эпоха>.txt` без учёта регистра (как в Windows).
+    // Файлов 50/54/69, но часть названа иначе, чем государство (Muskovy, teuton knights, ukraine…):
+    // такие файлы движок по имени не найдёт, у государства семьи из данных нет.
+    let fams: Vec<usize> = Period::ALL
+        .iter()
+        .map(|&p| {
+            w.period(p)
+                .kingdoms
+                .iter()
+                .filter(|k| k.family.is_some())
+                .count()
+        })
+        .collect();
+    assert_eq!(fams, vec![47, 50, 64]);
+    // словари: профессия cleric на диске RU 1.05 — «миссионер»
+    assert_eq!(
+        w.names.get("knight_professions", "cleric").unwrap().ru,
+        "миссионер"
+    );
+    assert_eq!(s.label.ru, "Средневековье (XII-XIII века)");
+    assert_eq!(w.period(Period::Early).label.ru, "Темные века (X-XI века)");
+    // строки интерфейса: акселератор & убран
+    assert_eq!(
+        w.texts.ru("main_game_toolbar;dynasty").as_deref(),
+        Some("Правящая династия")
+    );
+    assert_eq!(
+        w.texts.ru("advantages_dlg;close").as_deref(),
+        Some("Закрыть")
+    );
+    // постройки: на уровне замка 3 доступно больше, чем на 1
+    let n = |l| w.buildings_for_castle_level(l).count();
+    assert!(n(1) > 0 && n(3) > n(1), "{} {}", n(1), n(3));
+}
+
+#[test]
+fn heraldry_and_polit_colors() {
+    let w = world();
+    assert_eq!(w.polit_palette.len(), 256);
+    assert_eq!(w.colorization.len(), 16);
+    let atlas = w.shield_atlas;
+    assert_eq!(atlas.big.cell, [57, 80]);
+    assert_eq!(atlas.small.cell, [17, 24]);
+    let high = w.period(Period::High);
+    let ger = high.kingdom("Germany").unwrap();
+    // жёлтая Германия, красная Англия, оливковый Папский престол — как на скриншоте 1.05
+    assert_eq!(
+        (ger.polit_color_index, ger.polit_color),
+        (181, [253, 237, 0])
+    );
+    assert_eq!(high.kingdom("England").unwrap().polit_color, [180, 18, 23]);
+    assert_eq!(high.kingdom("Papacy").unwrap().polit_color, [175, 170, 10]);
+    assert_eq!((ger.color1, ger.color2, ger.ornament), (14, 3, 12));
+    let hl = w.period(Period::Early).kingdom("Highlands").unwrap();
+    assert_eq!((hl.color1, hl.color2, hl.ornament), (6, 15, 9));
+    for p in Period::ALL {
+        for k in &w.period(p).kingdoms {
+            assert!((k.shield as u32) < atlas.big.count, "{} {}", p.key(), k.key);
+        }
+    }
+}
+
+#[test]
+fn shipped_window_layouts_parse() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/assets/ui/screens");
+    let mut n = 0;
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let p = e.unwrap().path();
+        let l = WindowLayout::from_bytes(&std::fs::read(&p).unwrap())
+            .unwrap_or_else(|| panic!("{}", p.display()));
+        assert!(l.rect.w > 0 && l.rect.h > 0, "{}", p.display());
+        n += 1;
+    }
+    assert_eq!(n, 12);
+    let main = WindowLayout::from_bytes(&asset("ui/screens/main_world.in2")).unwrap();
+    assert_eq!(main.rect, IRect::new(0, 600, 1024, 200));
+    let dynasty = main.control("dynasty").unwrap();
+    assert_eq!(
+        dynasty.rect.offset(main.rect.x, main.rect.y),
+        IRect::new(183, 712, 59, 57)
+    );
+    assert_eq!(dynasty.id, Some(16000));
+    assert_eq!(
+        dynasty.tooltip.as_deref(),
+        Some("main_game_toolbar;dynasty")
+    );
+    let ki = WindowLayout::from_bytes(&asset("ui/screens/kingdom_info.in2")).unwrap();
+    assert_eq!(ki.rect, IRect::new(212, 82, 594, 504));
+    assert_eq!(
+        ki.close_button().unwrap().rect,
+        IRect::new(556, 473, 29, 29)
+    );
+    assert_eq!(
+        ki.control("title").unwrap().text.as_deref(),
+        Some("kingdominfodlg;title")
+    );
+}
+
+#[test]
+fn bft_fonts_have_cyrillic() {
+    for name in crate::game::text::FONT_KEYS {
+        let f = BftFont::parse(&asset(&format!("fonts/{name}.bft"))).expect(name);
+        for ch in ['А', 'Ж', 'я', 'ё', 'A', 'z', '0'] {
+            if ch == 'ё' {
+                continue; // в части шрифтов нет «ё» — пишем «е», как сама игра
+            }
+            assert!(f.glyphs.contains_key(&ch), "{name}: нет {ch}");
+        }
+        assert!(f.measure("Гранада") > 20.0, "{name}");
+        let atlas = f.build_atlas(512);
+        assert!(atlas.height.is_power_of_two() && atlas.rects.contains_key(&'Ж'));
+    }
+}

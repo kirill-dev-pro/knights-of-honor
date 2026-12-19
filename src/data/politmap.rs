@@ -210,6 +210,42 @@ impl PoliticalMap {
         }
         counts
     }
+
+    /// Сухопутные соседи: пары провинций, у которых не меньше `min_edge` общих рёбер пикселей
+    /// (по 4-соседству). Порог отсекает касание углом и «шальные» пиксели. Индекс = id,
+    /// списки отсортированы. Нужно туману войны (видны свои земли и соседи) и позже — ИИ.
+    pub fn adjacency(&self, min_edge: u32) -> Vec<Vec<ProvinceId>> {
+        let mut edges: std::collections::HashMap<(ProvinceId, ProvinceId), u32> =
+            std::collections::HashMap::new();
+        let (w, h) = (self.width as usize, self.height as usize);
+        let mut bump = |a: ProvinceId, b: ProvinceId| {
+            if a != 0 && b != 0 && a != b {
+                *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let a = self.ids[y * w + x];
+                if x + 1 < w {
+                    bump(a, self.ids[y * w + x + 1]);
+                }
+                if y + 1 < h {
+                    bump(a, self.ids[(y + 1) * w + x]);
+                }
+            }
+        }
+        let mut adj: Vec<Vec<ProvinceId>> = vec![Vec::new(); 256];
+        for ((a, b), n) in edges {
+            if n >= min_edge {
+                adj[a as usize].push(b);
+                adj[b as usize].push(a);
+            }
+        }
+        for v in &mut adj {
+            v.sort_unstable();
+        }
+        adj
+    }
 }
 
 #[cfg(test)]
@@ -290,6 +326,25 @@ mod tests {
         assert_eq!(b[1], None);
         let c = m.pixel_counts();
         assert_eq!((c[0], c[5], c[9]), (8, 3, 1));
+    }
+
+    #[test]
+    fn adjacency_counts_shared_edges() {
+        // 5 и 9 делят два ребра, 9 и 4 — одно, 5 и 4 касаются только углом
+        let data = bmp(
+            3,
+            &[&[1, 1, 2], &[1, 1, 2], &[0, 0, 3]],
+            &[0, 5, 9, 4],
+            true,
+        );
+        let m = PoliticalMap::from_bmp(&data).unwrap();
+        let a = m.adjacency(1);
+        assert_eq!(a[5], vec![9]);
+        assert_eq!(a[9], vec![4, 5]);
+        assert_eq!(a[4], vec![9]);
+        let strict = m.adjacency(2);
+        assert_eq!(strict[9], vec![5]);
+        assert!(strict[4].is_empty());
     }
 
     #[test]

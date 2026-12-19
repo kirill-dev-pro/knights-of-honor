@@ -75,6 +75,12 @@ impl MapView {
         }
     }
 
+    /// Поставить точку карты в центр экрана (клик по миникарте, переход к провинции).
+    pub fn center_on(&mut self, p: Vec2) {
+        self.center = p;
+        self.clamp();
+    }
+
     /// Видимая часть карты `[min, max]` в пикселях карты (может выходить за карту при малом зуме).
     pub fn visible_rect(&self) -> (Vec2, Vec2) {
         (

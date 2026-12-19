@@ -1,0 +1,703 @@
+//! Основа оконной системы: окна по раскладкам `Defs/Screens/**/*.in2` (геометрия, подписи, шрифты),
+//! фоны — готовые PNG из `art`-компоновщика; кнопки нижней панели с подсказками; горячие клавиши
+//! (F1–F10 по руководству); захват мыши интерфейсом. Наполнение окон — [`super::windows`].
+
+use bevy::image::{ImageLoaderSettings, ImageSampler};
+use bevy::prelude::*;
+use bevy::sprite::Anchor;
+use bevy::window::PrimaryWindow;
+
+use super::hud::{HUD_GOLD, HudMask, Z_HUD_TEXT};
+use super::load::{GameData, Session};
+use super::map::MapCam;
+use super::polit::castle_px;
+use super::screen::{ScreenFit, cursor_virtual};
+use super::text::{Align, BitmapText, Fonts};
+use super::windows;
+use crate::data::screens::{IRect, WindowLayout};
+use crate::view::virtual_to_world;
+
+pub const Z_WINDOW: f32 = 30.0;
+pub const Z_TOOLTIP: f32 = 90.0;
+
+/// Курсор в виртуальных координатах и занят ли он интерфейсом (HUD, открытые окна).
+#[derive(Resource, Default, Debug)]
+pub struct UiPointer {
+    pub cursor: Option<Vec2>,
+    pub over_ui: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WinKind {
+    /// Панель провинции (клик по карте).
+    Province,
+    /// F6 «Казна державы» (заглушка под экономику).
+    Economy,
+    /// F8 «Обзор провинций».
+    Overview,
+    /// F5 «Правящая династия».
+    Dynasty,
+    /// F7 «Преимущества державы».
+    Advantages,
+    /// F9 «Ранжировка держав».
+    Ranking,
+    /// F1 «Королевская библиотека» (пока — список клавиш).
+    Library,
+    /// Esc.
+    Menu,
+    /// B: окно города выбранной провинции (заглушка под Q6).
+    Town,
+    /// K / клик по слотам рыцарей на верхней панели: двор (заглушка под Q9).
+    Court,
+    /// Num7: легенда политического вида.
+    Legend,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Slot {
+    Left,
+    Right,
+    Center,
+}
+
+impl WinKind {
+    pub const ALL: [WinKind; 11] = [
+        WinKind::Province,
+        WinKind::Economy,
+        WinKind::Overview,
+        WinKind::Dynasty,
+        WinKind::Advantages,
+        WinKind::Ranking,
+        WinKind::Library,
+        WinKind::Menu,
+        WinKind::Town,
+        WinKind::Court,
+        WinKind::Legend,
+    ];
+
+    /// Ключ фона `ui/windows/<key>.png` и раскладки `ui/screens/<key>.in2`.
+    pub fn asset(self) -> &'static str {
+        match self {
+            WinKind::Province => "province",
+            WinKind::Economy | WinKind::Overview => "kingdom_info",
+            WinKind::Dynasty => "royal_family",
+            WinKind::Advantages => "advantages",
+            WinKind::Ranking => "ranking",
+            WinKind::Library | WinKind::Court => "court",
+            WinKind::Menu => "menu",
+            WinKind::Town => "buildings",
+            WinKind::Legend => "legend",
+        }
+    }
+
+    /// Прямоугольник окна на экране: из раскладки; панель провинции — справа под верхней панелью.
+    pub fn rect(self, layout: &WindowLayout) -> IRect {
+        match self {
+            WinKind::Province => {
+                IRect::new(1024 - layout.rect.w - 6, 82, layout.rect.w, layout.rect.h)
+            }
+            _ => layout.rect,
+        }
+    }
+
+    fn slot(self) -> Slot {
+        match self {
+            WinKind::Province | WinKind::Legend => Slot::Right,
+            WinKind::Town => Slot::Left,
+            _ => Slot::Center,
+        }
+    }
+
+    /// Подпись `title` из .in2 заменяется своей (у окон, собранных на чужом фоне).
+    pub fn own_title(self) -> bool {
+        matches!(self, WinKind::Province | WinKind::Overview)
+    }
+}
+
+/// Открытые окна; последнее — верхнее. Центральные диалоги взаимоисключающие и закрывают боковые
+/// панели; боковые (провинция, легенда, город) вытесняют только соседа по своему месту.
+#[derive(Resource, Default, Debug)]
+pub struct OpenWindows(pub Vec<WinKind>);
+
+impl OpenWindows {
+    pub fn is_open(&self, k: WinKind) -> bool {
+        self.0.contains(&k)
+    }
+
+    pub fn open(&mut self, k: WinKind) {
+        if self.0.last() == Some(&k) {
+            return;
+        }
+        let slot = k.slot();
+        self.0.retain(|&o| {
+            o != k && o.slot() != slot && !(slot == Slot::Center || o.slot() == Slot::Center)
+        });
+        self.0.push(k);
+    }
+
+    pub fn close(&mut self, k: WinKind) {
+        if self.is_open(k) {
+            self.0.retain(|&o| o != k);
+        }
+    }
+
+    pub fn toggle(&mut self, k: WinKind) {
+        if self.is_open(k) {
+            self.close(k);
+        } else {
+            self.open(k);
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct UiWindow {
+    pub kind: WinKind,
+    pub rect: IRect,
+    /// Кнопка закрытия (в координатах экрана), если есть.
+    pub close: Option<IRect>,
+}
+
+/// Контейнер динамического содержимого окна (пересобирается при открытии/смене выбора).
+#[derive(Component)]
+pub struct WindowContent(pub WinKind);
+
+/// Кнопка нижней панели (`main_world.in2`).
+#[derive(Component)]
+pub struct HudButton {
+    pub name: String,
+    pub rect: IRect,
+    pub tooltip: String,
+}
+
+#[derive(Component)]
+pub struct Tooltip;
+
+#[derive(Component)]
+pub struct TooltipBack;
+
+/// Название вида на верхней панели (`top_toolbar.in2 [view_title]`).
+#[derive(Component)]
+pub struct ViewTitle;
+
+/// Область слотов придворных рыцарей на верхней панели (`top_toolbar.in2 [kingdom_nobility]`).
+const COURT_AREA: IRect = IRect::new(244, 23, 600, 74);
+
+fn hotkey(name: &str) -> &'static str {
+    match name {
+        "menu" => "Esc",
+        "help" => "F1",
+        "dynasty" => "F5",
+        "economy" => "F6",
+        "advantages" => "F7",
+        "realms" => "F8",
+        "ranking" => "F9",
+        "polit_map" => "F10",
+        _ => "",
+    }
+}
+
+fn button_action(name: &str) -> Option<WinKind> {
+    Some(match name {
+        "menu" => WinKind::Menu,
+        "help" => WinKind::Library,
+        "dynasty" => WinKind::Dynasty,
+        "economy" => WinKind::Economy,
+        "advantages" => WinKind::Advantages,
+        "realms" => WinKind::Overview,
+        "ranking" => WinKind::Ranking,
+        _ => return None,
+    })
+}
+
+fn rgba(c: Option<[u8; 4]>, default: Color) -> Color {
+    c.map_or(default, |[r, g, b, a]| Color::srgba_u8(r, g, b, a))
+}
+
+/// Подписи из .in2 (ссылки на строки → RU) в прямоугольниках контролов. Возвращает сущности.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_layout_labels(
+    commands: &mut Commands,
+    parent: Entity,
+    layout: &WindowLayout,
+    data: &GameData,
+    fonts: &Fonts,
+    default_color: Color,
+    skip: &[&str],
+    align: Align,
+) {
+    for c in layout.labels() {
+        if skip.iter().any(|s| c.name.eq_ignore_ascii_case(s)) {
+            continue;
+        }
+        let Some(reference) = &c.text else { continue };
+        let text = data.ru(reference);
+        let font = c
+            .font
+            .clone()
+            .or(layout.font.clone())
+            .unwrap_or("toolbar".into());
+        let color = rgba(c.text_color, default_color);
+        let r = c.rect;
+        let lines = fonts
+            .get(&font)
+            .map_or(1, |f| f.font.wrap(&text, r.w as f32).len()) as f32;
+        let h = fonts.height(&font);
+        let y = (r.y as f32 + ((r.h as f32 - h * lines) / 2.0).max(0.0)).round();
+        let mut t = BitmapText::new(text, &font)
+            .color(color)
+            .align(align)
+            .width(r.w as f32);
+        if let Some(s) = c.shadow_color.filter(|_| c.style.contains("BL_DRAWSHADOW")) {
+            t = t.shadow(rgba(Some(s), Color::BLACK));
+        } else if c.style.contains("BL_DRAWSHADOW") {
+            t = t.shadow(Color::srgba(0.0, 0.0, 0.0, 0.8));
+        }
+        commands.spawn((ChildOf(parent), t, Transform::from_xyz(r.x as f32, -y, 0.3)));
+    }
+}
+
+/// Окна, кнопки, подписи панелей — когда данные загружены.
+pub fn spawn_ui(
+    mut commands: Commands,
+    data: Res<GameData>,
+    fonts: Res<Fonts>,
+    assets: Res<AssetServer>,
+) {
+    let nearest = |path: String| -> Handle<Image> {
+        assets
+            .load_builder()
+            .with_settings(|s: &mut ImageLoaderSettings| s.sampler = ImageSampler::nearest())
+            .load(path)
+    };
+    // окна
+    for (i, kind) in WinKind::ALL.into_iter().enumerate() {
+        let Some(layout) = data.layout(kind.asset()) else {
+            warn!("нет раскладки окна {}", kind.asset());
+            continue;
+        };
+        let rect = kind.rect(layout);
+        let close = layout.close_button().map(|c| c.rect.offset(rect.x, rect.y));
+        let z = Z_WINDOW + i as f32 * 2.0;
+        let root = commands
+            .spawn((
+                UiWindow { kind, rect, close },
+                Transform::from_translation(
+                    virtual_to_world(Vec2::new(rect.x as f32, rect.y as f32)).extend(z),
+                ),
+                Visibility::Hidden,
+            ))
+            .id();
+        commands.spawn((
+            ChildOf(root),
+            Sprite::from_image(nearest(format!("ui/windows/{}.png", kind.asset()))),
+            Anchor::TOP_LEFT,
+            Transform::from_xyz(0.0, 0.0, 0.0),
+        ));
+        let mut skip = vec![];
+        if kind.own_title() {
+            skip.push("title");
+        }
+        if matches!(kind, WinKind::Library | WinKind::Court) {
+            skip.push("goto"); // «Где?» свитка сообщения — к двору и библиотеке не относится
+        }
+        let align = if kind == WinKind::Legend {
+            Align::Left
+        } else {
+            Align::Center
+        };
+        let default_color = match kind {
+            WinKind::Dynasty | WinKind::Menu | WinKind::Legend => Color::srgb_u8(230, 220, 190),
+            _ => Color::BLACK,
+        };
+        spawn_layout_labels(
+            &mut commands,
+            root,
+            layout,
+            &data,
+            &fonts,
+            default_color,
+            &skip,
+            align,
+        );
+        commands.spawn((
+            ChildOf(root),
+            WindowContent(kind),
+            Transform::from_xyz(0.0, 0.0, 0.5),
+            Visibility::Inherited,
+        ));
+    }
+
+    // кнопки нижней панели: подсветка R-кадром полосы N/R/S, подсказка
+    if let Some(main) = data.layout("main_world") {
+        for c in main.controls.iter().filter(|c| c.tooltip.is_some()) {
+            let rect = c.rect.offset(main.rect.x, main.rect.y);
+            let key = hotkey(&c.name);
+            let mut tooltip = data.ru(c.tooltip.as_deref().unwrap_or_default());
+            if !key.is_empty() {
+                tooltip = format!("{tooltip} ({key})");
+            }
+            commands.spawn((
+                HudButton {
+                    name: c.name.clone(),
+                    rect,
+                    tooltip,
+                },
+                Sprite {
+                    image: nearest(format!("ui/buttons/{}.png", c.name)),
+                    rect: Some(Rect::new(0.0, 0.0, rect.w as f32, rect.h as f32)),
+                    ..default()
+                },
+                Anchor::TOP_LEFT,
+                Transform::from_translation(
+                    virtual_to_world(Vec2::new(rect.x as f32, rect.y as f32))
+                        .extend(Z_HUD_TEXT - 1.0),
+                ),
+                Visibility::Hidden,
+            ));
+        }
+    }
+    // подписи верхней панели («Сила державы», «Сокровищница») и название вида
+    if let Some(top) = data.layout("top_toolbar") {
+        let root = commands
+            .spawn((
+                Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(Z_HUD_TEXT)),
+                Visibility::Inherited,
+            ))
+            .id();
+        spawn_layout_labels(
+            &mut commands,
+            root,
+            top,
+            &data,
+            &fonts,
+            HUD_GOLD,
+            &[],
+            Align::Center,
+        );
+        if let Some(v) = top.control("view_title") {
+            commands.spawn((
+                ChildOf(root),
+                ViewTitle,
+                BitmapText::new("", "tooltips")
+                    .color(HUD_GOLD)
+                    .shadow(Color::BLACK)
+                    .align(Align::Center)
+                    .width(v.rect.w as f32),
+                Transform::from_xyz(v.rect.x as f32, -(v.rect.y as f32 + 1.0), 0.3),
+            ));
+        }
+    }
+    // подсказка
+    let tip = commands
+        .spawn((
+            Tooltip,
+            Transform::from_xyz(0.0, 0.0, Z_TOOLTIP),
+            Visibility::Hidden,
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(tip),
+        TooltipBack,
+        Sprite::from_color(Color::srgba(0.08, 0.07, 0.05, 0.9), Vec2::ONE),
+        Anchor::TOP_LEFT,
+        Transform::from_xyz(-4.0, 3.0, 0.0),
+    ));
+    commands.spawn((
+        ChildOf(tip),
+        BitmapText::new("", "knights_kingdom")
+            .color(HUD_GOLD)
+            .shadow(Color::BLACK),
+        Transform::from_xyz(0.0, 0.0, 0.1),
+    ));
+}
+
+/// Курсор и признак «над интерфейсом» — первым делом в кадре.
+pub fn update_pointer(
+    window: Single<&Window, With<PrimaryWindow>>,
+    fit: Res<ScreenFit>,
+    mask: Option<Res<HudMask>>,
+    open: Res<OpenWindows>,
+    wins: Query<&UiWindow>,
+    mut pointer: ResMut<UiPointer>,
+) {
+    let cursor = cursor_virtual(&window, &fit);
+    let over_ui = cursor.is_some_and(|v| {
+        mask.as_ref().is_some_and(|m| m.covers(v))
+            || wins
+                .iter()
+                .any(|w| open.is_open(w.kind) && w.rect.contains(v.x, v.y))
+    });
+    pointer.cursor = cursor;
+    pointer.over_ui = over_ui;
+}
+
+/// Клики по интерфейсу: закрытие окон, кнопки панели, двор на верхней панели.
+#[allow(clippy::too_many_arguments)]
+pub fn ui_clicks(
+    pointer: Res<UiPointer>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    wins: Query<&UiWindow>,
+    hud_buttons: Query<&HudButton>,
+    data: Option<Res<GameData>>,
+    session: Option<ResMut<Session>>,
+    mut open: ResMut<OpenWindows>,
+) {
+    if !buttons.just_pressed(MouseButton::Left) {
+        return;
+    }
+    let Some(v) = pointer.cursor else { return };
+    // верхнее открытое окно под курсором
+    let top = open.0.iter().rev().copied().find_map(|k| {
+        wins.iter()
+            .find(|w| w.kind == k && w.rect.contains(v.x, v.y))
+    });
+    if let Some(w) = top {
+        let on_close = w.close.is_some_and(|c| c.contains(v.x, v.y));
+        let back = w.kind == WinKind::Menu
+            && data
+                .as_ref()
+                .and_then(|d| d.layout("menu"))
+                .and_then(|l| l.control("back"))
+                .is_some_and(|b| b.rect.offset(w.rect.x, w.rect.y).contains(v.x, v.y));
+        // свиток без кнопки закрытия закрывается щелчком
+        let scroll = matches!(w.kind, WinKind::Library | WinKind::Court);
+        if on_close || back || scroll {
+            open.close(w.kind);
+        }
+        return;
+    }
+    if let Some(b) = hud_buttons.iter().find(|b| b.rect.contains(v.x, v.y)) {
+        if b.name == "polit_map" {
+            if let Some(mut s) = session {
+                s.political = !s.political;
+            }
+        } else if let Some(k) = button_action(&b.name) {
+            open.toggle(k);
+        }
+        return;
+    }
+    if pointer.over_ui && COURT_AREA.contains(v.x, v.y) {
+        open.toggle(WinKind::Court);
+    }
+}
+
+/// Горячие клавиши стратегического/политического вида (руководство, раздел Controls).
+pub fn hotkeys(
+    keys: Res<ButtonInput<KeyCode>>,
+    data: Option<Res<GameData>>,
+    pm: Option<Res<super::load::Politmap>>,
+    session: Option<ResMut<Session>>,
+    mut open: ResMut<OpenWindows>,
+    mut cam: ResMut<MapCam>,
+) {
+    let (Some(data), Some(pm), Some(mut session)) = (data, pm, session) else {
+        return;
+    };
+    for (key, kind) in [
+        (KeyCode::F1, WinKind::Library),
+        (KeyCode::F5, WinKind::Dynasty),
+        (KeyCode::F6, WinKind::Economy),
+        (KeyCode::F7, WinKind::Advantages),
+        (KeyCode::F8, WinKind::Overview),
+        (KeyCode::F9, WinKind::Ranking),
+        (KeyCode::KeyK, WinKind::Court),
+        (KeyCode::Numpad7, WinKind::Legend),
+    ] {
+        if keys.just_pressed(key) {
+            open.toggle(kind);
+        }
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        match open.0.last().copied() {
+            Some(k) => open.close(k),
+            None => open.open(WinKind::Menu),
+        }
+    }
+    if keys.any_just_pressed([KeyCode::F10, KeyCode::Numpad3]) {
+        session.political = !session.political;
+    }
+    if keys.just_pressed(KeyCode::KeyG) {
+        session.fog = !session.fog;
+    }
+    if keys.just_pressed(KeyCode::KeyB) && session.selected.is_some() {
+        open.toggle(WinKind::Town);
+    }
+    if keys.just_pressed(KeyCode::KeyM) {
+        let size = cam.0.map_size;
+        cam.0.zoom = cam.0.min_zoom;
+        cam.0.center_on(size / 2.0);
+    }
+    // Пробел: своё государство — выбрать столицу и показать её
+    if keys.just_pressed(KeyCode::Space)
+        && let Some(cap) = session
+            .player
+            .and_then(|p| session.setup(&data.world).kingdoms[p].capital)
+        && let Some(p) = data.world.province(cap)
+    {
+        session.selected = Some(cap);
+        open.open(WinKind::Province);
+        // столица — посередине свободной части экрана слева от панели провинции
+        cam.0.center_on(castle_px(&pm, p.castle_pt));
+        cam.0
+            .drag(Vec2::new(super::map::FREE_AREA_CENTER - 512.0, 0.0));
+    }
+}
+
+/// Подсветка кнопок панели (R — наведение, S — окно открыто) и подсказка над кнопкой.
+#[allow(clippy::too_many_arguments)]
+pub fn hud_buttons_hover(
+    pointer: Res<UiPointer>,
+    open: Res<OpenWindows>,
+    session: Option<Res<Session>>,
+    fonts: Option<Res<Fonts>>,
+    mut buttons: Query<(&HudButton, &mut Sprite, &mut Visibility), Without<Tooltip>>,
+    mut tip: Single<(&mut Transform, &mut Visibility, &Children), With<Tooltip>>,
+    mut tip_text: Query<&mut BitmapText>,
+    mut tip_back: Query<&mut Sprite, (With<TooltipBack>, Without<HudButton>)>,
+) {
+    let v = pointer.cursor;
+    let mut hovered: Option<(String, IRect)> = None;
+    for (b, mut sprite, mut vis) in &mut buttons {
+        let over = v.is_some_and(|v| b.rect.contains(v.x, v.y));
+        let active = button_action(&b.name).is_some_and(|k| open.is_open(k))
+            || (b.name == "polit_map" && session.as_ref().is_some_and(|s| s.political));
+        let frame = if over {
+            1.0
+        } else if active {
+            2.0
+        } else {
+            -1.0
+        };
+        let new_vis = if frame < 0.0 {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        vis.set_if_neq(new_vis);
+        if frame >= 0.0 {
+            let w = b.rect.w as f32;
+            let r = Some(Rect::new(
+                frame * w,
+                0.0,
+                (frame + 1.0) * w,
+                b.rect.h as f32,
+            ));
+            if sprite.rect != r {
+                sprite.rect = r;
+            }
+        }
+        if over {
+            hovered = Some((b.tooltip.clone(), b.rect));
+        }
+    }
+    if hovered.is_none()
+        && let Some(v) = v
+        && pointer.over_ui
+        && COURT_AREA.contains(v.x, v.y)
+        && !open.is_open(WinKind::Court)
+    {
+        hovered = Some((
+            "Придворные рыцари (K)".into(),
+            IRect::new(v.x as i32 - 40, 100, 0, 0),
+        ));
+    }
+    let (t, vis, children) = &mut *tip;
+    match hovered {
+        Some((text, rect)) => {
+            let width = fonts
+                .as_ref()
+                .map_or(100.0, |f| f.measure("knights_kingdom", &text));
+            let height = fonts.as_ref().map_or(16.0, |f| f.height("knights_kingdom"));
+            let x = (rect.x as f32).clamp(6.0, 1024.0 - width - 10.0);
+            let y = if rect.y > 400 {
+                rect.y as f32 - height - 8.0
+            } else {
+                rect.y as f32 + 4.0
+            };
+            t.translation = virtual_to_world(Vec2::new(x, y)).extend(Z_TOOLTIP);
+            vis.set_if_neq(Visibility::Inherited);
+            for c in children.iter() {
+                if let Ok(mut bt) = tip_text.get_mut(c)
+                    && bt.text != text
+                {
+                    bt.text = text.clone();
+                }
+                if let Ok(mut s) = tip_back.get_mut(c) {
+                    s.custom_size = Some(Vec2::new(width + 8.0, height + 5.0));
+                }
+            }
+        }
+        None => {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+    }
+}
+
+/// Показывает/прячет окна и пересобирает содержимое открытых при смене выбора/окон/вида.
+#[allow(clippy::too_many_arguments)]
+pub fn refresh_windows(
+    mut commands: Commands,
+    open: Res<OpenWindows>,
+    data: Option<Res<GameData>>,
+    session: Option<Res<Session>>,
+    fonts: Option<Res<Fonts>>,
+    assets: Res<AssetServer>,
+    mut wins: Query<(&UiWindow, &mut Visibility)>,
+    contents: Query<(Entity, &WindowContent)>,
+    mut view_title: Query<&mut BitmapText, With<ViewTitle>>,
+) {
+    let (Some(data), Some(session), Some(fonts)) = (data, session, fonts) else {
+        return;
+    };
+    let fresh = data.is_added();
+    if !fresh && !open.is_changed() && !session.is_changed() {
+        return;
+    }
+    for (w, mut vis) in &mut wins {
+        vis.set_if_neq(if open.is_open(w.kind) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+    for (e, c) in &contents {
+        commands.entity(e).despawn_children();
+        if open.is_open(c.0) {
+            windows::fill(&mut commands, e, c.0, &data, &session, &fonts, &assets);
+        }
+    }
+    let title = if session.political {
+        data.ru("main_game_toolbar;pol_map")
+    } else {
+        String::new()
+    };
+    for mut t in &mut view_title {
+        if t.text != title {
+            t.text = title.clone();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_slots() {
+        let mut o = OpenWindows::default();
+        o.open(WinKind::Province);
+        o.open(WinKind::Town);
+        assert_eq!(o.0, vec![WinKind::Province, WinKind::Town]);
+        o.open(WinKind::Legend); // вытесняет панель провинции (то же место справа)
+        assert_eq!(o.0, vec![WinKind::Town, WinKind::Legend]);
+        o.open(WinKind::Dynasty); // центральный диалог закрывает всё
+        assert_eq!(o.0, vec![WinKind::Dynasty]);
+        o.open(WinKind::Ranking);
+        assert_eq!(o.0, vec![WinKind::Ranking]);
+        o.open(WinKind::Province); // боковая панель закрывает центральный диалог
+        assert_eq!(o.0, vec![WinKind::Province]);
+        o.toggle(WinKind::Province);
+        assert!(o.0.is_empty());
+    }
+}

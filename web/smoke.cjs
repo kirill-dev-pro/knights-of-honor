@@ -1,4 +1,5 @@
-// Smoke-проверка в headless Chromium: загрузка, зум колесом, перетаскивание, hover → 3 скриншота.
+// Smoke-проверка в headless Chromium: загрузка, зум колесом, перетаскивание, hover, клик по провинции
+// (панель), окна F5/F9, окно города (B) → 7 скриншотов.
 // Не зависимость проекта: берёт любой установленный playwright-core и Chromium (см. docs/ENGINE.md).
 //
 //   PWCORE=/path/to/node_modules/playwright-core \
@@ -39,8 +40,27 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await page.waitForTimeout(800);
   await page.screenshot({ path: out + '/03_hover.png' });
 
+  // клик без сдвига по провинции под курсором — панель провинции справа
+  await page.mouse.click(off.x + 450, off.y + 380);
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: out + '/04_province.png' });
+
+  await page.keyboard.press('KeyB');
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: out + '/05_town.png' });
+
+  await page.keyboard.press('F5');
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: out + '/06_dynasty.png' });
+
+  await page.keyboard.press('F9');
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: out + '/07_ranking.png' });
+  await page.keyboard.press('Escape');
+
   const errors = logs.filter((l) => /pageerror|panicked|ERROR/.test(l));
-  console.log(errors.length ? errors.join('\n') : 'ok: 01_start.png, 02_zoomed.png, 03_hover.png в ' + out);
+  if (process.env.SMOKE_LOGS) console.log(logs.join('\n'));
+  console.log(errors.length ? errors.join('\n') : 'ok: 01_start … 07_ranking.png в ' + out);
   await browser.close();
   process.exit(errors.length ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
