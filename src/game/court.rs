@@ -32,6 +32,10 @@ use crate::sim::tables::Profession;
 use crate::sim::{ActionError, SimWorld};
 use crate::view::virtual_to_world;
 
+/// Шпионы Q13: миссии на карточке, режим «Шпионы», время шпионской службы.
+#[path = "spies.rs"]
+pub mod spies;
+
 /// Места на верхней панели: 9 × (59 + 1) от (244, 23), высота 74.
 pub const BAR: IRect = IRect::new(244, 23, 600, 74);
 const SLOT_STEP: i32 = 60;
@@ -98,6 +102,8 @@ enum Mode {
     #[default]
     Card,
     Hire,
+    /// Q13: шпионы за границей, пойманные чужие, журнал.
+    Spies,
 }
 
 /// Состояние окна двора.
@@ -137,6 +143,8 @@ enum Act {
     Learn(Skill),
     Order(String),
     Assign(usize, Profession),
+    /// Q13: режим «Шпионы».
+    SpiesMode,
 }
 
 #[derive(Clone, Debug)]
@@ -654,11 +662,11 @@ fn knight_tip(
         Task::Imprisoned { by } => Some(by),
         Task::Court => None,
     };
-    let body = kt.knight_text(key, kn, |n, _| match n {
-        "KINGDOM" => target.map(|t| kingdom_ru(data, session, t)),
+    let body = kt.knight_text(key, kn, |n, c| match n {
+        "KINGDOM" => target.map(|t| spies::kingdom_case(data, session, w, t, c)),
         "REALM" => gov.map(|p| province_ru(data, p)),
         "TOWN" => gov.map(|p| town_ru(kt, data, p)),
-        _ => None,
+        other => spies::puppet_tag(w, kt, data, session, k, id, other, c),
     });
     match body {
         Some(b) => format!("{head}\n{b}"),
@@ -993,9 +1001,11 @@ fn rebuild_window(
             "Все девять мест заняты."
         },
     );
+    spies::spies_button(&mut p);
     // правая часть
     match (ui.mode, ui.sel) {
         (Mode::Hire, _) => draw_hire(&mut p, &art, &kt, &tables, w, &data, &session, &ui, k),
+        (Mode::Spies, _) => spies::draw_spies(&mut p, &art, &kt, w, &data, &session, k, &ui),
         (Mode::Card, Some(Sel::Knight(id))) if court.get(id).is_some() => {
             draw_card(&mut p, &art, &kt, &tables, w, &data, &session, k, id)
         }
@@ -1238,17 +1248,17 @@ fn draw_card(
     }
 
     // приказы
-    let orders: Vec<String> = kt.orders(kn).to_vec();
+    let orders: Vec<String> = spies::card_orders(w, kt, k, id, kn);
     let sel_prov = session.selected;
     let sel_owner = sel_prov
         .and_then(|pid| w.province(pid))
         .and_then(|p| p.owner);
-    let extra = |n: &str, _c: &str| -> Option<String> {
+    let extra = |n: &str, c: &str| -> Option<String> {
         match n {
-            "KINGDOM" => sel_owner.map(|o| kingdom_ru(data, session, o)),
+            "KINGDOM" => sel_owner.map(|o| spies::kingdom_case(data, session, w, o, c)),
             "REALM" => sel_prov.map(|pid| province_ru(data, pid)),
             "TOWN" => sel_prov.map(|pid| town_ru(kt, data, pid)),
-            _ => None,
+            other => spies::puppet_tag(w, kt, data, session, k, id, other, c),
         }
     };
     let gov = w.governed_by(k, id);
@@ -1307,10 +1317,15 @@ fn draw_card(
                 matches!(kn.task, Task::Imprisoned { .. })
             }
             other => {
-                if let Some(r) = pending_reason(other) {
-                    tip += &format!("\n{r}");
+                if let Some((ok, extra)) = spies::order_state(w, t, kt, session, k, id, other) {
+                    tip += &extra;
+                    ok
+                } else {
+                    if let Some(r) = pending_reason(other) {
+                        tip += &format!("\n{r}");
+                    }
+                    false
                 }
-                false
             }
         };
         action_button(p, art, o, x, 464, enabled, Act::Order(o.clone()), tip);
@@ -1350,9 +1365,17 @@ fn draw_prisoner(
         Some(340.0),
         Align::Left,
     );
-    let price = w.ransom_price(t, kt, pr);
+    let price = w.spy_ransom_price(t, kt, pr);
+    let tortured = w.tortures_of(k, pi);
     p.text(
-        format!("Выкуп: {price} золотых"),
+        format!(
+            "Выкуп: {price} золотых\nПыток: {tortured} из 10. Смерть 9,9 % (10-я — наверняка){}",
+            if w.prisoner_is_disguise(pr) {
+                ", признание 29,7 %"
+            } else {
+                ""
+            }
+        ),
         "mon_cor_14",
         INK,
         RX + 110,
@@ -1647,6 +1670,11 @@ fn court_input(
             ui.msg.clear();
             return;
         }
+        Act::SpiesMode => {
+            ui.mode = Mode::Spies;
+            ui.msg.clear();
+            return;
+        }
         Act::HireProf(p) => {
             ui.hire = p;
             ui.pick = 0;
@@ -1736,18 +1764,25 @@ fn order(
                 .province(pid)
                 .and_then(|p| p.owner)
                 .ok_or(ActionError::NotOwner)?;
-            w.infiltrate(k, id, target)
-                .map(|_| "Шпион отправился ко двору чужой державы.".to_owned())
+            // Q13: повторная засылка ко двору, где шпион уже попадался, — арест 74 % (Q23e)
+            w.send_spy(t, k, id, target).map(|ok| {
+                if ok {
+                    "Шпион отправился ко двору чужой державы.".to_owned()
+                } else {
+                    "Шпиона схватили на месте за прежние преступления!".to_owned()
+                }
+            })
         }
         "defiltrate_spy" => w.defiltrate(t, k, id).map(|_| "Шпион отозван.".to_owned()),
         "offer_ransom_prisoner" => w
-            .offer_ransom(t, kt, k, id)
+            .spy_offer_ransom(t, kt, k, id)
             .map(|g| format!("Выкуплен за {g} золотых.")),
         "abandon_prisoner" => w.abandon_prisoner(t, k, id).map(|_| {
             ui.sel = None;
             "Вы отказались от пленника.".to_owned()
         }),
-        _ => Err(ActionError::NothingToDo),
+        other => spies::run_order(w, t, kt, session, k, id, other)
+            .unwrap_or(Err(ActionError::NothingToDo)),
     }
 }
 
@@ -1762,19 +1797,17 @@ fn prisoner_order(
 ) -> Result<String, ActionError> {
     let before = w.kingdoms[k].court.prisoners.len();
     let r = match o {
-        "torture_prisoner" => {
-            w.torture_prisoner(t, kt, k, pi)
-                .map(|_| match w.kingdoms[k].court.prisoners.get(pi) {
-                    Some(p) if p.revealed => "Пленник признался.".to_owned(),
-                    Some(_) => "Пленник молчит.".to_owned(),
-                    None => "Пленник умер под пыткой.".to_owned(),
-                })
-        }
+        // Q13: пытка и выкуп по замерам Q23e (`spy_torture`, `spy_ask_ransom`)
+        "torture_prisoner" => w.spy_torture(t, k, pi).map(|r| match r {
+            (true, _) => "Пленник умер под пыткой.".to_owned(),
+            (false, true) => "Пленник признался.".to_owned(),
+            (false, false) => "Пленник молчит.".to_owned(),
+        }),
         "declare_war_prisoner" => w
             .declare_war_prisoner(t, k, pi)
             .map(|_| "Война объявлена.".to_owned()),
         "ask_ransom_prisoner" => w
-            .ask_ransom_prisoner(t, kt, k, pi)
+            .spy_ask_ransom(t, kt, k, pi)
             .map(|g| format!("Получен выкуп: {g} золотых.")),
         "free_prisoner" => w
             .free_prisoner(t, k, pi)

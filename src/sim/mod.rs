@@ -32,7 +32,9 @@
 //! * [`elections`], [`elections_world`] — выборы императора Q19: плановые (2 кандидата, 5 выборщиков, две
 //!   трети), заявка на титул (7 выборщиков, единогласие), формула голоса `Vote*` (`docs/SIM-ELECTIONS.md`);
 //! * [`religion`], [`religion_world`] — вера Q12: обращение, ассимиляция, смена веры, папство и отлучение,
-//!   походы, автокефалия, джихад (`docs/SIM-RELIGION.md`).
+//!   походы, автокефалия, джихад (`docs/SIM-RELIGION.md`);
+//! * [`spies`], [`spies_world`], [`spies_ai`] — миссии шпионов Q13: 20 миссий, поимка, пытка и выкуп по
+//!   замерам Q23e, ИИ-сторона (`docs/SIM-SPIES.md`).
 
 pub mod ai;
 pub mod ai_econ;
@@ -68,6 +70,9 @@ pub mod religion;
 pub mod religion_world;
 pub mod rng;
 pub mod save;
+pub mod spies;
+pub mod spies_ai;
+pub mod spies_world;
 pub mod tables;
 pub mod town;
 pub mod treasury;
@@ -98,6 +103,8 @@ mod knights_tests;
 mod religion_tests;
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod spies_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

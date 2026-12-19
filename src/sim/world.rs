@@ -171,6 +171,8 @@ pub enum SimEvent {
     Army(super::army::ArmyEvent),
     /// Вера (Q12): обращения, отлучения, папа, походы, автокефалия, джихад.
     Religion(super::religion::ReligionEvent),
+    /// Шпионы (Q13): миссии, мятежи армий, марионетки.
+    Spy(super::spies_world::SpyEvent),
 }
 
 /// Почему действие не выполнено.
@@ -249,6 +251,9 @@ pub struct SimWorld {
     /// Вера Q12: обращения, счета отлучения, папа, походы, патриархи, джихады ([`super::religion`]).
     #[serde(default)]
     pub religion: super::religion::Religion,
+    /// Шпионская служба Q13: готовность, таймеры ИИ, пытки, журнал ([`super::spies`]).
+    #[serde(default)]
+    pub spies: super::spies::SpyBook,
     /// Не сохраняется: события такта забирает UI (`take_events`).
     #[serde(skip)]
     pub events: Vec<SimEvent>,
@@ -364,6 +369,7 @@ impl SimWorld {
             army_map: Default::default(),
             elections: Default::default(),
             religion: Default::default(),
+            spies: Default::default(),
             events: Vec::new(),
         };
         w.init_garrisons(t, world);

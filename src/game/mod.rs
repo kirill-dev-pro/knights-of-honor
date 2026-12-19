@@ -43,6 +43,7 @@ impl Plugin for KohPlugin {
             .add_plugins((sim::SimPlugin, town::TownPlugin))
             // двор (Q9)
             .add_plugins(court::CourtPlugin)
+            .add_plugins(court::spies::SpiesPlugin)
             // дипломатия: аудиенция D, слухи Shift+F7, значки договоров (Q11)
             .add_plugins(diplomacy::DiplomacyPlugin)
             // выборы императора: окно Y, заявка на титул из окна семьи, строка императора (Q19)
