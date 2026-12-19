@@ -24,6 +24,8 @@ pub const Z_TOOLTIP: f32 = 90.0;
 pub struct UiPointer {
     pub cursor: Option<Vec2>,
     pub over_ui: bool,
+    /// Прочие занятые интерфейсом места вне окон (вести о боях Q15, `battle_ui.rs`).
+    pub blocks: Vec<IRect>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -60,6 +62,10 @@ pub enum WinKind {
     Army,
     /// Окно найма отрядов и гарнизона (Q14, `army_ui.rs`).
     Recruit,
+    /// Панель идущего боя (Q15, `battle_ui.rs`).
+    Battle,
+    /// Табличка исхода боя (Q15, `battle_ui.rs`).
+    BattleResult,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,10 +73,12 @@ enum Slot {
     Left,
     Right,
     Center,
+    /// Поверх всего, никого не вытесняет (бой Q15); закрывают центральные диалоги.
+    Free,
 }
 
 impl WinKind {
-    pub const ALL: [WinKind; 16] = [
+    pub const ALL: [WinKind; 18] = [
         WinKind::Province,
         WinKind::Economy,
         WinKind::Overview,
@@ -87,6 +95,8 @@ impl WinKind {
         WinKind::Rumors,
         WinKind::Army,
         WinKind::Recruit,
+        WinKind::Battle,
+        WinKind::BattleResult,
     ];
 
     /// Ключ фона `ui/windows/<key>.png` и раскладки `ui/screens/<key>.in2`.
@@ -102,7 +112,7 @@ impl WinKind {
             WinKind::Town => "buildings",
             WinKind::Legend => "legend",
             WinKind::LegendReligion => "legend_religion",
-            WinKind::Army | WinKind::Recruit => "army",
+            WinKind::Army | WinKind::Recruit | WinKind::Battle | WinKind::BattleResult => "army",
         }
     }
 
@@ -123,6 +133,7 @@ impl WinKind {
             }
             WinKind::Town | WinKind::Army => Slot::Left,
             WinKind::Recruit => Slot::Right,
+            WinKind::Battle | WinKind::BattleResult => Slot::Free,
             _ => Slot::Center,
         }
     }
@@ -148,8 +159,12 @@ impl OpenWindows {
             return;
         }
         let slot = k.slot();
+        // свободные окна (бой) никого не вытесняют и вытесняются только центральными диалогами
         self.0.retain(|&o| {
-            o != k && o.slot() != slot && !(slot == Slot::Center || o.slot() == Slot::Center)
+            o != k
+                && (slot == Slot::Free
+                    || o.slot() == Slot::Free && slot != Slot::Center
+                    || o.slot() != slot && !(slot == Slot::Center || o.slot() == Slot::Center))
         });
         self.0.push(k);
     }
@@ -292,7 +307,13 @@ pub fn spawn_ui(
         // армия и найм — `army_ui.rs`
         if matches!(
             kind,
-            WinKind::Court | WinKind::Diplomacy | WinKind::Rumors | WinKind::Army | WinKind::Recruit
+            WinKind::Court
+                | WinKind::Diplomacy
+                | WinKind::Rumors
+                | WinKind::Army
+                | WinKind::Recruit
+                | WinKind::Battle
+                | WinKind::BattleResult
         ) {
             continue;
         }
@@ -453,6 +474,7 @@ pub fn update_pointer(
             || wins
                 .iter()
                 .any(|w| open.is_open(w.kind) && w.rect.contains(v.x, v.y))
+            || pointer.blocks.iter().any(|r| r.contains(v.x, v.y))
     });
     pointer.cursor = cursor;
     pointer.over_ui = over_ui;
@@ -576,7 +598,8 @@ pub fn hotkeys(
     if keys.just_pressed(KeyCode::KeyG) {
         session.fog = !session.fog;
     }
-    if keys.just_pressed(KeyCode::KeyB) && session.selected.is_some() {
+    // Shift+B — отладочный бой Q15 (`battle_ui.rs`)
+    if keys.just_pressed(KeyCode::KeyB) && !shift && session.selected.is_some() {
         open.toggle(WinKind::Town);
     }
     if keys.just_pressed(KeyCode::KeyM) {
@@ -757,5 +780,17 @@ mod tests {
         assert_eq!(o.0, vec![WinKind::Province]);
         o.toggle(WinKind::Province);
         assert!(o.0.is_empty());
+        // бой: поверх панели армии и провинции, центральный диалог закрывает
+        o.open(WinKind::Province);
+        o.open(WinKind::Army);
+        o.open(WinKind::Battle);
+        o.open(WinKind::BattleResult);
+        o.open(WinKind::Recruit);
+        assert_eq!(
+            o.0,
+            vec![WinKind::Army, WinKind::Battle, WinKind::BattleResult, WinKind::Recruit]
+        );
+        o.open(WinKind::Dynasty);
+        assert_eq!(o.0, vec![WinKind::Dynasty]);
     }
 }

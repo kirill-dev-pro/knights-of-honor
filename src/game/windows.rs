@@ -572,7 +572,7 @@ pub fn fill(
         // окно города рисует `super::town` (Q6)
         WinKind::Town => {}
         // армию и найм рисует `super::army_ui` (Q14)
-        WinKind::Army | WinKind::Recruit => {}
+        WinKind::Army | WinKind::Recruit | WinKind::Battle | WinKind::BattleResult => {}
         WinKind::Menu | WinKind::Legend | WinKind::LegendReligion => {}
         WinKind::Diplomacy | WinKind::Rumors => {}
     }

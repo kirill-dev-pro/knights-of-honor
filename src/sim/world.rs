@@ -238,6 +238,9 @@ pub struct SimWorld {
     /// ([`SimWorld::set_army_map`]).
     #[serde(skip)]
     pub army_map: super::army_map::MapRef,
+    /// Авторасчёт боя Q15: идущие бои, мораль армий, отчёты ([`super::battle`]).
+    #[serde(default)]
+    pub combat: super::battle::Combat,
     /// Не сохраняется: события такта забирает UI (`take_events`).
     #[serde(skip)]
     pub events: Vec<SimEvent>,
@@ -350,6 +353,7 @@ impl SimWorld {
             diplomacy: Default::default(),
             armies: Default::default(),
             army_map: Default::default(),
+            combat: Default::default(),
             events: Vec::new(),
         };
         w.init_garrisons(t, world);

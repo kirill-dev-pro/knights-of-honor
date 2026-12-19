@@ -25,6 +25,8 @@ pub enum Stream {
     Diplomacy = 10,
     /// Армии: бунтовщики, лагеря наёмников (Q14).
     Armies = 11,
+    /// Бой: удары, натиск, судьбы маршалов, конец осады (Q15).
+    Battle = 12,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

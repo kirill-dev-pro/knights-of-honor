@@ -18,7 +18,7 @@ use super::tests::{high, kingdom, read, t, wd};
 use super::world::{SimEvent, SimWorld};
 use crate::data::politmap::{PoliticalMap, ProvinceId};
 
-fn kt() -> &'static KnightTables {
+pub(super) fn kt() -> &'static KnightTables {
     static K: OnceLock<KnightTables> = OnceLock::new();
     K.get_or_init(|| {
         let b: Vec<Vec<u8>> = KnightSources::FILES
@@ -41,7 +41,7 @@ fn pid(w: &SimWorld, key: &str) -> ProvinceId {
         .id
 }
 
-fn army_events(w: &mut SimWorld) -> Vec<ArmyEvent> {
+pub(super) fn army_events(w: &mut SimWorld) -> Vec<ArmyEvent> {
     w.take_events()
         .into_iter()
         .filter_map(|e| match e {
@@ -52,7 +52,7 @@ fn army_events(w: &mut SimWorld) -> Vec<ArmyEvent> {
 }
 
 /// Город со всеми постройками армии (казарма, кузни, конюшня, мастерская…), полный склад и люди.
-fn arm_town(w: &mut SimWorld, t: &SimTables, p: ProvinceId) {
+pub(super) fn arm_town(w: &mut SimWorld, t: &SimTables, p: ProvinceId) {
     let town = &mut w.provinces[p as usize - 1].town;
     for b in [
         "training grounds",
@@ -80,7 +80,7 @@ fn arm_town(w: &mut SimWorld, t: &SimTables, p: ProvinceId) {
 }
 
 /// Высокое Средневековье: Англия богата, король ведёт армию из столицы.
-fn england() -> (SimWorld, usize, ProvinceId, super::army::ArmyId) {
+pub(super) fn england() -> (SimWorld, usize, ProvinceId, super::army::ArmyId) {
     let t = t();
     let mut w = high();
     w.init_courts(kt(), wd());
@@ -94,7 +94,7 @@ fn england() -> (SimWorld, usize, ProvinceId, super::army::ArmyId) {
 }
 
 /// Граф-линия: провинции по оси x через `step` мировых px, соседи по порядку.
-fn line_map(w: &SimWorld, provs: &[ProvinceId], step: i64) -> ArmyMap {
+pub(super) fn line_map(w: &SimWorld, provs: &[ProvinceId], step: i64) -> ArmyMap {
     let n = w.provinces.len() + 1;
     let mut adj = vec![Vec::new(); n];
     let mut camp = vec![None; n];
@@ -123,7 +123,7 @@ fn real_map(w: &SimWorld) -> ArmyMap {
     ArmyMap::from_points(&adj, &camp)
 }
 
-fn run_secs(w: &mut SimWorld, s: u64) {
+pub(super) fn run_secs(w: &mut SimWorld, s: u64) {
     w.clock.advance_game(0);
     let t = t();
     // как Bevy: реальные кадры по 50 мс при скорости 1,0
@@ -132,7 +132,7 @@ fn run_secs(w: &mut SimWorld, s: u64) {
     }
 }
 
-fn add_squads(w: &mut SimWorld, a: super::army::ArmyId, ids: &[&str]) {
+pub(super) fn add_squads(w: &mut SimWorld, a: super::army::ArmyId, ids: &[&str]) {
     let at = &t().army;
     let army = w.armies.armies.get_mut(&a).unwrap();
     for id in ids {
@@ -768,7 +768,7 @@ fn fortify_needs_tactics_ship_needs_admiral_or_port() {
 // ---------------------------------------------------------------------------------------------
 
 /// Англия против Франции на графе-линии: армия Англии в столице, французская — в Париже.
-fn war_line() -> (SimWorld, usize, usize, ProvinceId, ProvinceId, u32, u32) {
+pub(super) fn war_line() -> (SimWorld, usize, usize, ProvinceId, ProvinceId, u32, u32) {
     let (mut w, k, cap, a) = england();
     let t = t();
     let fr = kingdom(&w, "France");
@@ -779,10 +779,12 @@ fn war_line() -> (SimWorld, usize, usize, ProvinceId, ProvinceId, u32, u32) {
     let king = w.kingdoms[fr].court.king().unwrap();
     let b = w.create_army(t, kt(), fr, king, paris).unwrap();
     w.armies.rules.auto_resolve_ms = None;
+    // Q14 проверяет точки входа боя без расчёта: живой бой Q15 выключен
+    w.combat.rules.live = false;
     (w, k, fr, cap, paris, a, b)
 }
 
-fn battles(w: &SimWorld) -> Vec<(BattleKind, ProvinceId)> {
+pub(super) fn battles(w: &SimWorld) -> Vec<(BattleKind, ProvinceId)> {
     w.armies
         .battles
         .values()
@@ -993,6 +995,7 @@ fn stub_auto_resolve_after_delay() {
     let (mut w, _, _, _, _, a, b) = war_line();
     let t = t();
     w.armies.rules.auto_resolve_ms = Some(12_000);
+    w.combat.rules.live = false;
     add_squads(&mut w, a, &["swordsman"; 3]);
     w.order_army(t, a, Order::Attack, Some(Target::Army(b)))
         .unwrap();

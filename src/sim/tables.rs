@@ -898,6 +898,8 @@ pub struct SimTables {
     pub period_devlevel: HashMap<Period, u64>,
     /// Армии (Q14): типы отрядов, списки найма по культурам, `ArmyMaxFood` и прочее.
     pub army: super::army::ArmyTables,
+    /// Бой (Q15): группы и бонусы `bonuses.ini`, шансы `eff`, мораль `morale.in2` / `morale.csv`, опыт.
+    pub battle: super::battle::BattleTables,
 }
 
 fn parse(file: &str, b: &[u8]) -> Result<Value, TableError> {
@@ -1494,6 +1496,8 @@ impl SimTables {
             &|id| building_index.get(id).copied(),
             &|id| goods.iter().position(|g: &GoodDef| g.id == id).map(|i| i as GoodId),
         )?;
+        // --- бой (Q15) ---
+        let battle = super::battle::BattleTables::from_values(&units, &constants, &army);
 
         Ok(Self {
             econst_raw,
@@ -1521,6 +1525,7 @@ impl SimTables {
             devlevels,
             period_devlevel,
             army,
+            battle,
         })
     }
 
