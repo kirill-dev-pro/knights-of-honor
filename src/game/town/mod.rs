@@ -23,6 +23,7 @@ use self::model::{
     Ink, Line, Seg, SlotView, Sym, Tab, Tip, TipCtx, TipIcon, mood, popup, progress,
 };
 use super::assets::RawBytes;
+use super::court::KnightTablesRes;
 use super::load::{GameData, Session};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::text::{Align, BitmapText, Fonts, layout_bitmap_text};
@@ -30,8 +31,10 @@ use super::ui::{OpenWindows, UiPointer, WinKind, Z_TOOLTIP, Z_WINDOW, refresh_wi
 use crate::data::politmap::ProvinceId;
 use crate::data::screens::IRect;
 use crate::sim::court::KnightId;
+use crate::sim::knights::{KnightTables, governor_bonus_lines};
 use crate::sim::tables::{BuildingId, Faith, Feature, SimTables};
 use crate::sim::town::{Availability, MAX_TOWN_LEVEL};
+use crate::sim::unrest::{DisorderState, Remedy};
 use crate::sim::world::{ProvinceState, SimWorld};
 use crate::view::virtual_to_world;
 
@@ -144,16 +147,15 @@ const ART: &[&str] = &[
     "hap_wars",
 ];
 
-/// Строки окна (`data/town_texts.json`) и описания построек (`data/buildings.json`).
+/// Строки окна (`data/town_texts.json` — артефакт сборки `web/prepare_town_assets.py`: подписи, ui_help,
+/// настроения). Описания построек — из ядра (`SimTables::buildings[..].description`, Q5b).
 #[derive(Resource, Default)]
 struct TownTexts {
     strings: HashMap<String, String>,
-    /// По индексу постройки (порядок `buildings.json` = порядок [`SimTables::buildings`]).
-    descriptions: Vec<String>,
 }
 
 impl TownTexts {
-    fn parse(texts: &[u8], buildings: &[u8]) -> Result<Self, String> {
+    fn parse(texts: &[u8]) -> Result<Self, String> {
         let v: serde_json::Value = serde_json::from_slice(texts).map_err(|e| e.to_string())?;
         let strings = v["strings"]
             .as_object()
@@ -161,22 +163,12 @@ impl TownTexts {
             .iter()
             .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
             .collect();
-        let b: serde_json::Value = serde_json::from_slice(buildings).map_err(|e| e.to_string())?;
-        let descriptions = b["buildings"]
-            .as_array()
-            .ok_or("buildings.json: нет buildings")?
-            .iter()
-            .map(|x| x["description"].as_str().unwrap_or_default().to_owned())
-            .collect();
-        Ok(Self {
-            strings,
-            descriptions,
-        })
+        Ok(Self { strings })
     }
 }
 
 #[derive(Resource)]
-struct TownPending(Handle<RawBytes>, Handle<RawBytes>);
+struct TownPending(Handle<RawBytes>);
 
 #[derive(Component)]
 struct TownRoot;
@@ -198,6 +190,10 @@ enum Act {
     Buy,
     Page(Page),
     UpgradeTown,
+    /// Q5b: отменить подъём уровня города.
+    CancelUpgrade,
+    /// Q5b: средство от беспорядков.
+    Remedy(Remedy),
     Governor(Option<KnightId>),
 }
 
@@ -232,6 +228,7 @@ impl Plugin for TownPlugin {
                 (
                     finish_town_loading,
                     town_keys.before(super::ui::hotkeys),
+                    town_console.before(super::ui::hotkeys),
                     town_pointer
                         .after(super::ui::update_pointer)
                         .before(super::ui::ui_clicks),
@@ -261,10 +258,7 @@ fn start_town_loading(mut commands: Commands, assets: Res<AssetServer>) {
         });
     }
     commands.insert_resource(TownArt { images });
-    commands.insert_resource(TownPending(
-        assets.load("data/town_texts.json"),
-        assets.load("data/buildings.json"),
-    ));
+    commands.insert_resource(TownPending(assets.load("data/town_texts.json")));
     let at = |z: f32| Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(z));
     commands.spawn((TownRoot, at(TOWN_Z), Visibility::Inherited));
     commands.spawn((TipRoot, at(Z_TOOLTIP + 1.0), Visibility::Hidden));
@@ -278,23 +272,17 @@ fn finish_town_loading(
     raw: Res<Assets<RawBytes>>,
 ) {
     let Some(p) = pending else { return };
-    for h in [&p.0, &p.1] {
-        if let Some(LoadState::Failed(e)) = assets.get_load_state(h) {
-            error!("окно города: строки не загрузились: {e}");
-            commands.remove_resource::<TownPending>();
-            return;
-        }
+    if let Some(LoadState::Failed(e)) = assets.get_load_state(&p.0) {
+        error!("окно города: строки не загрузились: {e}");
+        commands.remove_resource::<TownPending>();
+        return;
     }
-    let (Some(texts), Some(buildings)) = (raw.get(&p.0), raw.get(&p.1)) else {
+    let Some(texts) = raw.get(&p.0) else {
         return;
     };
-    match TownTexts::parse(&texts.0, &buildings.0) {
+    match TownTexts::parse(&texts.0) {
         Ok(t) => {
-            info!(
-                "окно города: {} строк, {} описаний построек",
-                t.strings.len(),
-                t.descriptions.len()
-            );
+            info!("окно города: {} строк", t.strings.len());
             commands.insert_resource(t);
         }
         Err(e) => {
@@ -329,6 +317,51 @@ fn town_keys(
     if ui.popup.is_some() && !open.is_open(WinKind::Town) {
         ui.popup = None;
     }
+}
+
+/// Q5b: Shift+D при открытом окне своего города — аналог консольной команды 1.05 `disorder`
+/// (`FUN_006595c0`; естественного порога беспорядков в 1.05 нет): город впадает в беспорядки, кнопки
+/// средств на странице настроений оживают. Shift+F — +5000 золота в казну владельца (средства стоят
+/// 2000/5000 при стартовых 1000; своей консольной команды казны в 1.05 не нашлось, это ключ ремейка).
+/// Для проверки и smoke.
+fn town_console(
+    keys: Res<ButtonInput<KeyCode>>,
+    open: Res<OpenWindows>,
+    session: Option<Res<Session>>,
+    tables: Option<Res<SimTablesRes>>,
+    world: Option<ResMut<SimWorldRes>>,
+    mut flash: ResMut<Flash>,
+) {
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let riot = keys.just_pressed(KeyCode::KeyD);
+    let gold = keys.just_pressed(KeyCode::KeyF);
+    if !shift || !(riot || gold) || !open.is_open(WinKind::Town) {
+        return;
+    }
+    let (Some(session), Some(tables), Some(mut world)) = (session, tables, world) else {
+        return;
+    };
+    let Some(pid) = session.selected else { return };
+    if gold {
+        let Some(k) = world.province(pid).and_then(|p| p.owner) else {
+            return;
+        };
+        world.kingdoms[k].treasury.gold += 5000;
+        // книга баланса (инфляция зависит от казны) — сразу, а не со следующим тактом
+        world.refresh(&tables);
+        let total = world.kingdoms[k].treasury.gold;
+        flash.0 = Some((
+            format!("Казна +5000 золота (ключ smoke): {total}."),
+            true,
+            Timer::from_seconds(FLASH_SECS, TimerMode::Once),
+        ));
+        return;
+    }
+    let (text, ok) = match world.start_disorder(&tables, pid) {
+        Ok(()) => ("Беспорядки в городе (консоль disorder).".to_string(), true),
+        Err(e) => (model::action_error_ru(&e), false),
+    };
+    flash.0 = Some((text, ok, Timer::from_seconds(FLASH_SECS, TimerMode::Once)));
 }
 
 fn page_tab_rect(i: usize) -> IRect {
@@ -437,8 +470,33 @@ fn town_clicks(
             say(r.map(|g| format!("Достроено: {name} (−{g} золота).")));
         }
         Act::UpgradeTown => {
+            let instant = world.config.town_upgrade_ticks == 0;
             let r = world.upgrade_town(t, pid);
-            say(r.map(|l| format!("Город вырос до уровня {l} из {MAX_TOWN_LEVEL}.")));
+            say(r.map(|l| {
+                if instant {
+                    format!("Город вырос до уровня {l} из {MAX_TOWN_LEVEL}.")
+                } else {
+                    format!("Город растёт до уровня {l} из {MAX_TOWN_LEVEL}.")
+                }
+            }));
+        }
+        Act::CancelUpgrade => {
+            let r = world.cancel_town_upgrade(t, pid);
+            say(r.map(|(g, f)| format!("Подъём отменён: вернулось {g} золота и {f} еды.")));
+        }
+        Act::Remedy(rm) => {
+            let r = world.apply_remedy(t, pid, rm);
+            say(r.map(|c| match rm {
+                Remedy::KillUnhappy => format!(
+                    "Недовольные казнены (погибших: {}), Сила державы −{}.",
+                    c.people, c.power
+                ),
+                Remedy::Beer => format!("Горожане пьют за короля (−{} золота).", c.gold),
+                Remedy::HonestWord => format!(
+                    "Король дал слово (−{} золота): город ждёт 10 минут.",
+                    c.gold
+                ),
+            }));
         }
         Act::Governor(k) => {
             let r = world.appoint_governor(t, pid, k);
@@ -695,6 +753,8 @@ struct Cx<'a> {
     own: bool,
     faith: Faith,
     gold: i64,
+    /// Таблицы двора Q9 (имена рыцарей); нет — подпись «профессия ★★».
+    kt: Option<&'a KnightTables>,
 }
 
 impl Cx<'_> {
@@ -733,7 +793,7 @@ impl Cx<'_> {
 
     fn tip_ctx<R>(&self, f: impl FnOnce(&TipCtx) -> R) -> R {
         let ru = |k: &str| self.ru(k);
-        let describe = |b: BuildingId| self.texts.descriptions.get(b).cloned();
+        let describe = |b: BuildingId| self.t.buildings.get(b).map(|d| d.description.clone());
         let en = |b: BuildingId| {
             self.data
                 .world
@@ -752,9 +812,10 @@ impl Cx<'_> {
 
     /// Описание постройки (без разметки `%1…%`).
     fn desc_line(&self, b: BuildingId) -> Option<Line> {
-        self.texts
-            .descriptions
+        self.t
+            .buildings
             .get(b)
+            .map(|d| &d.description)
             .filter(|d| !d.is_empty())
             .map(|d| Line::Plain(model::strip_markup(d), Ink::Text))
     }
@@ -776,6 +837,7 @@ fn town_rebuild(
     art: Res<TownArt>,
     tables: Option<Res<SimTablesRes>>,
     world: Option<Res<SimWorldRes>>,
+    kt: Option<Res<KnightTablesRes>>,
     root: Single<Entity, With<TownRoot>>,
 ) {
     let (Some(data), Some(session), Some(fonts), Some(texts)) = (data, session, fonts, texts)
@@ -789,6 +851,7 @@ fn town_rebuild(
         || session.is_changed()
         || texts.is_added()
         || fonts.is_added()
+        || kt.as_ref().is_some_and(|k| k.is_added())
         || sim_changed)
     {
         return;
@@ -834,6 +897,7 @@ fn town_rebuild(
         own: owner.is_some() && owner == world.player,
         faith: owner.map_or(p.faith, |k| world.kingdoms[k].religion.faith()),
         gold: owner.map_or(0, |k| world.kingdoms[k].treasury.gold),
+        kt: kt.as_deref().map(|k| &k.0),
     };
     match ui.page {
         Page::Buildings => draw_buildings(&mut pen, &cx, &ui),
@@ -962,8 +1026,13 @@ fn draw_buildings(pen: &mut Pen, cx: &Cx, ui: &TownUi) {
                 pen.hot(ic, None, Some(tip));
                 // кнопка улучшения на слоте предшественника
                 if let Some(up) = upgrade.filter(|_| cx.own) {
-                    let a = cx.w.availability(t, cx.pid, up);
-                    if matches!(a, Availability::Available | Availability::Locked(_)) {
+                    let a = cx.w.build_availability(t, cx.pid, up);
+                    if matches!(
+                        a,
+                        Availability::Available
+                            | Availability::Locked(_)
+                            | Availability::Blocked(_)
+                    ) {
                         let look = model::cell_look(
                             &a,
                             busy.is_some(),
@@ -1247,7 +1316,7 @@ fn draw_popup(pen: &mut Pen, cx: &Cx, tab: Tab) {
     let busy = cx.busy();
     for (ci, b) in model::popup_cells(t, tab, cx.faith).into_iter().enumerate() {
         let Some(b) = b else { continue };
-        let a = cx.w.availability(t, cx.pid, b);
+        let a = cx.w.build_availability(t, cx.pid, b);
         let look = model::cell_look(&a, busy.is_some(), t.buildings[b].cost_gold <= cx.gold);
         let Some(frame) = look.frame() else { continue };
         let r = popup::cell(ci);
@@ -1415,91 +1484,195 @@ fn draw_town(pen: &mut Pen, cx: &Cx) {
     );
     // следующий уровень и кнопка
     let food = town.food;
-    match town.next_level(t) {
-        Some(n) => {
-            let mut segs = vec![Seg::Text(format!("Уровень {}: ", n.level), Ink::Text)];
-            segs.push(Seg::Text(
-                n.cost_gold.to_string(),
-                if n.cost_gold > cx.gold {
-                    Ink::Bad
-                } else {
-                    Ink::Text
-                },
-            ));
-            segs.push(Seg::Sym(Sym::Gold));
-            segs.push(Seg::Text("  ".into(), Ink::Text));
-            segs.push(Seg::Text(
-                n.cost_food.to_string(),
-                if n.cost_food > food {
-                    Ink::Bad
-                } else {
-                    Ink::Text
-                },
-            ));
-            segs.push(Seg::Sym(Sym::Food));
-            pen.rich(&segs, "rebels", 14.0, 124.0);
-            let mut gives = vec![Seg::Text("Даст: ".into(), Ink::Dim)];
-            gives.extend(model::yield_segs(&n.bonus, cx.faith, true));
-            if n.food_storage > 0 {
-                gives.push(Seg::Text(format!("  склад +{}", n.food_storage), Ink::Text));
-            }
-            if castle_up(n.castle_level, town.castle_level()) {
-                gives.push(Seg::Text(format!("  замок {}", n.castle_level), Ink::Good));
-            }
-            if gives.len() > 1 {
-                pen.rich(&gives, "arial_10", 14.0, 143.0);
-            }
-            let can = cx.own && n.cost_gold <= cx.gold && n.cost_food <= food;
-            let mut tip = Tip {
-                icon: None,
-                title: vec![Seg::Text(
-                    format!("Улучшить город до уровня {}", n.level),
-                    Ink::Title,
-                )],
-                lines: vec![Line::Rich({
-                    let mut v = vec![Seg::Text("Цена: ".into(), Ink::Text)];
-                    v.push(Seg::Text(n.cost_gold.to_string(), Ink::Text));
-                    v.push(Seg::Sym(Sym::Gold));
-                    v.push(Seg::Text(format!(" из казны, {} ", n.cost_food), Ink::Text));
-                    v.push(Seg::Sym(Sym::Food));
-                    v.push(Seg::Text(" со склада города".into(), Ink::Text));
-                    v
-                })],
-            };
-            if n.cost_gold > cx.gold {
-                tip.lines.push(Line::Plain(
-                    format!("Не хватает золота: в казне {}.", cx.gold),
-                    Ink::Bad,
-                ));
-            }
-            if n.cost_food > food {
-                tip.lines.push(Line::Plain(
-                    format!("Не хватает продовольствия: на складе {food}."),
-                    Ink::Bad,
-                ));
-            }
-            tip.lines.push(Line::Plain(
-                "Время подъёма в 1.05 не замерено (флаг TOWN_UPGRADE_TIME) — пока мгновенно."
-                    .into(),
-                Ink::Dim,
-            ));
-            pen.button(
-                "Улучшить город",
-                IRect::new(50, 162, 150, 22),
-                can,
-                Some(Act::UpgradeTown),
-                tip,
-            );
-        }
-        None => pen.say(
-            "Город достиг высшего уровня.",
+    if let Some(u) = &town.upgrade {
+        // Q5b: подъём идёт тактами — прогресс и отмена
+        let tick_s = cx.w.clock.tick_ms as f32 / 1000.0;
+        pen.say(
+            format!("Растёт до уровня {}: {}/{} такт.", u.to, u.ticks, u.need),
             "rebels",
             GREEN,
             14.0,
             124.0,
-            220.0,
+            222.0,
             Align::Left,
-        ),
+        );
+        let frac = if u.need > 0 {
+            (u.ticks as f32 / u.need as f32).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        pen.fill(
+            Color::srgba(0.0, 0.0, 0.0, 0.6),
+            14.0,
+            145.0,
+            222.0,
+            10.0,
+            0.1,
+        );
+        pen.fill(
+            Color::srgb(0.30, 0.62, 0.28),
+            15.0,
+            146.0,
+            (220.0 * frac).round(),
+            8.0,
+            0.12,
+        );
+        let left = u.need.saturating_sub(u.ticks) as f32 * tick_s;
+        let tip = Tip {
+            icon: None,
+            title: vec![Seg::Text(
+                format!("Подъём города до уровня {}", u.to),
+                Ink::Title,
+            )],
+            lines: vec![
+                Line::Plain(
+                    format!(
+                        "Осталось около {left:.0} с игрового времени ({} из {} тактов по {tick_s:.2} с).",
+                        u.need.saturating_sub(u.ticks),
+                        u.need
+                    ),
+                    Ink::Text,
+                ),
+                Line::Plain(
+                    format!(
+                        "Отмена вернёт {} золота в казну и {} еды на склад.",
+                        u.paid_gold, u.paid_food
+                    ),
+                    Ink::Text,
+                ),
+                Line::Plain(
+                    "Ручной подъём — удобство ремейка (в 1.05 его нет), время — кандидат \
+                     (флаг TOWN_UPGRADE_TIME)."
+                        .into(),
+                    Ink::Dim,
+                ),
+            ],
+        };
+        pen.button(
+            "Отменить подъём",
+            IRect::new(50, 162, 150, 22),
+            cx.own,
+            Some(Act::CancelUpgrade),
+            tip,
+        );
+    } else {
+        match town.next_level(t) {
+            Some(n) => {
+                let mut segs = vec![Seg::Text(format!("Уровень {}: ", n.level), Ink::Text)];
+                segs.push(Seg::Text(
+                    n.cost_gold.to_string(),
+                    if n.cost_gold > cx.gold {
+                        Ink::Bad
+                    } else {
+                        Ink::Text
+                    },
+                ));
+                segs.push(Seg::Sym(Sym::Gold));
+                segs.push(Seg::Text("  ".into(), Ink::Text));
+                segs.push(Seg::Text(
+                    n.cost_food.to_string(),
+                    if n.cost_food > food {
+                        Ink::Bad
+                    } else {
+                        Ink::Text
+                    },
+                ));
+                segs.push(Seg::Sym(Sym::Food));
+                pen.rich(&segs, "rebels", 14.0, 124.0);
+                let mut gives = vec![Seg::Text("Даст: ".into(), Ink::Dim)];
+                gives.extend(model::yield_segs(&n.bonus, cx.faith, true));
+                if n.food_storage > 0 {
+                    gives.push(Seg::Text(format!("  склад +{}", n.food_storage), Ink::Text));
+                }
+                if castle_up(n.castle_level, town.castle_level()) {
+                    gives.push(Seg::Text(format!("  замок {}", n.castle_level), Ink::Good));
+                }
+                // Q23d: максимум населения 3 + 3L — каждый уровень +`PopInc`
+                gives.push(Seg::Text(
+                    format!("  жителей +{}", t.econ.pop_inc),
+                    Ink::Text,
+                ));
+                if gives.len() > 1 {
+                    pen.rich(&gives, "arial_10", 14.0, 143.0);
+                }
+                // Q5b/Q23d: в 1.05 ручного подъёма нет — без `manual_town_upgrade` это справка о
+                // следующем уровне и его цене
+                let manual = cx.w.config.manual_town_upgrade;
+                let can = manual && cx.own && n.cost_gold <= cx.gold && n.cost_food <= food;
+                let mut tip = Tip {
+                    icon: None,
+                    title: vec![Seg::Text(
+                        format!("Улучшить город до уровня {}", n.level),
+                        Ink::Title,
+                    )],
+                    lines: vec![Line::Rich({
+                        let mut v = vec![Seg::Text("Цена: ".into(), Ink::Text)];
+                        v.push(Seg::Text(n.cost_gold.to_string(), Ink::Text));
+                        v.push(Seg::Sym(Sym::Gold));
+                        v.push(Seg::Text(format!(" из казны, {} ", n.cost_food), Ink::Text));
+                        v.push(Seg::Sym(Sym::Food));
+                        v.push(Seg::Text(" со склада города".into(), Ink::Text));
+                        v
+                    })],
+                };
+                if n.cost_gold > cx.gold {
+                    tip.lines.push(Line::Plain(
+                        format!("Не хватает золота: в казне {}.", cx.gold),
+                        Ink::Bad,
+                    ));
+                }
+                if n.cost_food > food {
+                    tip.lines.push(Line::Plain(
+                        format!("Не хватает продовольствия: на складе {food}."),
+                        Ink::Bad,
+                    ));
+                }
+                let ticks = cx.w.config.town_upgrade_ticks;
+                if !manual {
+                    tip.lines.push(Line::Plain(
+                        "В 1.05 город не улучшают вручную: он растёт сам по мере возведения новых \
+                         зданий."
+                            .into(),
+                        Ink::Text,
+                    ));
+                    tip.lines.push(Line::Plain(
+                        "Что именно поднимает уровень и платится ли цена, пока не найдено \
+                         (флаг TOWN_UPGRADE_TIME, Q23e)."
+                            .into(),
+                        Ink::Dim,
+                    ));
+                } else {
+                    tip.lines.push(Line::Plain(
+                        if ticks == 0 {
+                            "Подъём мгновенный.".to_string()
+                        } else {
+                            format!(
+                                "Подъём займёт {ticks} такт. (около {:.0} с); флаг TOWN_UPGRADE_TIME \
+                                 — кандидат.",
+                                ticks as f32 * cx.w.clock.tick_ms as f32 / 1000.0
+                            )
+                        },
+                        Ink::Dim,
+                    ));
+                }
+                pen.button(
+                    "Улучшить город",
+                    IRect::new(50, 162, 150, 22),
+                    can,
+                    Some(Act::UpgradeTown),
+                    tip,
+                );
+            }
+            None => pen.say(
+                "Город достиг высшего уровня.",
+                "rebels",
+                GREEN,
+                14.0,
+                124.0,
+                220.0,
+                Align::Left,
+            ),
+        }
     }
     separator(pen, 190.0);
     // склад и население
@@ -1660,19 +1833,46 @@ fn castle_up(next: u32, cur: u32) -> bool {
 fn draw_governor(pen: &mut Pen, cx: &Cx, y0: f32) -> f32 {
     let Some(k) = cx.p.owner else { return y0 };
     let court = &cx.w.kingdoms[k].court;
+    let prof_ru = |kn: &crate::sim::court::Knight| {
+        cx.data
+            .world
+            .names
+            .get("knight_professions", model::profession_key(kn.profession))
+            .map_or("рыцарь", |n| n.ru.as_str())
+            .to_string()
+    };
+    // Q5b/Q9: имя рыцаря («граф Жоффруа ★★»), без таблиц двора — «Зодчий ★★»
     let label = |id: KnightId| {
         court.knights.get(&id).map_or_else(
             || "рыцарь".to_string(),
-            |kn| {
-                let prof = cx
-                    .data
-                    .world
-                    .names
-                    .get("knight_professions", model::profession_key(kn.profession))
-                    .map_or("рыцарь", |n| n.ru.as_str());
-                model::knight_label(prof, kn.stars)
+            |kn| match cx.kt {
+                Some(kt) if !kn.name.is_empty() => {
+                    let stars = "★".repeat(kn.stars as usize);
+                    format!("{} {stars}", kt.full_name(kn))
+                        .trim_end()
+                        .to_string()
+                }
+                _ => model::knight_label(&prof_ru(kn), kn.stars),
             },
         )
+    };
+    // подсказка: профессия и бонусы наместника по звёздам (`knights::governor_bonus_lines`)
+    let bonus_lines = |id: KnightId| -> Vec<Line> {
+        let Some(kn) = court.knights.get(&id) else {
+            return Vec::new();
+        };
+        let mut v = vec![Line::Plain(
+            model::knight_label(&prof_ru(kn), kn.stars),
+            Ink::Dim,
+        )];
+        for gl in governor_bonus_lines(cx.t, kn.profession) {
+            let have = kn.stars >= gl.star;
+            v.push(Line::Plain(
+                format!("{}★: {}", gl.star, gl.text),
+                if have { Ink::Good } else { Ink::Dim },
+            ));
+        }
+        v
     };
     let now = match cx.p.governor {
         Some(id) => label(id),
@@ -1687,6 +1887,11 @@ fn draw_governor(pen: &mut Pen, cx: &Cx, y0: f32) -> f32 {
         220.0,
         Align::Left,
     );
+    if let Some(id) = cx.p.governor {
+        let mut tip = Tip::text(format!("Наместник: {now}"), "");
+        tip.lines = bonus_lines(id);
+        pen.hot(IRect::new(10, y0 as i32, 230, 18), None, Some(tip));
+    }
     if !cx.own {
         return y0 + 20.0;
     }
@@ -1724,6 +1929,7 @@ fn draw_governor(pen: &mut Pen, cx: &Cx, y0: f32) -> f32 {
                 .map(|p| p.name.ru.clone());
         let mut tip = Tip::text(cx.ru("ui_help;assign_governor"), "");
         tip.lines.push(Line::Plain(label(id), Ink::Text));
+        tip.lines.extend(bonus_lines(id));
         if let Some(e) = &elsewhere {
             tip.lines.push(Line::Plain(
                 format!("Сейчас наместник в провинции {e} — уйдёт оттуда."),
@@ -1763,6 +1969,7 @@ fn draw_mood(pen: &mut Pen, cx: &Cx) {
         Align::Left,
     );
     let rp = mood::RISK_PERC;
+    // Q5b: риск со знаком, как в 1.05 (кадр `124`: «Риск восстания. −5%», значок зелёный)
     let risk_color = if p.risk >= 50 {
         RED
     } else if p.risk > 0 {
@@ -1806,7 +2013,8 @@ fn draw_mood(pen: &mut Pen, cx: &Cx) {
             cx.w.kingdoms[k].religion
         });
     let ru = |k: &str| cx.ru(k);
-    let groups = model::mood_groups(&p.happiness, dynasty, &buildings, religion, &ru);
+    let famous = cx.w.rebels.famous_rows(p.id as u16);
+    let groups = model::mood_groups(&p.happiness, dynasty, &famous, &buildings, religion, &ru);
     let list = mood::LIST;
     // низ списка — над итогом и средствами от беспорядков
     let bottom = 430.0_f32.min((list.y + list.h) as f32);
@@ -1874,6 +2082,13 @@ fn draw_mood(pen: &mut Pen, cx: &Cx) {
             );
         }
         let mut tip = Tip::text(cap, cx.ru(&format!("happiness;parenttxt{}_desc", g.key)));
+        // Q5b/Q23d: династия (типы 20/21) и Сила (90) — в списке державы, не провинции
+        if matches!(g.key, "06" | "07") {
+            tip.lines.push(Line::Plain(
+                "Фактор всей державы: одинаков во всех её провинциях.".into(),
+                Ink::Dim,
+            ));
+        }
         for it in &g.items {
             tip.lines.push(Line::Plain(
                 format!("{} {}", it.label, fmt(it.value)),
@@ -1927,8 +2142,14 @@ fn draw_mood(pen: &mut Pen, cx: &Cx) {
         Seg::Text(format!("{}", h.unhappy_pct()), Ink::Bad),
         Seg::Text(format!(" · итог {}", fmt(h.total())), Ink::Text),
     ];
+    let mut segs = segs;
+    match p.unrest.state {
+        DisorderState::Riot => segs.push(Seg::Text(" · беспорядки!".into(), Ink::Bad)),
+        DisorderState::Promised => segs.push(Seg::Text(" · дано слово".into(), Ink::Text)),
+        DisorderState::Calm => {}
+    }
     pen.rich(&segs, "arial_10", 14.0, 436.0);
-    draw_disorder_remedies(pen, 456);
+    draw_disorder_remedies(pen, cx, 456);
     // индикаторы внизу фона: бунтарь и лоялисты
     let (rebel_key, loyal_key) = (
         "ui_help;happiness_local_disabled",
@@ -1956,60 +2177,145 @@ fn draw_mood(pen: &mut Pen, cx: &Cx) {
     );
 }
 
-/// Средства от беспорядков (`castle_disorder_world.in2`: `kill`, `beer`, `promise`; Q23c, exe-notes §6).
-/// В ядре нет состояния «город в беспорядках» и этих действий — кнопки неактивны, цены и эффекты в
-/// подсказках.
-fn draw_disorder_remedies(pen: &mut Pen, y: i32) {
-    let not_yet = Line::Plain(
-        "Действует, пока в городе беспорядки. В ядре (Q5) состояния беспорядков и этих действий \
-         ещё нет — кнопка неактивна."
-            .into(),
-        Ink::Dim,
-    );
-    let rows: [(&str, &str, Vec<Line>); 3] = [
+/// Средства от беспорядков (`castle_disorder_world.in2`: `kill`, `beer`, `promise`; Q5b — ядро
+/// `crate::sim::unrest`). Кнопки активны, только пока в городе беспорядки и средство по карману.
+fn draw_disorder_remedies(pen: &mut Pen, cx: &Cx, y: i32) {
+    let t = cx.t;
+    let k = &t.unrest;
+    let u = cx.p.unrest;
+    let now = cx.w.tick_time_ms();
+    let secs = |ms: u64| ms.div_ceil(1000);
+    let state = match u.state {
+        DisorderState::Calm => Line::Plain(
+            format!(
+                "В городе спокойно. Беспорядки начинаются, когда настроение опускается до {} \
+                 (CapMin; флаг DISORDER_TRIGGER — в 1.05 их включала только консоль).",
+                k.cap_min
+            ),
+            Ink::Dim,
+        ),
+        DisorderState::Riot => {
+            let el = now.saturating_sub(u.since_ms);
+            Line::Plain(
+                if u.independence_raised {
+                    format!(
+                        "В городе беспорядки {} с: провинция грозит отложиться.",
+                        secs(el)
+                    )
+                } else {
+                    format!(
+                        "В городе беспорядки {} с; через {} с провинция пригрозит отложиться \
+                         и поднимутся бунтовщики. Налог город не платит.",
+                        secs(el),
+                        secs(k.raise_ind_time.saturating_sub(el))
+                    )
+                },
+                Ink::Bad,
+            )
+        }
+        DisorderState::Promised => Line::Plain(
+            format!(
+                "Король дал слово: беспорядки отложены ещё на {} с.",
+                secs(
+                    k.promise_standby
+                        .saturating_sub(now.saturating_sub(u.since_ms))
+                )
+            ),
+            Ink::Text,
+        ),
+    };
+    let mood = |(a, b, d): (i64, i64, u64)| {
+        Line::Plain(
+            if cx.w.config.unrest.remedy_mood {
+                format!(
+                    "Настроение {a:+}, к {b} за {} с (ключи TD* из hconst; флаг DISORDER_REMEDY_MOOD).",
+                    d / 1000
+                )
+            } else {
+                "Настроение не меняется (как в 1.05).".into()
+            },
+            Ink::Text,
+        )
+    };
+    let people = cx.p.town.population() * k.kill_pct / 100;
+    let beer_where = if cx.w.config.unrest.beer_accepts_upgrade {
+        "таверна или гостиница"
+    } else {
+        "таверна"
+    };
+    let rows: [(&str, &str, Remedy, Vec<Line>); 3] = [
         (
             "Казнить",
-            "Kill Unhappy: казнить недовольных",
+            "Казнить недовольных",
+            Remedy::KillUnhappy,
             vec![
-                Line::Plain("Цена: 1 очко Силы державы (KPDKillUnhappy).".into(), Ink::Text),
                 Line::Plain(
-                    "Гибнет половина жителей (TDKUPercentage 50%), беспорядки снимаются; настроение \
-                     +5 на 300 с, у соседних провинций −3 на 300 с."
-                        .into(),
+                    format!(
+                        "Цена: {} очко Силы державы (KPDKillUnhappy).",
+                        crate::sim::power::KpLoss::KillUnhappy.amount(t)
+                    ),
                     Ink::Text,
                 ),
+                Line::Plain(
+                    format!(
+                        "Гибнет {}% жителей (TDKUPercentage; сейчас {people}), беспорядки снимаются.",
+                        k.kill_pct
+                    ),
+                    Ink::Text,
+                ),
+                mood(k.kill_mood),
             ],
         ),
         (
             "Пиво",
             "Выкатить пиво",
+            Remedy::Beer,
             vec![
                 Line::Rich(vec![
-                    Seg::Text("Цена: 5000".into(), Ink::Text),
+                    Seg::Text(format!("Цена: {}", k.beer_gold), Ink::Text),
                     Seg::Sym(Sym::Gold),
-                    Seg::Text(" (TDBBPrice).".into(), Ink::Text),
+                    Seg::Text(" (TDBBPrice), беспорядки снимаются.".into(), Ink::Text),
                 ]),
                 Line::Plain(
-                    "Настроение +5 на 300 с. Нужна постройка с внутренним id 0x1f (опознаёт Q23d)."
-                        .into(),
+                    format!("Нужна {beer_where} (постройка № 0x1f в KoH.exe — таверна).",),
                     Ink::Text,
                 ),
+                mood(k.beer_mood),
             ],
         ),
         (
             "Слово",
             "Дать честное слово",
+            Remedy::HonestWord,
             vec![
-                Line::Plain("Цена: 2000 «m» (TDHWPrice; в файле «m = fame»).".into(), Ink::Text),
+                Line::Rich(vec![
+                    Seg::Text(format!("Цена: {}", k.word_price), Ink::Text),
+                    Seg::Sym(Sym::Gold),
+                    Seg::Text(
+                        " (TDHWPrice «2000m»: в 1.05 — слава державы; флаг HONEST_WORD_PRICE)."
+                            .into(),
+                        Ink::Text,
+                    ),
+                ]),
                 Line::Plain(
-                    "Настроение +5 на 300 с; повторить — не раньше чем через 600 с.".into(),
+                    format!(
+                        "Беспорядки откладываются на {} с (TDHWStandByTime).",
+                        k.promise_standby / 1000
+                    ),
                     Ink::Text,
                 ),
+                mood(k.word_mood),
             ],
         ),
     ];
-    for (i, (label, head, mut lines)) in rows.into_iter().enumerate() {
-        lines.push(not_yet.clone());
+    for (i, (label, head, remedy, mut lines)) in rows.into_iter().enumerate() {
+        let check = cx.w.remedy_check(t, cx.pid, remedy);
+        lines.push(state.clone());
+        if u.state == DisorderState::Riot
+            && let Err(e) = &check
+        {
+            lines.push(Line::Plain(model::action_error_ru(e), Ink::Bad));
+        }
         let tip = Tip {
             icon: None,
             title: vec![Seg::Text(head.into(), Ink::Title)],
@@ -2018,8 +2324,8 @@ fn draw_disorder_remedies(pen: &mut Pen, y: i32) {
         pen.button(
             label,
             IRect::new(14 + i as i32 * 76, y, 72, 20),
-            false,
-            None,
+            cx.own && check.is_ok(),
+            Some(Act::Remedy(remedy)),
             tip,
         );
     }

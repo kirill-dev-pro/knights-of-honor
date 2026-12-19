@@ -4,7 +4,7 @@
 //! карта «константа → структура → формула» и флаги калибровки — `docs/SIM.md`.
 //!
 //! * [`tables`] — загрузка таблиц 1.05 в типизированный [`tables::SimTables`];
-//! * [`clock`] — такт (5 с; 5,5 с по Q23a), скорость игры;
+//! * [`clock`] — такт (5000 мс игрового времени, Q23d), скорость игры;
 //! * [`treasury`] — казна, потолок по доходу и инфляция;
 //! * [`court`] — двор: жалованье по кумулятивной лестнице, найм;
 //! * [`knights`], [`knights_world`], [`knights_skills`], [`knights_spies`] — двор Q9: рыцари, опыт,
@@ -16,6 +16,7 @@
 //! * [`happiness`] — налоги, настроение, риск мятежа, бунтовщики;
 //! * [`power`] — Сила державы −5…+5;
 //! * [`economy`] — выход провинции и книга баланса;
+//! * [`unrest`] — беспорядки в городе и три средства, знаменитые бунтари (Q5b);
 //! * [`world`] — [`world::SimWorld`]: состояние кампании, такт, действия.
 
 pub mod clock;
@@ -34,6 +35,7 @@ pub mod save;
 pub mod tables;
 pub mod town;
 pub mod treasury;
+pub mod unrest;
 pub mod world;
 pub mod zones;
 
@@ -47,3 +49,5 @@ mod knights_tests;
 #[cfg(test)]
 mod save_tests;
 mod tests;
+#[cfg(test)]
+mod unrest_tests;

@@ -447,6 +447,9 @@ pub struct BuildingDef {
     pub siege_attrition: i64,
     pub ui_group: u32,
     pub ui_index: u32,
+    /// RU-описание (`buildings.json description`, разметка `%1…%` 1.05 сохранена) — единственный
+    /// источник текста постройки для окна города (Q5b: раньше Q6 читал `buildings.json` сам).
+    pub description: String,
 }
 
 impl BuildingDef {
@@ -688,9 +691,12 @@ pub struct EconConst {
     pub max_books: i64,
     pub start_gold: i64,
     pub start_faith: i64,
-    // население
+    // население: максимум `PopBase + PopInc × L` (L — уровень города, town1 = 0; exe `FUN_00665610`),
+    // рост `GrowthRate` в накопитель раз в секунду, при `GrowthScale` — +1 житель (`FUN_0066fb70`)
     pub growth_rate: i64,
     pub growth_scale: i64,
+    pub pop_base: i64,
+    pub pop_inc: i64,
     // чудеса
     pub cath_count: u32,
     pub merch_count: u32,
@@ -754,7 +760,8 @@ pub struct HappinessConst {
     pub kingdom_power_neg: i64,
 }
 
-/// `rconst.in2`: риск мятежа и бунтовщики.
+/// `rconst.in2`: риск мятежа и бунтовщики. Поля `rr_*` — ключи `RR*`, которые 1.05 не читает (Q23d):
+/// риск — просто −Σ факторов настроения ([`super::happiness::revolt_risk`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebelConst {
     pub rr_happiness_min: i64,
@@ -860,7 +867,8 @@ pub struct SimTables {
     /// `[inflation]`: (% потолка, % инфляции), по возрастанию.
     pub inflation_curve: Vec<(i64, i64)>,
     pub difficulty: HashMap<Difficulty, DifficultyDef>,
-    /// `globals.in2 [realm] pop_level_0…3`: (мин, макс) населения по уровню замка 1…4.
+    /// `globals.in2 [realm] pop_level_0…3`: (мин, макс) стартового населения по цитадели ⌊L/3⌋
+    /// (exe 0x663f84: индекс — виртуальная +0x28c замка `FUN_00581960`). Максимум — не отсюда.
     pub pop_levels: [(i64, i64); 4],
     /// `[CCastle] castle_guard_cap_0…3`.
     pub castle_guard_caps: [i64; 4],
@@ -874,6 +882,8 @@ pub struct SimTables {
     pub advantages: Vec<AdvantageDef>,
     pub happiness: HappinessConst,
     pub rebels: RebelConst,
+    /// Беспорядки в городе и знаменитые бунтари (Q5b, [`super::unrest`]).
+    pub unrest: super::unrest::UnrestConst,
     pub religion: HashMap<ReligionState, ReligionModifier>,
     pub king_economy: KingEconomy,
     /// Отряды, которым нужен товар `horses` (`units.in2` / `Units.txt require`).
@@ -1008,6 +1018,8 @@ impl SimTables {
             start_faith: c("StartFaith")?,
             growth_rate: c("GrowthRate")?,
             growth_scale: c("GrowthScale")?,
+            pop_base: c("PopBase")?,
+            pop_inc: c("PopInc")?,
             cath_count: c("CathCount")? as u32,
             merch_count: c("MerchCount")? as u32,
             univ_count: c("UnivCount")? as u32,
@@ -1201,6 +1213,7 @@ impl SimTables {
                 siege_attrition: gi("siege_attrition"),
                 ui_group: gi("ui_group") as u32,
                 ui_index: gi("ui_index") as u32,
+                description: b["description"].as_str().unwrap_or_default().to_owned(),
                 id,
             });
         }
@@ -1366,6 +1379,8 @@ impl SimTables {
             realms_check_max: ri("RealmsCheckTimeMax")? as u64,
         };
 
+        let unrest = super::unrest::UnrestConst::from_json(&hr).map_err(TableError)?;
+
         // --- религия ---
         let mods = obj(&rel, "modifiers")?;
         let mut religion = HashMap::new();
@@ -1487,6 +1502,7 @@ impl SimTables {
             advantages,
             happiness,
             rebels,
+            unrest,
             religion,
             king_economy,
             units_needing_horses,

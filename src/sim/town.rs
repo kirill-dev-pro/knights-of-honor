@@ -11,11 +11,17 @@
 //!   Мгновенная постройка = **30 золота × недостающие молоты**, цена постройки в золоте не входит
 //!   (Q23a/Q23b: казармы 4/200 → 5880, конюшня 4/500 → 14880). Отмена стройки возвращает всё золото,
 //!   молоты теряются; сноса готовой постройки в 1.05 нет (Q23b, вопрос 15).
-//! * Подъём уровня города: золото из казны + еда со склада, мгновенно (время не замерено — флаг
-//!   `TOWN_UPGRADE_TIME`).
-//! * Население — запас призывников. Максимум — `globals.in2 [realm] pop_level_<замок−1>` (верхнее число;
-//!   сверка Q23a: военный налог Англии 2150 = 50 × 43 жителя, ожидание по раскладке замков 1000.x — 42),
-//!   рост — `GrowthRate/GrowthScale` = 1 % максимума за такт (интерпретация, флаг `POP_GROWTH`).
+//! * Подъём уровня города (Q5b) — **удобство ремейка**: ручного подъёма в 1.05 нет, город растёт сам по
+//!   мере построек (Q23d; правило не найдено — Q23e). В ремейке по `SimConfig::manual_town_upgrade`:
+//!   золото из казны + еда со склада при заказе (цены `townlevels.in2`), новый уровень — через
+//!   `SimConfig::town_upgrade_ticks` тактов ([`TownUpgrade`]), флаг `TOWN_UPGRADE_TIME`.
+//! * Население — запас призывников. Максимум — `PopBase + PopInc × L` = 3 + 3L (L = уровень − 1; Q23d,
+//!   [`base_max_pop`]); сверка Q23a: военный налог Англии 2150 = 50 × 43 жителя — это **сумма по 8
+//!   провинциям державы**. Старт (exe `0x663f84`): `population` из `realms.ini` (везде 0) → случайное в
+//!   `[min, max]` `pop_level_<⌊L/3⌋>` ([`start_pop_range`]); рост — +1 житель за 100 с игры
+//!   (`GrowthRate`/`GrowthScale` раз в секунду, флаг `POP_GROWTH` — замерено).
+//! * Цитадель: отдельного поля нет, exe считает её из уровня города — ⌊L/3⌋ (виртуальная +0x28c замка
+//!   `FUN_00581960`), то есть уровень замка `townlevels.in2` минус 1: 1,1,1,2,2,2,3,3,3,4,4,4.
 
 use super::tables::{BuildingId, Faith, Feature, FeatureSet, SimTables, TownLevelDef, Yield};
 
@@ -33,6 +39,20 @@ pub struct Construction {
     pub progress: i64,
 }
 
+/// Идущий подъём уровня города (Q5b).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TownUpgrade {
+    /// Уровень, который будет.
+    pub to: u32,
+    /// Сколько тактов уже прошло.
+    pub ticks: u64,
+    /// Сколько нужно (`SimConfig::town_upgrade_ticks` на момент заказа).
+    pub need: u64,
+    /// Уплачено — вернётся при отмене.
+    pub paid_gold: i64,
+    pub paid_food: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Town {
     /// 0 — города нет (не бывает на старте), 1…12.
@@ -44,6 +64,8 @@ pub struct Town {
     pub food: i64,
     /// Население × [`POP_SCALE`].
     pub pop_milli: i64,
+    /// Идущий подъём уровня (Q5b).
+    pub upgrade: Option<TownUpgrade>,
 }
 
 /// Почему постройку нельзя заложить.
@@ -58,6 +80,7 @@ pub enum Lock {
     WonderCap,
     /// Уже идёт другая стройка.
     Busy,
+    /// В казне меньше цены постройки.
     NoGold,
 }
 
@@ -73,6 +96,9 @@ pub enum Availability {
     Locked(Vec<Lock>),
     /// Серый камень: в этой провинции никогда (нет особенности, чужая вера).
     Never(Vec<Lock>),
+    /// Q5b: по требованиям можно, но сейчас не заложить — [`Lock::Busy`] (идёт другая стройка) и/или
+    /// [`Lock::NoGold`]. Отдаёт только `SimWorld::build_availability` (окно города, закладка).
+    Blocked(Vec<Lock>),
 }
 
 /// Внешний контекст проверки: что знает о провинции и Европе мир.
@@ -111,6 +137,7 @@ impl Town {
             construction: None,
             food: 0,
             pop_milli: 0,
+            upgrade: None,
         }
     }
 
@@ -177,9 +204,22 @@ impl Town {
         })
     }
 
-    /// Следующий уровень города (если есть).
+    /// Следующий уровень города (если есть). Во время подъёма — тот, что строится.
     pub fn next_level<'t>(&self, t: &'t SimTables) -> Option<&'t TownLevelDef> {
         t.town_levels.get(self.level as usize)
+    }
+
+    /// Такт подъёма уровня: `Some(новый уровень)`, когда готово.
+    pub fn advance_upgrade(&mut self) -> Option<u32> {
+        let u = self.upgrade.as_mut()?;
+        u.ticks += 1;
+        if u.ticks < u.need {
+            return None;
+        }
+        let to = u.to;
+        self.upgrade = None;
+        self.level = to;
+        Some(to)
     }
 
     /// Проверка постройки `b` (без проверки золота — её делает закладка).
@@ -302,11 +342,19 @@ pub fn is_same_or_upgrade(t: &SimTables, x: BuildingId, target: BuildingId) -> b
     false
 }
 
-/// Максимум населения при уровне города (верхнее число `pop_level` уровня замка), до множителей.
+/// Максимум населения при уровне города, до множителей: `PopBase + PopInc × L`, L = уровень − 1
+/// (town1 → 3, town4 → 12, town12 → 36; Q23d, exe `FUN_00665610`).
 pub fn base_max_pop(t: &SimTables, town_level: u32) -> i64 {
+    t.econ.pop_base + t.econ.pop_inc * town_level.saturating_sub(1) as i64
+}
+
+/// Стартовое население: `[min, max]` `pop_level_<цитадель>`, цитадель = ⌊L/3⌋ = замок − 1 (exe
+/// `0x663f84`: при `population = 0` в `realms.ini` — везде 0 — `min + rand % (max − min + 1)`, индекс —
+/// виртуальная +0x28c замка `FUN_00581960`; без замка — 1…2). town1–3 → 2…3, town4–6 → 3…5.
+pub fn start_pop_range(t: &SimTables, town_level: u32) -> (i64, i64) {
     let c = castle_level_of(town_level);
     if c == 0 {
-        return 0;
+        return (1, 2);
     }
-    t.pop_levels[(c as usize - 1).min(3)].1
+    t.pop_levels[(c as usize - 1).min(3)]
 }

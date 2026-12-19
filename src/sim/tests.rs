@@ -620,8 +620,9 @@ fn england_start_book_structure() {
     assert_eq!(pb.clerics, 1);
     assert!(pb.towns >= 8, "8 городов × уровень 1");
     assert_eq!(pb.total, pb.base());
-    // население — порядок Q23a (43): по 3…10 на город
-    assert!((24..=80).contains(&pop), "население Англии {pop}");
+    // население на старте — по 2…5 на город (Q23d: бросок `pop_level` по цитадели); 43 Q23a — уже после
+    // роста (+1 за 100 с в каждой провинции)
+    assert!((16..=40).contains(&pop), "население Англии {pop}");
 }
 
 #[test]
@@ -676,16 +677,22 @@ fn vassal_tribute_flows_to_suzerain() {
     let (e, wales) = (kingdom(&w, "England"), kingdom(&w, "Wales"));
     assert_eq!(w.vassals_of(e), vec![wales]);
     let wb = w.kingdoms[wales].balance;
-    assert!(wb.tribute_out > 0);
-    assert_eq!(wb.tribute_out, (wb.income - wb.ai_bonus) * 50 / 100);
+    assert!(wb.income > 0);
+    assert_eq!(wb.tribute_out, wb.income * 50 / 100);
     assert_eq!(w.kingdoms[e].balance.vassals, wb.tribute_out);
-    // Q23b, кадр `80`: книга Уэльса — Дань с городов 2 + Бонусы короля 3 (3★) + Религия 1 = 6 → дань 3
+    // Q23b, кадр `80`: книга Уэльса — Дань с городов 2 + Бонусы короля 3 (3★) + Религия 1 = 6 → дань 3.
+    // Стартовый город — бросок шаблона (Q23d); в сиде 0 Кумбрия — `misery` (town1, дань 1), а в партии
+    // кадра `80` у города была ещё постройка с +1 золота (здесь — охотничьи угодья, +1 в городе)
     let mut w = w;
+    let cambria = w.kingdoms[wales].provinces[0];
+    w.provinces[cambria as usize - 1]
+        .town
+        .complete(t, t.b("hunters huts"));
     w.kingdoms[wales].king_economy = 3;
     w.refresh(t);
     let wb = w.kingdoms[wales].balance;
     assert_eq!((wb.town_tributes, wb.king, wb.religion), (2, 3, 1));
-    assert_eq!(wb.income - wb.ai_bonus, 6);
+    assert_eq!(wb.income, 6);
     assert_eq!(wb.tribute_out, 3);
     assert_eq!(
         w.kingdoms[e].balance.vassals, 3,
@@ -704,12 +711,7 @@ fn vassal_tribute_flows_to_suzerain() {
     assert!(landed.len() >= 10, "{landed:?}");
     for &v in &landed {
         let b = w.kingdoms[v].balance;
-        assert_eq!(
-            b.tribute_out,
-            (b.income - b.ai_bonus) * 50 / 100,
-            "{}",
-            w.kingdoms[v].key
-        );
+        assert_eq!(b.tribute_out, b.income * 50 / 100, "{}", w.kingdoms[v].key);
     }
     for s in 0..w.kingdoms.len() {
         let due: i64 = vassals
@@ -964,22 +966,14 @@ fn war_exhaustion_accumulates_and_recovers() {
 }
 
 #[test]
-fn revolt_risk_limits_rconst() {
+fn revolt_risk_has_no_rconst_caps() {
+    // Q23d: ключи RR* в rconst есть, но 1.05 их не читает — риск = −Σ факторов, без потолков
     let r = &t().rebels;
     assert_eq!((r.rr_happiness_min, r.rr_happiness_max), (-10, 10));
-    assert_eq!((r.rr_kp_min, r.rr_kp_max), (-5, 5));
-    assert_eq!(
-        (r.rr_dif_religion, r.rr_dif_culture, r.rr_loyalists),
-        (-3, -1, -5)
-    );
-    assert_eq!(revolt_risk(r, 50, 0, false, false, false), -10);
-    assert_eq!(revolt_risk(r, -50, 0, false, false, false), 10);
-    assert_eq!(
-        revolt_risk(r, -50, -5, true, true, true),
-        10 + 5 + 3 + 1 + 5
-    );
-    assert_eq!(revolt_risk(r, 0, 0, false, true, false), 1);
-    assert_eq!(revolt_risk(r, 0, 9, false, false, false), -5);
+    assert_eq!(revolt_risk(50), -50);
+    assert_eq!(revolt_risk(-50), 50);
+    assert_eq!(revolt_risk(0), 0);
+    assert_eq!(revolt_risk(-3), 3); // Аквитания Q23d: сборщик податей −3 → 3 %
 }
 
 #[test]
@@ -1191,16 +1185,16 @@ fn features_deterministic_and_anchored() {
 
 #[test]
 fn clock_tick_and_speed_keys() {
-    // Q23b: такт 5,87 с при ×1, ×2 — вдвое короче
+    // Q23d: такт 5000 мс игрового времени при ×1 (5,87 с Q23b — часы VM), ×2 — вдвое короче
     let mut c = SimClock::default();
     assert_eq!(c.tick_ms, TICK_MS_DEFAULT);
-    assert_eq!(TICK_MS_DEFAULT, 5870);
+    assert_eq!(TICK_MS_DEFAULT, 5000);
     assert_eq!(c.speed_pct(), 100);
-    assert_eq!(c.advance_real(5869), 0);
+    assert_eq!(c.advance_real(4999), 0);
     assert_eq!(c.advance_real(1), 1);
     c.press(SpeedKey::Faster);
     assert_eq!(c.speed_pct(), 200);
-    assert_eq!(c.advance_real(2935), 1);
+    assert_eq!(c.advance_real(2500), 1);
     // ступени Numpad −/+ : 0,5 / 1 / 2 / 4 / 8, Numpad * — 1,0
     for _ in 0..5 {
         c.press(SpeedKey::Faster);
@@ -1283,6 +1277,8 @@ fn upgrade_town_costs_gold_and_food() {
     let mut w = high();
     let e = kingdom(&w, "England");
     let cap = w.kingdoms[e].capital.unwrap();
+    // Q5b: ручной подъём — удобство ремейка (в 1.05 его нет), включается флагом
+    w.config.manual_town_upgrade = true;
     let lvl = w.province(cap).unwrap().town.level;
     let next = t.town_levels[lvl as usize].clone();
     w.provinces[cap as usize - 1].town.food = 0;

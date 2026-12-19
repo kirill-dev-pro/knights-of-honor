@@ -16,15 +16,21 @@
 //! | Постройки | сумма `happiness` | — |
 //! | «Празднества» | таверна +2, гостиница +5 | — |
 //! | Клирик-наместник 4★ | +20 | — |
+//! | Знаменитый бунтарь (Q5b) | −1 − ⌊9 · min(опыт, 1000) / 1000⌋ за армию в провинции | — |
+//! | Средство от беспорядков (Q5b, флаг `DISORDER_REMEDY_MOOD`) | +5 | к 0 за 300 с |
+//!
+//! Династические факторы — **на всё государство** (Q5b: exe добавляет 0x50…0x54 в список державы
+//! `kingdom +0x260`, а не провинции), поэтому одинаковы во всех её провинциях.
 //!
 //! Доля довольных = сумма положительных факторов, недовольных — модуль суммы отрицательных.
 //!
-//! **Риск мятежа** (окно Revolt Risk: «недовольные − довольные»), ограничения `rconst`
-//! (интерпретация, флаг `REVOLT_RISK`): устойчивость = clamp(настроение, −10, 10) + clamp(Сила, −5, 5)
-//! − 3 (иная вера) − 1 (иная культура) − 5 (лоялисты 30 мин после завоевания); риск = −устойчивость.
-//! Отряды бунтовщиков по риску: ≤5 % → 3, ≤10 % → 5, ≤20 % → 7, ≤100 % → 9 (`SpawnPerc/Count`).
-//! Проверка провинции раз в 10…30 мин (`RealmsCheckTimeMin/Max`), шанс появления = риск % (флаг
-//! `REBEL_SPAWN_CHANCE`). Лимиты: одна армия бунтовщиков и одна лоялистов на провинцию, 5 на
+//! **Риск мятежа** (окно Revolt Risk: «недовольные − довольные»; Q23d, exe `FUN_00657a80`):
+//! риск = −(сумма всех факторов настроения), без потолков и без отдельных надбавок за веру, культуру и
+//! лоялистов (`rconst RR*` код не читает; флаг `REVOLT_RISK` — замерено). Бывает отрицательным.
+//! Отряды бунтовщиков по риску: ≤5 % → 3, ≤10 % → 5, ≤20 % → 7, больше → 9 (`SpawnPerc/Count`).
+//! Проверка провинции раз в 10…30 мин (`RealmsCheckTimeMin/Max`), шанс появления — (риск + 1)/101 при
+//! риске ≥ 1, на высокой сложности у провинций ИИ ещё 50/50 (exe `FUN_00678470`, флаг
+//! `REBEL_SPAWN_CHANCE` — замерено). Лимиты: одна армия бунтовщиков и одна лоялистов на провинцию, 5 на
 //! королевство, 50/50/20 на Европу (местные/лоялисты/знаменитые); после разгрома — не раньше 5 мин.
 
 use super::rng::SimRng;
@@ -194,10 +200,14 @@ pub struct Happiness {
     pub buildings: i64,
     pub festivals: i64,
     pub governor: i64,
+    /// «Знаменитый бунтарь» (группа «Мятежники», фактор 0x3c): сумма по армиям в провинции.
+    pub famous_rebels: i64,
+    /// Средство от беспорядков (Q5b; `TD*StartPower` → `EndPower`).
+    pub remedy: i64,
 }
 
 impl Happiness {
-    fn parts(&self) -> [i64; 13] {
+    fn parts(&self) -> [i64; 15] {
         [
             self.war_exhaustion,
             self.plunder,
@@ -212,6 +222,8 @@ impl Happiness {
             self.buildings,
             self.festivals,
             self.governor,
+            self.famous_rebels,
+            self.remedy,
         ]
     }
 
@@ -230,21 +242,24 @@ impl Happiness {
     }
 }
 
-/// Риск мятежа, % (может быть отрицательным: «маловероятен»).
-pub fn revolt_risk(
-    r: &RebelConst,
-    happiness: i64,
-    kp: i64,
-    other_religion: bool,
-    other_culture: bool,
-    loyalists: bool,
-) -> i64 {
-    let stability = happiness.clamp(r.rr_happiness_min, r.rr_happiness_max)
-        + kp.clamp(r.rr_kp_min, r.rr_kp_max)
-        + if other_religion { r.rr_dif_religion } else { 0 }
-        + if other_culture { r.rr_dif_culture } else { 0 }
-        + if loyalists { r.rr_loyalists } else { 0 };
-    -stability
+/// Риск мятежа, % **со знаком**: −(Σ факторов державы + Σ факторов провинции), **без потолков** (Q23d, exe
+/// `FUN_00657a80` = −провинция`[+0xec]`; ключи `rconst RR*` код не читает, разница вер и культур и
+/// лоялисты отдельно не входят: вера — уже фактор настроения «Религия»). Отрицательный — запас
+/// устойчивости (кадр 1.05 `124`: Бордо без налогов, настроение +5 → «Риск восстания. −5%», значок
+/// зелёный). Окно показывает число как есть; шанс бунта — (риск + 1)/101 при риске ≥ 1.
+pub fn revolt_risk(happiness: i64) -> i64 {
+    -happiness
+}
+
+/// Бросок бунта за проверку (Q23d, exe `FUN_00678470`: `Random(0, 100) > риск` → нет): шанс
+/// (риск + 1)/101 при риске ≥ 1, при риске ≤ 0 — никогда.
+pub fn rebels_roll(rng: &mut SimRng, risk: i64) -> bool {
+    risk >= 1 && rng.below(101) as i64 <= risk
+}
+
+/// Риск для долей и полос: 0…100 % (отрицательный риск бунта не даёт).
+pub fn risk_pct(risk: i64) -> i64 {
+    risk.clamp(0, 100)
 }
 
 /// Сколько отрядов у бунтовщиков при риске `risk` % (None — риск ≤ 0).
@@ -290,6 +305,8 @@ pub struct RebelLedger {
     pub next_allowed_ms: Vec<u64>,
     /// По провинциям: время следующей проверки риска.
     pub next_check_ms: Vec<u64>,
+    /// Опыт армий (индекс = индекс в `armies`; Q5b, [`super::unrest`]).
+    pub experience: Vec<u32>,
 }
 
 impl RebelLedger {
@@ -304,6 +321,7 @@ impl RebelLedger {
             armies: Vec::new(),
             next_allowed_ms: vec![0; provinces],
             next_check_ms,
+            experience: Vec::new(),
         }
     }
 
@@ -352,12 +370,17 @@ impl RebelLedger {
     }
 
     pub fn spawn(&mut self, army: RebelArmy) {
+        self.experience.resize(self.armies.len(), 0);
         self.armies.push(army);
+        self.experience.push(0);
     }
 
     /// Армия разгромлена: следующая в этой провинции — не раньше `NextRebelsKillTime`.
     pub fn kill(&mut self, r: &RebelConst, index: usize, now_ms: u64) -> RebelArmy {
         let a = self.armies.remove(index);
+        if index < self.experience.len() {
+            self.experience.remove(index);
+        }
         self.next_allowed_ms[a.province as usize - 1] = now_ms + r.next_rebels_kill_time;
         a
     }

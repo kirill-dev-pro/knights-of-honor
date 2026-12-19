@@ -298,6 +298,8 @@ pub fn cell_look(a: &Availability, busy: bool, affordable: bool) -> CellLook {
         Availability::UnderConstruction => CellLook::Building,
         Availability::Never(_) => CellLook::Never,
         Availability::Locked(_) => CellLook::Locked,
+        // Q5b: ядро само говорит «занято / нет золота» (`SimWorld::build_availability`)
+        Availability::Blocked(_) => CellLook::Poor,
         Availability::Available if busy || !affordable => CellLook::Poor,
         Availability::Available => CellLook::Normal,
     }
@@ -651,7 +653,20 @@ pub fn build_tip(
     let mut title = vec![Seg::Text(format!("{prefix}{}", d.name), Ink::Title)];
     title.extend(cost_segs(d.cost_gold, Some(d.cost_workers), cx.treasury));
     let mut lines = building_lines(t, b, Some(avail), cx);
-    if matches!(avail, Availability::Available) {
+    if let Availability::Blocked(locks) = avail {
+        for l in locks {
+            lines.push(Line::Plain(
+                match (l, busy) {
+                    (Lock::Busy, Some(cur)) => {
+                        format!("Сейчас строится: {}.", t.buildings[cur].name)
+                    }
+                    (Lock::NoGold, _) => format!("Не хватает золота: нужно {}.", d.cost_gold),
+                    (other, _) => format!("Сейчас нельзя: {}.", lock_text(t, other)),
+                },
+                Ink::Bad,
+            ));
+        }
+    } else if matches!(avail, Availability::Available) {
         if let Some(cur) = busy {
             lines.push(Line::Plain(
                 format!("Сейчас строится: {}.", t.buildings[cur].name),
@@ -713,6 +728,7 @@ pub fn religion_icon(r: ReligionState) -> &'static str {
 pub fn mood_groups(
     h: &Happiness,
     dynasty: [i64; 5],
+    famous: &[i64],
     buildings: &[(String, i64)],
     religion: ReligionState,
     ru: &dyn Fn(&str) -> String,
@@ -762,8 +778,19 @@ pub fn mood_groups(
         MoodGroup {
             key: "05",
             icon: "hap_rebels",
-            total: 0,
-            items: vec![],
+            total: h.famous_rebels + h.remedy,
+            // Q5b: строка на армию знаменитых бунтарей (exe 0x3c) + средство от беспорядков
+            items: keep(
+                famous
+                    .iter()
+                    .map(|&v| item("0501", v))
+                    .chain([MoodItem {
+                        label: "Средство от беспорядков".into(),
+                        value: h.remedy,
+                        desc: None,
+                    }])
+                    .collect(),
+            ),
         },
         MoodGroup {
             key: "04",
@@ -858,6 +885,8 @@ pub fn action_error_ru(e: &crate::sim::ActionError) -> String {
         E::NothingToDo => "Нечего делать: стройки нет.".into(),
         E::NoKnight => "Этого рыцаря нет при дворе.".into(),
         E::WrongProfession => "Полководец и шпион не могут быть наместниками.".into(),
+        E::NeedBuilding(_) => "Нужна постройка: таверна.".into(),
+        E::NoManualUpgrade => "Город растёт сам по мере построек.".into(),
         other => format!("Нельзя: {other:?}"),
     }
 }
@@ -1147,9 +1176,15 @@ mod tests {
             ..Default::default()
         };
         let ru = |k: &str| k.to_string();
+        let h = Happiness {
+            famous_rebels: -6,
+            remedy: 5,
+            ..h
+        };
         let g = mood_groups(
             &h,
             [0, 0, 0, 0, 4],
+            &[-1, -5],
             &[("Таверна".into(), 1)],
             ReligionState::Catholic,
             &ru,
@@ -1163,6 +1198,31 @@ mod tests {
         assert_eq!(g[5].total, -3);
         assert_eq!(g[6].items.len(), 1);
         assert_eq!(g[4].icon, "hap_religion_c");
+        // Q5b: группа «Мятежники» — по строке на знаменитого бунтаря + средство от беспорядков
+        assert_eq!(g[2].total, -1);
+        assert_eq!(g[2].items.len(), 3);
+        assert_eq!(g[2].items[0].label, "happiness;wndtxt0501");
+        assert_eq!(g[2].items[1].value, -5);
+        assert_eq!(g[2].items[2].value, 5);
+    }
+
+    #[test]
+    fn blocked_cells_and_tips() {
+        let t = tables();
+        let b = t.b("granary");
+        let blocked = Availability::Blocked(vec![Lock::Busy, Lock::NoGold]);
+        assert_eq!(cell_look(&blocked, false, true), CellLook::Poor);
+        let ru = |k: &str| k.to_string();
+        let cx = TipCtx {
+            ru: &ru,
+            describe: &|_| None,
+            en: &|_| None,
+            faith: Faith::Catholic,
+            treasury: 0,
+        };
+        let s = build_tip(&t, b, &blocked, Some(t.b("inn")), "", &cx).plain();
+        assert!(s.contains("Сейчас строится: Таверна."), "{s}");
+        assert!(s.contains("Не хватает золота"), "{s}");
     }
 
     #[test]

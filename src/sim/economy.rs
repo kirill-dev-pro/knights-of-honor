@@ -32,7 +32,7 @@ use super::zones::{Zone, ZoneKind, count_for, count_kind};
 /// Настройки ядра: всё, что не записано в данных и ждёт калибровки Q23b, переключается здесь.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SimConfig {
-    /// Длина экономического такта, игровые мс (Q23b: 5870; PLAN: 5000).
+    /// Длина экономического такта, игровые мс (Q23d: 5000 по коду; 5870 Q23b — часы VM).
     pub tick_ms: u64,
     pub difficulty: Difficulty,
     /// Платят ли торговцы жалованье (Q23b: **нет**, `UpkeepTrader*` в 1.05 мёртвы).
@@ -51,7 +51,18 @@ pub struct SimConfig {
     /// `OrthodoxHQTotalIncPerc` % базы подчинённых церквей (флаг `ORTHODOX_HQ`).
     #[serde(skip, default = "super::save::orthodox_hq")]
     pub orthodox_hq_province: &'static str,
+    /// Ручной подъём уровня города (Q5b, флаг `TOWN_UPGRADE_TIME`). В 1.05 его нет — город растёт сам
+    /// по мере построек (Q23d; правило ищет Q23e), поэтому по умолчанию выключен: окно города показывает
+    /// следующий уровень и его цену. Включённый — удобство ремейка.
+    pub manual_town_upgrade: bool,
+    /// Ручной подъём, тактов: 0 — мгновенно (как в Q5), кандидат 1.
+    pub town_upgrade_ticks: u64,
+    /// Беспорядки в городе (Q5b, `DISORDER_*`).
+    pub unrest: super::unrest::UnrestConfig,
 }
+
+/// Кандидат `TOWN_UPGRADE_TIME` для ручного подъёма: один такт.
+pub const TOWN_UPGRADE_TICKS_DEFAULT: u64 = 1;
 
 impl Default for SimConfig {
     fn default() -> Self {
@@ -65,6 +76,9 @@ impl Default for SimConfig {
             features: FeatureMode::Seeded,
             clergy_base_piety: Q23A_CLERGY_PIETY,
             orthodox_hq_province: "Thrace",
+            manual_town_upgrade: false,
+            town_upgrade_ticks: TOWN_UPGRADE_TICKS_DEFAULT,
+            unrest: super::unrest::UnrestConfig::default(),
         }
     }
 }
@@ -324,7 +338,8 @@ pub struct Balance {
     pub religion: i64,
     pub power_level: i64,
     pub power: i64,
-    /// Модификатор дохода ИИ по сложности (`ai_income_modifier` 100/125/150; у игрока 0).
+    /// Прибавка ИИ при зачислении такта в казну: положительное сальдо × (`ai_income_modifier` − 100) %
+    /// (100/125/150 по сложности; у игрока 0). Q23d: не строка книги — в доход, дань и инфляцию не входит.
     pub ai_bonus: i64,
     /// Доход (валовой).
     pub income: i64,

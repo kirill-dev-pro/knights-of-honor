@@ -28,18 +28,20 @@ use super::goods::{
 };
 use super::happiness::{
     DynastyEvent, Happiness, KingdomMood, LOYALISTS_MS, ProvinceMood, RebelArmy, RebelLedger,
-    TaxRate, rebel_squads, revolt_risk,
+    TaxRate, rebel_squads, rebels_roll, revolt_risk,
 };
 use super::power::{self, KP_MAX, KP_MIN, KpLoss};
 use super::rng::{SimRng, Stream};
 use super::tables::{
-    Advantage, AdvantageSet, BuildingId, DevLevel, Faith, FeatureSet, GoodId, GoodSet, Profession,
+    Advantage, AdvantageSet, BuildingId, Faith, FeatureSet, GoodId, GoodSet, Profession,
     ReligionState, SimTables, culture_family,
 };
 use super::town::{
-    Availability, BuildCtx, Construction, POP_SCALE, Town, base_max_pop, wonder_cap, wonder_group,
+    Availability, BuildCtx, Construction, Lock, POP_SCALE, Town, TownUpgrade, start_pop_range,
+    wonder_cap, wonder_group,
 };
 use super::treasury::{Treasury, inflation_pct};
+use super::unrest::{Remedy, Unrest};
 use super::zones::{Zone, grow, start_zones};
 
 /// Провинция в симуляции.
@@ -62,8 +64,10 @@ pub struct ProvinceState {
     /// Последний расчёт (обновляет [`SimWorld::refresh`]).
     pub output: ProvinceOutput,
     pub happiness: Happiness,
-    /// Риск мятежа, %.
+    /// Риск мятежа, % со знаком (отрицательный — запас устойчивости, `happiness::revolt_risk`).
     pub risk: i64,
+    /// Беспорядки в городе (Q5b, [`super::unrest`]).
+    pub unrest: Unrest,
 }
 
 /// Государство в симуляции.
@@ -118,6 +122,28 @@ pub enum SimEvent {
         kingdom: usize,
         squads: u32,
     },
+    /// Q5b: город достиг нового уровня (подъём занимает `SimConfig::town_upgrade_ticks`).
+    TownUpgraded {
+        province: ProvinceId,
+        level: u32,
+    },
+    /// Q5b: в городе беспорядки (`DISORDER_TRIGGER`: настроение ≤ `CapMin`, или консоль `disorder`).
+    DisorderStarted {
+        province: ProvinceId,
+        kingdom: usize,
+    },
+    /// Q5b: беспорядки сняты средством (`remedy`) или кончилось честное слово (`None`).
+    DisorderEnded {
+        province: ProvinceId,
+        kingdom: usize,
+        remedy: Option<Remedy>,
+    },
+    /// Q5b: беспорядки дольше `TDRaiseIndTime` — провинция грозит отложиться
+    /// (`msg;disorder_active_independance`), поднимаются бунтовщики.
+    DisorderIndependence {
+        province: ProvinceId,
+        kingdom: usize,
+    },
     /// Двор (Q9): найм, уровни, шпионы, пленники.
     Court(super::knights_world::CourtEvent),
 }
@@ -155,6 +181,10 @@ pub enum ActionError {
     NeedAdmiralty,
     NotExotic,
     AlreadyHave,
+    /// Q5b: нужна постройка (например, таверна для «Пива»).
+    NeedBuilding(BuildingId),
+    /// Q5b: ручного подъёма уровня города в 1.05 нет (`SimConfig::manual_town_upgrade` выключен).
+    NoManualUpgrade,
 }
 
 /// Состояние кампании.
@@ -250,7 +280,7 @@ impl SimWorld {
                 .unwrap_or(Faith::Catholic);
             let build_faith = owner.map_or(faith, |k| kingdoms[k].religion.faith());
             let fs = features[i];
-            let town = start_town(t, p, period, dev, build_faith, fs, seed);
+            let town = start_town(t, p, period, build_faith, fs, seed);
             let mut zrng = SimRng::stream(seed, Stream::ZoneLevels, p.id as u64);
             provinces.push(ProvinceState {
                 id: p.id,
@@ -269,6 +299,7 @@ impl SimWorld {
                 output: ProvinceOutput::default(),
                 happiness: Happiness::default(),
                 risk: 0,
+                unrest: Unrest::default(),
             });
         }
         let mut w = Self {
@@ -331,9 +362,9 @@ impl SimWorld {
         self.wars.iter().any(|&(a, b)| a == k || b == k)
     }
 
-    /// Население державы (целые жители).
+    /// Население державы: сумма целых жителей провинций (exe: книга `[0x4c]`).
     pub fn population(&self, k: usize) -> i64 {
-        self.owned(k).map(|p| p.town.pop_milli).sum::<i64>() / POP_SCALE
+        self.owned(k).map(|p| p.town.population()).sum::<i64>()
     }
 
     fn owned(&self, k: usize) -> impl Iterator<Item = &ProvinceState> {
@@ -373,6 +404,31 @@ impl SimWorld {
             wonders_in_europe: &count,
         };
         p.town.availability(t, b, &ctx)
+    }
+
+    /// Q5b: доступность для закладки сейчас — [`Self::availability`] плюс [`Availability::Blocked`] с
+    /// [`Lock::Busy`] (идёт другая стройка) и [`Lock::NoGold`] (в казне меньше цены). Окно города берёт её.
+    pub fn build_availability(&self, t: &SimTables, id: ProvinceId, b: BuildingId) -> Availability {
+        let a = self.availability(t, id, b);
+        if a != Availability::Available {
+            return a;
+        }
+        let Some(p) = self.province(id) else {
+            return a;
+        };
+        let mut locks = Vec::new();
+        if p.town.construction.is_some() {
+            locks.push(Lock::Busy);
+        }
+        let gold = p.owner.map_or(0, |k| self.kingdoms[k].treasury.gold);
+        if t.buildings[b].cost_gold > gold {
+            locks.push(Lock::NoGold);
+        }
+        if locks.is_empty() {
+            a
+        } else {
+            Availability::Blocked(locks)
+        }
     }
 
     /// Сумма военного налога сейчас (Q23a: 50 × население).
@@ -432,6 +488,7 @@ impl SimWorld {
 
         // 2–3. провинции: выход, настроение, риск
         let h = &t.happiness;
+        let now = self.tick_time_ms();
         for pi in 0..self.provinces.len() {
             let Some(k) = self.provinces[pi].owner else {
                 let p = &mut self.provinces[pi];
@@ -445,8 +502,6 @@ impl SimWorld {
             let gov = p.governor.and_then(|id| kd.court.get(id));
             let out = province_output(t, &self.config, &p.town, &p.zones, kd.advantages, gov);
             let other_religion = p.faith != kd.religion.faith();
-            let other_culture =
-                p.culture.is_some() && kd.culture.is_some() && p.culture != kd.culture;
             let festivals = if kd.advantages.has(Advantage::SpringFestival) {
                 let prm = &t.advantage(Advantage::SpringFestival).params;
                 let inn = p.town.has_id(t, "inn") as i64 * prm.first().copied().unwrap_or(2);
@@ -473,15 +528,12 @@ impl SimWorld {
                 buildings: p.town.happiness_from_buildings(t),
                 festivals,
                 governor: out.governor_happiness,
+                // Q5b: фактор 0x3c — армии знаменитых бунтарей в провинции
+                famous_rebels: self.rebels.famous_rows(p.id as u16).iter().sum(),
+                remedy: p.unrest.remedy.value(now),
             };
-            let risk = revolt_risk(
-                &t.rebels,
-                hap.total(),
-                kd.power,
-                other_religion,
-                other_culture,
-                p.mood.loyalists_ms > 0,
-            );
+            // Q23d: риск = −Σ факторов, без потолков `RR*` (их код не читает)
+            let risk = revolt_risk(hap.total());
             let p = &mut self.provinces[pi];
             p.output = out;
             p.happiness = hap;
@@ -499,7 +551,12 @@ impl SimWorld {
         for p in &self.provinces {
             let Some(k) = p.owner else { continue };
             towns[k] += 1;
-            payers_milli[k] += p.town.pop_milli * (100 - p.risk.clamp(0, 100)) / 100;
+            // Q23d: налоги = Tax[ставка] × население / 100, целые жители, от риска не зависят
+            // (exe `FUN_005f9480`, флаг `TAX_PAYERS`). Q5b: город в беспорядках налог не платит
+            // (флаг `DISORDER_EFFECTS`)
+            if !(self.config.unrest.no_taxes && p.unrest.in_riot()) {
+                payers_milli[k] += p.town.population() * POP_SCALE;
+            }
             balances[k].town_tributes += p.output.yield_.gold;
             books_raw[k] += p.output.yield_.books;
             piety_raw[k].add(&p.output.piety);
@@ -532,10 +589,16 @@ impl SimWorld {
                 self.kingdoms[k].books = 0;
                 continue;
             }
-            b.vassals = (0..nk)
-                .filter(|&v| self.kingdoms[v].suzerain == Some(k))
-                .map(|v| tribute[v])
-                .sum();
+            // Q23d (exe `FUN_005f79c0`): держава-вассал подношений своих вассалов не получает
+            // (флаг `VASSAL_CHAIN`)
+            b.vassals = if kd.suzerain.is_some() {
+                0
+            } else {
+                (0..nk)
+                    .filter(|&v| self.kingdoms[v].suzerain == Some(k))
+                    .map(|v| tribute[v])
+                    .sum()
+            };
             if hq_owner == Some(k) && kd.religion.faith() == Faith::Orthodox {
                 b.religion = (0..nk)
                     .filter(|&j| {
@@ -546,15 +609,16 @@ impl SimWorld {
             }
             let rm = t.religion_mod(kd.religion);
             b.finish_income(rm.gold_pct, kd.power, t.econ.kp_prod_mod);
-            if self.player != Some(k) && ai_mod != 100 {
-                b.ai_bonus = b.income * (ai_mod - 100) / 100;
-                b.income += b.ai_bonus;
-            }
             b.wages = kd.court.wages(t, self.config.traders_pay_wages);
             let active = kd.imports.iter().filter(|i| i.active()).count();
             b.exotics = exotic_upkeep(t, active, self.config.exotic_upkeep, kd.king_economy);
             b.tribute_out = tribute[k];
             b.finish(inflation_pct(t, kd.treasury.gold, b.income));
+            // Q23d (exe `FUN_005f65f0`): модификатор ИИ 100/125/150 % умножает только положительный
+            // прирост при зачислении в казну — в книге строки нет, в дань и инфляцию не входит
+            if self.player != Some(k) && ai_mod != 100 && b.total > 0 {
+                b.ai_bonus = b.total * (ai_mod - 100) / 100;
+            }
 
             let mut pb = piety_raw[k];
             pb.clerics += self.config.clergy_base_piety;
@@ -635,7 +699,7 @@ impl SimWorld {
             if kd.provinces.is_empty() && kd.balance == Balance::default() {
                 continue;
             }
-            kd.treasury.gold += kd.balance.total;
+            kd.treasury.gold += kd.balance.total + kd.balance.ai_bonus;
             kd.treasury.add_piety(kd.piety.total);
             kd.treasury.add_books(kd.books);
         }
@@ -653,9 +717,21 @@ impl SimWorld {
                     building: b,
                 });
             }
+            // Q5b: подъём уровня города идёт тактами
+            if let Some(level) = p.town.advance_upgrade() {
+                events.push(SimEvent::TownUpgraded {
+                    province: p.id,
+                    level,
+                });
+            }
+            // Q23d: +`GrowthRate` в накопитель за секунду игры, при `GrowthScale` — +1 житель:
+            // +1 за 100 с (exe `FUN_0066fb70`, таймер 1000 мс); ×`Farmer3Birth` % у управляющего 3★
             let max = out.max_pop * POP_SCALE;
-            let birth = max * e.growth_rate / e.growth_scale.max(1) * out.birth_pct / 100;
-            p.town.pop_milli = (p.town.pop_milli + birth).min(max);
+            let birth = POP_SCALE * e.growth_rate * dt as i64 * out.birth_pct
+                / (1000 * e.growth_scale.max(1) * 100);
+            if p.town.pop_milli < max {
+                p.town.pop_milli = (p.town.pop_milli + birth).min(max);
+            }
             let n = grow(&mut p.zones, p.town.castle_level(), dt, out.zone_growth_pct);
             if n > 0 {
                 events.push(SimEvent::ZonesGrown {
@@ -687,9 +763,14 @@ impl SimWorld {
             let peace = p.owner.is_none_or(|k| !at_war[k]);
             p.mood.advance(h, dt, peace);
         }
+        // Q5b: беспорядки (порог, угроза отложиться, конец честного слова)
+        self.unrest_tick(t, now, &mut events);
 
-        // бунты: проверка провинции раз в 10…30 мин, шанс = риск %
+        // бунты: проверка провинции раз в 10…30 мин; Q23d: шанс (риск + 1)/101 при риске ≥ 1
+        // (`Random(0, 100) > риск` → нет, exe `FUN_00678470`), на высокой сложности провинция ИИ —
+        // ещё 50/50 (`Random(0, 100) ≤ 49` → нет)
         let r = &t.rebels;
+        let hard = self.config.difficulty == super::tables::Difficulty::Hard;
         for pi in 0..self.provinces.len() {
             let p = &self.provinces[pi];
             let Some(k) = p.owner else { continue };
@@ -702,7 +783,10 @@ impl SimWorld {
                 (pi as u64) << 40 | self.ticks_done,
             );
             self.rebels.next_check_ms[pi] = now + rng.range(r.realms_check_min, r.realms_check_max);
-            if p.risk <= 0 || !rng.chance_pct(p.risk) {
+            if !rebels_roll(&mut rng, p.risk) {
+                continue;
+            }
+            if hard && self.player != Some(k) && rng.below(101) <= 49 {
                 continue;
             }
             if !self.rebels.can_spawn(r, p.id as u16, k, false, now) {
@@ -806,14 +890,15 @@ impl SimWorld {
         b: BuildingId,
     ) -> Result<(), ActionError> {
         let k = self.owner_of(id)?;
-        if self.province(id).unwrap().town.construction.is_some() {
-            return Err(ActionError::Busy);
-        }
-        match self.availability(t, id, b) {
+        let cost = t.buildings[b].cost_gold;
+        match self.build_availability(t, id, b) {
             Availability::Available => {}
+            Availability::Blocked(l) if l.contains(&Lock::Busy) => return Err(ActionError::Busy),
+            Availability::Blocked(_) => return Err(ActionError::NoGold { need: cost }),
+            // стройка уже идёт (эта же) — тоже «занято»
+            Availability::UnderConstruction => return Err(ActionError::Busy),
             other => return Err(ActionError::Unavailable(other)),
         }
-        let cost = t.buildings[b].cost_gold;
         if !self.kingdoms[k].treasury.try_spend(cost, 0, 0) {
             return Err(ActionError::NoGold { need: cost });
         }
@@ -860,9 +945,18 @@ impl SimWorld {
         Ok(refund)
     }
 
-    /// Улучшить город: золото из казны, еда со склада города; мгновенно (флаг `TOWN_UPGRADE_TIME`).
+    /// Улучшить город (удобство ремейка: в 1.05 ручного подъёма нет, Q23d; без
+    /// `SimConfig::manual_town_upgrade` — `NoManualUpgrade`): золото из казны, еда со склада города при
+    /// заказе; новый уровень — через `SimConfig::town_upgrade_ticks` тактов (0 — сразу; флаг
+    /// `TOWN_UPGRADE_TIME`). Возвращает уровень, который будет.
     pub fn upgrade_town(&mut self, t: &SimTables, id: ProvinceId) -> Result<u32, ActionError> {
         let k = self.owner_of(id)?;
+        if !self.config.manual_town_upgrade {
+            return Err(ActionError::NoManualUpgrade);
+        }
+        if self.province(id).unwrap().town.upgrade.is_some() {
+            return Err(ActionError::Busy);
+        }
         let next = self
             .province(id)
             .unwrap()
@@ -880,11 +974,43 @@ impl SimWorld {
                 need: next.cost_gold,
             });
         }
+        let need = self.config.town_upgrade_ticks;
         let p = self.province_mut(id)?;
         p.town.food -= next.cost_food;
-        p.town.level = next.level;
+        if need == 0 {
+            p.town.level = next.level;
+            self.events.push(SimEvent::TownUpgraded {
+                province: id,
+                level: next.level,
+            });
+        } else {
+            p.town.upgrade = Some(TownUpgrade {
+                to: next.level,
+                ticks: 0,
+                need,
+                paid_gold: next.cost_gold,
+                paid_food: next.cost_food,
+            });
+        }
         self.refresh(t);
         Ok(next.level)
+    }
+
+    /// Отменить подъём уровня (Q5b): золото возвращается в казну, еда — на склад (не выше вместимости).
+    /// Возвращает (золото, еда).
+    pub fn cancel_town_upgrade(
+        &mut self,
+        t: &SimTables,
+        id: ProvinceId,
+    ) -> Result<(i64, i64), ActionError> {
+        let k = self.owner_of(id)?;
+        let p = self.province_mut(id)?;
+        let u = p.town.upgrade.take().ok_or(ActionError::NothingToDo)?;
+        let cap = p.output.food_storage.max(p.town.food);
+        p.town.food = (p.town.food + u.paid_food).min(cap);
+        self.kingdoms[k].treasury.gold += u.paid_gold;
+        self.refresh(t);
+        Ok((u.paid_gold, u.paid_food))
     }
 
     // Сноса готовой постройки в 1.05 нет (Q23b, вопрос 15): «Убрать» — только отмена стройки.
@@ -1186,14 +1312,18 @@ fn pick_template<'t>(
     (named, pool[rng.weighted(&weights)])
 }
 
-/// Поставить постройку со всеми требованиями (для шаблонов; флаг `TEMPLATE_ADD`).
+/// Поставить постройку со всеми требованиями (для шаблонов; флаг `TEMPLATE_ADD`). Город поднимается
+/// до наименьшего уровня, на котором постройка доступна (замок c → town 3c − 2; Q23d: «уровень
+/// поднимается до требований поставленных построек», флаг `START_TOWN_LEVEL`).
 fn place_with_reqs(t: &SimTables, town: &mut Town, b: BuildingId, ctx: &BuildCtx, depth: u32) {
     if depth > 8 || town.has_or_upgrade(t, b) {
         return;
     }
     let def = &t.buildings[b];
     if town.castle_level() < def.castle_level {
-        return;
+        town.level = (3 * def.castle_level)
+            .saturating_sub(2)
+            .min(super::town::MAX_TOWN_LEVEL);
     }
     if let Some(prev) = def.upgrade_of {
         place_with_reqs(t, town, prev, ctx, depth + 1);
@@ -1206,19 +1336,21 @@ fn place_with_reqs(t: &SimTables, town: &mut Town, b: BuildingId, ctx: &BuildCtx
     }
 }
 
+/// Стартовый город (Q23d): уровень и постройки — из шаблона `town templates.ini`, не из `devlevels.ini`
+/// (его код не читает) и не из `realms.ini castle_level`. Кандидат `START_TOWN_LEVEL`, пока Q23e ищет
+/// правило: город начинает с town1, поднимается до требований поставленных построек
+/// ([`place_with_reqs`]), а при n постройках — не ниже 1 + случайное ⌊n/3⌋…⌊n/2⌋. Так выходит таблица
+/// Q23d: `misery` (0 построек) → town1, `small good` (4) → town2–3, `medium` (5, плац требует замок 2)
+/// → town4, Рим и Фракия → town10. Население — бросок `pop_level` по готовому уровню (exe 0x663f84).
 fn start_town(
     t: &SimTables,
     p: &ProvinceInfo,
     period: Period,
-    dev: &DevLevel,
     faith: Faith,
     features: FeatureSet,
     seed: u64,
 ) -> Town {
-    let mut rng = SimRng::stream(seed, Stream::TownLevel, p.id as u64);
-    let castle = rng.weighted(&dev.castle_levels) as u32 + 1;
-    let level = (3 * castle - 2 + rng.below(3) as u32).min(super::town::MAX_TOWN_LEVEL);
-    let mut town = Town::new(level);
+    let mut town = Town::new(1);
 
     let mut rng = SimRng::stream(seed, Stream::TownTemplate, p.id as u64);
     let (named, base) = pick_template(t, p, period, &mut rng);
@@ -1259,7 +1391,14 @@ fn start_town(
         let b = cands[rng.below(cands.len() as u64) as usize];
         town.complete(t, b);
     }
+
+    let mut rng = SimRng::stream(seed, Stream::TownLevel, p.id as u64);
+    let built = town.built.len() as u64;
+    let grown = 1 + rng.range(built / 3, built / 2) as u32;
+    town.level = town.level.max(grown).min(super::town::MAX_TOWN_LEVEL);
+    let (pop_min, pop_max) = start_pop_range(t, town.level);
+    let pop = rng.range(pop_min as u64, pop_max.max(pop_min) as u64) as i64;
     town.food = town.base_food_storage(t);
-    town.pop_milli = base_max_pop(t, level) * POP_SCALE;
+    town.pop_milli = pop * POP_SCALE;
     town
 }
