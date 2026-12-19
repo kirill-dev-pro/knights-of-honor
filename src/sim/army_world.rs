@@ -260,6 +260,13 @@ impl SimWorld {
             let side = if here % 2 == 1 { 1 } else { -1 };
             pos[0] += side * ((here + 1) / 2) * 70 * MPX;
         }
+        let guard = if marshal.is_some() {
+            t.army.def(t.army.guard).size
+        } else {
+            0
+        };
+        // Q18: стартовое число бойцов — здоровье бунтовщиков
+        let max_men = guard + squads.iter().map(|s| s.men).sum::<u32>();
         self.armies.armies.insert(
             id,
             Army {
@@ -267,11 +274,7 @@ impl SimWorld {
                 owner,
                 rebel,
                 marshal,
-                guard: if marshal.is_some() {
-                    t.army.def(t.army.guard).size
-                } else {
-                    0
-                },
+                guard,
                 squads,
                 engines: Vec::new(),
                 province,
@@ -286,6 +289,8 @@ impl SimWorld {
                 at_sea: false,
                 has_ship: false,
                 bonus: ArmyBonus::default(),
+                attack_pct: 0,
+                max_men,
             },
         );
         id
@@ -1392,10 +1397,21 @@ impl SimWorld {
                         .squads
                         .clear();
                     let _ = self.conquer(t, b.province, k);
+                } else if let Some(id) = b.attackers.iter().copied().find(|&a| {
+                    self.armies
+                        .get(a)
+                        .is_some_and(|x| x.rebel.is_some_and(|r| r.famous))
+                }) {
+                    // Q18 (отчёт 556): знаменитый мятежник, взявший город, основывает государство
+                    // с именем этой провинции
+                    let _ = self.found_rebel_kingdom(t, b.province, id);
                 }
             }
             _ => {}
         }
+        // Q18: опыт бунтовщикам за бой (поле 100, осада 100, штурм 100, лагерь/крепость 100,
+        // переправа 50, грабёж 50 — `rconst Exp*`)
+        self.rebel_battle_xp(t, &b);
         // настроение провинции: победа или поражение её владельца
         if let Some(o) = self.province(b.province).and_then(|p| p.owner) {
             let owner_side = if b.defender_kingdom == Some(o) {
@@ -1422,6 +1438,8 @@ impl SimWorld {
         for id in empty {
             self.armies.armies.remove(&id);
             self.events.push(ev(ArmyEvent::Disbanded { army: id }));
+            // Q18: разгромленный бунтовщик — запись учёта уходит, в провинции пауза 5 минут
+            self.rebels_kill_army(t, id);
         }
         for &id in lose_ids {
             if self.armies.get(id).is_some() {
@@ -1457,6 +1475,12 @@ impl SimWorld {
         }
         if let Some(k) = owner {
             self.kingdoms[k].treasury.gold += gold;
+        }
+        // Q18: сожжение зоны — 50 опыта бунтовщику (`rconst ExpBurn`)
+        if let Some(id) = by
+            && self.armies.get(id).is_some_and(|a| a.rebel.is_some())
+        {
+            self.rebels_gain_xp_for_army(t, id, t.rebels.exp_burn);
         }
         let _ = self.plunder(t, province);
         self.events.push(ev(ArmyEvent::ZonePlundered {

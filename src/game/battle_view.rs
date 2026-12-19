@@ -879,6 +879,7 @@ fn debug_scene(
         against: k,
         loyalist: false,
         famous: false,
+        patron: None,
     };
     let Some(r) = w.spawn_rebel_army(&tables, prov, 4, tag) else {
         scene.msg = "Мятежники не встали (нет отрядов края).".into();

@@ -229,7 +229,9 @@ impl Feature {
 }
 
 /// Набор особенностей провинции (биты [`Feature`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct FeatureSet(pub u8);
 
 impl FeatureSet {
@@ -254,7 +256,9 @@ impl FeatureSet {
 }
 
 /// Вера (id в `realms_religion.ini`/`kingdoms_*.ini`: 0 orthodox, 1 catholic, 2 muslim, 3 pagan).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Faith {
     Catholic,
     Orthodox,
@@ -284,7 +288,9 @@ impl Faith {
 }
 
 /// Состояние веры государства — ключ `religion/modifiers.in2`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum ReligionState {
     Catholic,
     CatholicExcommunicated,
@@ -508,7 +514,9 @@ pub struct GoodDef {
 }
 
 /// Набор товаров королевства — флажки «есть / нет» (биты [`GoodId`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct GoodSet(pub u32);
 
 impl GoodSet {
@@ -583,7 +591,9 @@ impl Advantage {
 }
 
 /// Набор действующих преимуществ (биты [`Advantage`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct AdvantageSet(pub u16);
 
 impl AdvantageSet {
@@ -618,7 +628,9 @@ pub struct AdvantageDef {
 // ---------------------------------------------------------------------------------------------
 
 /// Профессии рыцарей (`Defs/Knights/menu.in2`; id в `econst`: Marshal, Trader, Cleric, Farmer, Builder, Spy).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Profession {
     Marshal,
     Merchant,
@@ -760,8 +772,10 @@ pub struct HappinessConst {
     pub kingdom_power_neg: i64,
 }
 
-/// `rconst.in2`: риск мятежа и бунтовщики. Поля `rr_*` — ключи `RR*`, которые 1.05 не читает (Q23d):
-/// риск — просто −Σ факторов настроения ([`super::happiness::revolt_risk`]).
+/// `rconst.in2`: риск мятежа, бунтовщики и лоялисты (Q18). Поля `rr_*` — ключи `RR*`, которые 1.05
+/// не читает (Q23d): риск — просто −Σ факторов настроения ([`super::happiness::revolt_risk`]);
+/// ремейк применяет их потолки под флагом `REVOLT_RISK_RCONST`
+/// ([`super::happiness::revolt_risk_capped`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebelConst {
     pub rr_happiness_min: i64,
@@ -783,6 +797,74 @@ pub struct RebelConst {
     pub spawn_loyalists: [(i64, u32); 4],
     pub realms_check_min: u64,
     pub realms_check_max: u64,
+    // ----- Q18: опыт бунтовщиков (`Exp*`; знаменитым быть надо с `ExpNeededForLeavingKingdom` 800 —
+    // он в [`super::unrest::UnrestConst::famous_exp`]) -----
+    /// Полевой бой (`ExpOpenField` 100).
+    pub exp_open_field: u32,
+    /// Осада (`ExpSiege` 100).
+    pub exp_siege: u32,
+    /// Штурм города (`ExpCastle` 100).
+    pub exp_castle: u32,
+    /// Бой в лагере (`ExpCamp` 100).
+    pub exp_camp: u32,
+    /// Бой в укреплённом лагере (`ExpFort` 100).
+    pub exp_fort: u32,
+    /// Переправа (`ExpRiver` 50).
+    pub exp_river: u32,
+    /// Грабёж (`ExpPlunder` 50).
+    pub exp_plunder: u32,
+    /// Сожжение зоны (`ExpBurn` 50).
+    pub exp_burn: u32,
+    /// Зона (`ExpZone` 25 — смысл не раскрыт, флаг `REBEL_EXP_ZONE`).
+    pub exp_zone: u32,
+    // ----- Q18: лоялисты (`rconst Loyalists*`) -----
+    /// `LoyalistsRRNostalgyDiv` 20: «RevoltRisk / div → additional multiplicand».
+    pub loyalists_rr_div: i64,
+    /// `LoyalistsNoRealmsNostalgyMult` 8: у старого королевства нет земель.
+    pub loyalists_no_realms_mult: i64,
+    /// `LoyalistsBaseNostalgyMult` / `Wars` / `Rel` / `Army` (в данных все 1).
+    pub loyalists_base_mult: i64,
+    pub loyalists_wars_mult: i64,
+    pub loyalists_rel_mult: i64,
+    pub loyalists_army_mult: i64,
+    /// `RealmsLoyalistsTimeMin/Max` — проверка лоялистов 10…30 мин.
+    pub loyal_check_min: u64,
+    pub loyal_check_max: u64,
+    // ----- Q18: знаменитые мятежники (звёзды, элита, пороги ИИ) -----
+    /// `RefillEliteSquadsPerStar` 2: пополнить столько отрядов за звезду.
+    pub elite_refill_per_star: u32,
+    /// `AddEliteSquadsPerStar` 1: добавить один элитный отряд за звезду.
+    pub elite_add_per_star: u32,
+    /// `ThresholdStars1` 4: укрепляется и нападает на армии.
+    pub threshold_stars1: u32,
+    /// `ThresholdStars2` 6: осаждает города.
+    pub threshold_stars2: u32,
+    /// `SiegePoss` 50: шанс осады города.
+    pub siege_poss: i64,
+    /// `HealthNeededForAttackArmy` 50: здоровье для атаки армии.
+    pub health_attack_army: i64,
+    /// `HealthNeededForSiege` 70: здоровье для осады.
+    pub health_siege: i64,
+    /// `RebelsCampMinHealth` 30: в лагерь при меньшем здоровье.
+    pub camp_min_health: i64,
+    // ----- Q18: исчезновение (`LocalRebelDissapear*`, `FamousExtraChance`) -----
+    pub disappear_base: i64,
+    pub disappear_per_star: i64,
+    pub famous_extra_chance: i64,
+    // ----- Q18: таймеры мыслей бунтовщиков -----
+    /// `RThinkMin/Max` 60…180 с — новая мысль.
+    pub think_min: u64,
+    pub think_max: u64,
+    /// `FortifyTimeMin/Max` 120…240 с — укрепление.
+    pub fortify_min: u64,
+    pub fortify_max: u64,
+    /// `CampTimeMin/Max` 180…420 с — лагерь.
+    pub camp_min: u64,
+    pub camp_max: u64,
+    /// `CampPoss` 20: шанс camps.
+    pub camp_poss: i64,
+    /// `FightSightRadius` 400: радиус зрения бунтовщика (мировые px).
+    pub fight_sight_radius: i64,
 }
 
 /// Талант короля «Экономика» (`kingskills.in2 [economy] params`, 1.05: 10,20,30, 1,2,3, 10,20,30).
@@ -1398,6 +1480,42 @@ impl SimTables {
             spawn_loyalists,
             realms_check_min: ri("RealmsCheckTimeMin")? as u64,
             realms_check_max: ri("RealmsCheckTimeMax")? as u64,
+            exp_open_field: ri("ExpOpenField")? as u32,
+            exp_siege: ri("ExpSiege")? as u32,
+            exp_castle: ri("ExpCastle")? as u32,
+            exp_camp: ri("ExpCamp")? as u32,
+            exp_fort: ri("ExpFort")? as u32,
+            exp_river: ri("ExpRiver")? as u32,
+            exp_plunder: ri("ExpPlunder")? as u32,
+            exp_burn: ri("ExpBurn")? as u32,
+            exp_zone: ri("ExpZone")? as u32,
+            loyalists_rr_div: ri("LoyalistsRRNostalgyDiv")?,
+            loyalists_no_realms_mult: ri("LoyalistsNoRealmsNostalgyMult")?,
+            loyalists_base_mult: ri("LoyalistsBaseNostalgyMult")?,
+            loyalists_wars_mult: ri("LoyalistsWarsNostalgyMult")?,
+            loyalists_rel_mult: ri("LoyalistsRelNostalgyMult")?,
+            loyalists_army_mult: ri("LoyalistsArmyNostalgyMult")?,
+            loyal_check_min: ri("RealmsLoyalistsTimeMin")? as u64,
+            loyal_check_max: ri("RealmsLoyalistsTimeMax")? as u64,
+            elite_refill_per_star: ri("RefillEliteSquadsPerStar")? as u32,
+            elite_add_per_star: ri("AddEliteSquadsPerStar")? as u32,
+            threshold_stars1: ri("ThresholdStars1")? as u32,
+            threshold_stars2: ri("ThresholdStars2")? as u32,
+            siege_poss: ri("SiegePoss")?,
+            health_attack_army: ri("HealthNeededForAttackArmy")?,
+            health_siege: ri("HealthNeededForSiege")?,
+            camp_min_health: ri("RebelsCampMinHealth")?,
+            disappear_base: ri("LocalRebelDissapearBase")?,
+            disappear_per_star: ri("LocalRebelDissapearPerStar")?,
+            famous_extra_chance: ri("FamousExtraChance")?,
+            think_min: ri("RThinkMin")? as u64,
+            think_max: ri("RThinkMax")? as u64,
+            fortify_min: ri("FortifyTimeMin")? as u64,
+            fortify_max: ri("FortifyTimeMax")? as u64,
+            camp_min: ri("CampTimeMin")? as u64,
+            camp_max: ri("CampTimeMax")? as u64,
+            camp_poss: ri("CampPoss")?,
+            fight_sight_radius: ri("FightSightRadius")?,
         };
 
         let unrest = super::unrest::UnrestConst::from_json(&hr).map_err(TableError)?;
@@ -1424,7 +1542,11 @@ impl SimTables {
         let pope_names: Vec<String> = rel
             .get("pope_names")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default();
 
         // --- талант короля ---
@@ -1517,7 +1639,12 @@ impl SimTables {
             &units,
             &constants,
             &|id| building_index.get(id).copied(),
-            &|id| goods.iter().position(|g: &GoodDef| g.id == id).map(|i| i as GoodId),
+            &|id| {
+                goods
+                    .iter()
+                    .position(|g: &GoodDef| g.id == id)
+                    .map(|i| i as GoodId)
+            },
         )?;
         // --- бой (Q15) ---
         let battle = super::battle::BattleTables::from_values(&units, &constants, &army);

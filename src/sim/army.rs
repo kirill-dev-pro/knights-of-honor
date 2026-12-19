@@ -564,6 +564,9 @@ pub struct RebelTag {
     pub against: usize,
     pub loyalist: bool,
     pub famous: bool,
+    /// За кого лоялисты (прежний владелец провинции) — знамя и цвет державы; у бунтовщиков `None`.
+    #[serde(default)]
+    pub patron: Option<usize>,
 }
 
 /// Бонусы маршала, нужные карте (снимок [`MarshalBonuses`]; обновляет `refresh_army_bonuses`).
@@ -636,6 +639,14 @@ pub struct Army {
     /// Свой корабль построен (Admiral) — можно садиться без порта.
     pub has_ship: bool,
     pub bonus: ArmyBonus,
+    /// Q18: бонус к атаке всех отрядов, % — звёзды знаменитого мятежника (вместо навыков маршала,
+    /// флаг `REBEL_STAR_ATTACK`); у прочих армий 0.
+    #[serde(default)]
+    pub attack_pct: i64,
+    /// Q18: бойцов при появлении (здоровье бунтовщиков `RebelsCampMinHealth` и порогов атаки);
+    /// 0 — не следится (старое сохранение).
+    #[serde(default)]
+    pub max_men: u32,
 }
 
 impl Army {

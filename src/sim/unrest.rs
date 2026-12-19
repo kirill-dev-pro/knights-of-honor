@@ -35,7 +35,7 @@
 
 use serde_json::Value;
 
-use super::happiness::{RebelArmy, RebelLedger, rebel_squads};
+use super::happiness::{RebelLedger, rebel_squads};
 use super::power::KpLoss;
 use super::tables::{BuildingId, SimTables};
 use super::town::POP_SCALE;
@@ -76,6 +76,13 @@ pub struct UnrestConst {
     pub kill_neighbours_mood: (i64, i64, u64),
     /// `ExpNeededForLeavingKingdom`: опыт, с которым бунтари покидают своё государство — «знаменитые».
     pub famous_exp: u32,
+    /// `RIRebelOwnHap` (−7, устаревший блок `hconst`): настроение ≤ порога — бунт притягивается
+    /// даже при неудаче броска риска (Q18, флаг `REBEL_LEGACY`).
+    pub ri_rebel_own_hap: i64,
+    /// `RIRebelEnemyHap` (−9): то же для провинции державы в войне.
+    pub ri_rebel_enemy_hap: i64,
+    /// `RIPrinceOwnHap` (−5): порог принца — смысл не раскрыт (открытый вопрос Q18).
+    pub ri_prince_own_hap: i64,
 }
 
 impl UnrestConst {
@@ -119,6 +126,9 @@ impl UnrestConst {
             word_mood: fade("TDHW")?,
             kill_neighbours_mood: fade("TDKUNR")?,
             famous_exp: num(reb, "ExpNeededForLeavingKingdom")? as u32,
+            ri_rebel_own_hap: num(blk, "RIRebelOwnHap")?,
+            ri_rebel_enemy_hap: num(blk, "RIRebelEnemyHap")?,
+            ri_prince_own_hap: num(blk, "RIPrinceOwnHap")?,
         })
     }
 }
@@ -236,6 +246,9 @@ impl RebelLedger {
         }
         if self.experience.len() < self.armies.len() {
             self.experience.resize(self.armies.len(), 0);
+        }
+        if self.elite_stars.len() < self.armies.len() {
+            self.elite_stars.resize(self.armies.len(), 0);
         }
         self.experience[i] = self.experience[i].saturating_add(xp);
         let a = &self.armies[i];
@@ -441,18 +454,8 @@ impl SimWorld {
                     if self.rebels.can_spawn(r, id as u16, k, false, now)
                         && let Some(squads) = rebel_squads(r, risk)
                     {
-                        self.rebels.spawn(RebelArmy {
-                            province: id as u16,
-                            kingdom: k,
-                            squads,
-                            loyalist: false,
-                            famous: false,
-                        });
-                        events.push(SimEvent::RebelsRose {
-                            province: id,
-                            kingdom: k,
-                            squads,
-                        });
+                        // Q18: запись учёта + армия на карте (+ событие `RebelsRose`)
+                        self.rebels_spawn(t, id as u16, k, squads, false, false);
                     }
                 }
                 DisorderState::Promised => {

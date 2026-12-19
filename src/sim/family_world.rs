@@ -11,7 +11,7 @@ use crate::data::world::WorldData;
 
 use super::court::{Knight, KnightId, RoyalRole, Special, Task};
 use super::family::*;
-use super::happiness::{DynastyEvent, RebelArmy, rebel_squads};
+use super::happiness::{DynastyEvent, rebel_squads};
 use super::knights::{KnightTables, MAX_SKILL_LEVEL, MAX_SKILLS, Skill};
 use super::knights_world::DeathCause;
 use super::power::{KP_MAX, KP_MIN, KpLoss};
@@ -70,9 +70,7 @@ impl SimWorld {
                     outcome,
                     ..
                 } => outcome.is_some() && (*claimant == p || *split == p),
-                FamilyEvent::SpyCrowned { kingdom, spy_owner } => {
-                    *kingdom == p || *spy_owner == p
-                }
+                FamilyEvent::SpyCrowned { kingdom, spy_owner } => *kingdom == p || *spy_owner == p,
                 FamilyEvent::Relation { .. } => false,
             };
             if concerns {
@@ -99,12 +97,7 @@ impl SimWorld {
     /// Семьи держав по `kings/<держава>;<эпоха>.txt`: король (рыцарь двора Q9), королева, принцы (рыцари
     /// резерва), принцессы. Каждому — срок жизни и стадия возраста Random(1, 4) (`FUN_005b6980`), таланты.
     /// Зовёт [`SimWorld::init_courts`]. Повторный вызов (и после загрузки сохранения) ничего не меняет.
-    pub fn init_families(
-        &mut self,
-        t: &SimTables,
-        kt: &KnightTables,
-        world: &WorldData,
-    ) {
+    pub fn init_families(&mut self, t: &SimTables, kt: &KnightTables, world: &WorldData) {
         self.init_courts(kt, world);
         let setup = world.period(self.period);
         let now = self.clock.game_ms as i64;
@@ -120,7 +113,8 @@ impl SimWorld {
             let mut fam = Family::default();
             let start_member = |fam: &mut Family, rng: &mut SimRng, sex, name: String, portrait| {
                 let life = roll_lifespan(rng);
-                let (born, die) = born_at_stage(now, life, rng.range(ACCESSION_STAGES.0, ACCESSION_STAGES.1));
+                let (born, die) =
+                    born_at_stage(now, life, rng.range(ACCESSION_STAGES.0, ACCESSION_STAGES.1));
                 let talents = roll_talents(rng);
                 Member {
                     id: fam.alloc_id(),
@@ -153,7 +147,13 @@ impl SimWorld {
                     && let Some(q) = &d.queen
                 {
                     let portrait = lady_portrait(kt, arab, rng.next_u64());
-                    let mut m = start_member(&mut fam, &mut rng, Sex::Female, format!("{}.f", q.name), portrait);
+                    let mut m = start_member(
+                        &mut fam,
+                        &mut rng,
+                        Sex::Female,
+                        format!("{}.f", q.name),
+                        portrait,
+                    );
                     m.talents = [0; TALENTS];
                     fam.queen = Some(m);
                 }
@@ -165,15 +165,24 @@ impl SimWorld {
                         }
                         _ => kt.portrait_for(arab, rng.next_u64()),
                     };
-                    let m = start_member(&mut fam, &mut rng, Sex::Male, format!("{}.m", p.name), portrait);
+                    let m = start_member(
+                        &mut fam,
+                        &mut rng,
+                        Sex::Male,
+                        format!("{}.m", p.name),
+                        portrait,
+                    );
                     let mut kn = prince_knight(&m, i as u8);
                     // навыки принца из `kings/*.txt` (`s_1`) — как у короля в `init_courts`
                     for s in &p.skills {
                         let Some(skill) = Skill::parse(&s.skill) else {
                             continue;
                         };
-                        if kn.skills.len() < MAX_SKILLS && !kn.skills.iter().any(|(x, _)| *x == skill) {
-                            kn.skills.push((skill, (s.level as u8).clamp(1, MAX_SKILL_LEVEL)));
+                        if kn.skills.len() < MAX_SKILLS
+                            && !kn.skills.iter().any(|(x, _)| *x == skill)
+                        {
+                            kn.skills
+                                .push((skill, (s.level as u8).clamp(1, MAX_SKILL_LEVEL)));
                         }
                     }
                     kn.xp = kt.xp_for_level(kn.spent_levels());
@@ -182,7 +191,13 @@ impl SimWorld {
                 }
                 for p in d.princesses.iter().take(MAX_DAUGHTERS) {
                     let portrait = lady_portrait(kt, arab, rng.next_u64());
-                    let m = start_member(&mut fam, &mut rng, Sex::Female, format!("{}.f", p.name), portrait);
+                    let m = start_member(
+                        &mut fam,
+                        &mut rng,
+                        Sex::Female,
+                        format!("{}.f", p.name),
+                        portrait,
+                    );
                     fam.children.push(m);
                 }
                 fam.children.sort_by_key(|c| c.born_ms);
@@ -191,7 +206,8 @@ impl SimWorld {
             fam.next_tick_ms = self.clock.game_ms + FAMILY_TICK_MS;
             fam.reigns = 1;
             fam.ready = true;
-            self.kingdoms[ki].king_economy = fam.king.as_ref().map_or(0, |k| k.talent(Talent::Economy));
+            self.kingdoms[ki].king_economy =
+                fam.king.as_ref().map_or(0, |k| k.talent(Talent::Economy));
             self.kingdoms[ki].court.family = fam;
         }
         if any {
@@ -278,7 +294,10 @@ impl SimWorld {
             c.grown = true;
             let c = c.clone();
             if c.sex == Sex::Male {
-                self.kingdoms[k].court.reserve.push(prince_knight(&c, sons_before));
+                self.kingdoms[k]
+                    .court
+                    .reserve
+                    .push(prince_knight(&c, sons_before));
             }
             self.family_event(FamilyEvent::Grown {
                 kingdom: k,
@@ -537,7 +556,12 @@ impl SimWorld {
             } else {
                 Accession::Eldest
             };
-            let i = self.fam(k).children.iter().position(|c| c.id == pick).unwrap();
+            let i = self
+                .fam(k)
+                .children
+                .iter()
+                .position(|c| c.id == pick)
+                .unwrap();
             let m = self.fam_mut(k).children.remove(i);
             (how, m, sons.len())
         } else {
@@ -623,13 +647,12 @@ impl SimWorld {
             how,
             Accession::OnlySon | Accession::Eldest | Accession::Heir
         );
-        let rebels: Vec<Member> = if son_heir
-            && (rng.range(0, 100) as i64) < brothers_rebel_pct(brothers.len())
-        {
-            brothers.iter().take(2).cloned().collect()
-        } else {
-            Vec::new()
-        };
+        let rebels: Vec<Member> =
+            if son_heir && (rng.range(0, 100) as i64) < brothers_rebel_pct(brothers.len()) {
+                brothers.iter().take(2).cloned().collect()
+            } else {
+                Vec::new()
+            };
         let old_children = std::mem::take(&mut self.fam_mut(k).children);
         for c in &old_children {
             let rebel = rebels.iter().any(|r| r.id == c.id);
@@ -655,13 +678,8 @@ impl SimWorld {
             if let Some(cap) = self.kingdoms[k].capital {
                 let squads = rebel_squads(&t.rebels, 100).unwrap_or(4);
                 for _ in &rebels {
-                    self.rebels.spawn(RebelArmy {
-                        province: cap as u16,
-                        kingdom: k,
-                        squads,
-                        loyalist: false,
-                        famous: true,
-                    });
+                    // Q18: знаменитые бунтари — запись учёта + армия на карте (+ `RebelsRose`)
+                    self.rebels_spawn(t, cap as u16, k, squads, false, true);
                 }
             }
             self.family_event(FamilyEvent::BrothersRebel {
@@ -779,7 +797,9 @@ impl SimWorld {
         }
         for &id in &lost {
             let native = (0..self.kingdoms.len()).find(|&i| {
-                i != k && self.kingdoms[i].capital == Some(id) && self.kingdoms[i].provinces.is_empty()
+                i != k
+                    && self.kingdoms[i].capital == Some(id)
+                    && self.kingdoms[i].provinces.is_empty()
             });
             match native {
                 Some(n) => {
@@ -855,9 +875,7 @@ impl SimWorld {
             .iter()
             .copied()
             .filter(|&c| {
-                c != split
-                    && !self.kingdoms[c].provinces.is_empty()
-                    && self.fam(c).king.is_some()
+                c != split && !self.kingdoms[c].provinces.is_empty() && self.fam(c).king.is_some()
             })
             .collect();
         if cands.is_empty() {
@@ -901,7 +919,14 @@ impl SimWorld {
         let row = ft.claim_row(true, stance);
         if !ai_presses_claim(&row, rng.below(100)) {
             self.apply_claim_pair(t, claimant, split, row.ai_no);
-            self.claim_event(claimant, split, &provinces, stance, false, Some(ClaimOutcome::Dropped));
+            self.claim_event(
+                claimant,
+                split,
+                &provinces,
+                stance,
+                false,
+                Some(ClaimOutcome::Dropped),
+            );
             return;
         }
         if self.player == Some(split) {
@@ -968,7 +993,14 @@ impl SimWorld {
                 )
             } else {
                 self.apply_claim_pair(t, c.claimant, c.split, row.player_no);
-                self.claim_event(c.claimant, c.split, &c.provinces, c.stance, true, Some(ClaimOutcome::Dropped));
+                self.claim_event(
+                    c.claimant,
+                    c.split,
+                    &c.provinces,
+                    c.stance,
+                    true,
+                    Some(ClaimOutcome::Dropped),
+                );
                 ClaimOutcome::Dropped
             }
         } else {
@@ -981,7 +1013,14 @@ impl SimWorld {
                 self.apply_claim_pair(t, c.claimant, c.split, row.player_no);
                 ClaimOutcome::Refused
             };
-            self.claim_event(c.claimant, c.split, &c.provinces, c.stance, false, Some(out));
+            self.claim_event(
+                c.claimant,
+                c.split,
+                &c.provinces,
+                c.stance,
+                false,
+                Some(out),
+            );
             out
         };
         self.refresh(t);
@@ -1024,7 +1063,13 @@ impl SimWorld {
     }
 
     /// Земли по претензии переходят претенденту (`k1_inheritlandfrom_k2`) — те, что ещё у делящейся.
-    fn transfer_claim(&mut self, t: &SimTables, claimant: usize, split: usize, provinces: &[ProvinceId]) {
+    fn transfer_claim(
+        &mut self,
+        t: &SimTables,
+        claimant: usize,
+        split: usize,
+        provinces: &[ProvinceId],
+    ) {
         for &id in provinces {
             if self.province(id).is_some_and(|p| p.owner == Some(split)) {
                 let _ = self.conquer(t, id, claimant);
@@ -1108,7 +1153,13 @@ impl SimWorld {
         Ok(true)
     }
 
-    fn check_marriage(&self, a: usize, ma: MemberId, b: usize, mb: MemberId) -> Result<(Sex, Sex), ActionError> {
+    fn check_marriage(
+        &self,
+        a: usize,
+        ma: MemberId,
+        b: usize,
+        mb: MemberId,
+    ) -> Result<(Sex, Sex), ActionError> {
         if a == b || a >= self.kingdoms.len() || b >= self.kingdoms.len() {
             return Err(ActionError::NothingToDo);
         }
@@ -1165,7 +1216,9 @@ impl SimWorld {
         } else {
             DynastyEvent::ChildMarried
         };
-        self.kingdoms[gk].mood.dynasty_event(&t.happiness, groom_event);
+        self.kingdoms[gk]
+            .mood
+            .dynasty_event(&t.happiness, groom_event);
         self.kingdoms[bk]
             .mood
             .dynasty_event(&t.happiness, DynastyEvent::ChildMarried);
@@ -1292,21 +1345,24 @@ impl SimWorld {
                 ActionError::NoKnight
             });
         };
-        let talents = self
-            .fam(k)
-            .member(m)
-            .ok_or(ActionError::NoKnight)?
-            .talents;
+        let talents = self.fam(k).member(m).ok_or(ActionError::NoKnight)?.talents;
         let kn = &mut self.kingdoms[k].court.reserve[i];
         kn.stars = kn.stars.max(service_stars(&talents, profession));
         if profession == Profession::Marshal {
-            kn.xp = kn.xp.max(kt.xp_for_level(marshal_level_for_talent(&talents)));
+            kn.xp = kn
+                .xp
+                .max(kt.xp_for_level(marshal_level_for_talent(&talents)));
         }
         self.assign_royal(t, k, i, profession)
     }
 
     /// Отозвать члена семьи со службы (место двора освобождается).
-    pub fn recall_family(&mut self, t: &SimTables, k: usize, m: MemberId) -> Result<(), ActionError> {
+    pub fn recall_family(
+        &mut self,
+        t: &SimTables,
+        k: usize,
+        m: MemberId,
+    ) -> Result<(), ActionError> {
         match self.member_post(k, m) {
             Some(Post::Court(id)) => self.recall_royal(t, k, id),
             Some(Post::Reserve(_)) => Err(ActionError::NothingToDo),
@@ -1337,14 +1393,20 @@ impl SimWorld {
 
     /// Все родственные дома державы.
     pub fn kin_of(&self, a: usize) -> Vec<usize> {
-        (0..self.kingdoms.len()).filter(|&b| self.kin(a, b)).collect()
+        (0..self.kingdoms.len())
+            .filter(|&b| self.kin(a, b))
+            .collect()
     }
 
     /// Наша принцесса замужем в державе `b` (или наша дочь — там королева).
     pub fn princess_abroad(&self, a: usize, b: usize) -> bool {
         a != b
             && (self.fam(a).daughter_married_into(b)
-                || self.fam(b).queen.as_ref().is_some_and(|q| q.origin == Some(a)))
+                || self
+                    .fam(b)
+                    .queen
+                    .as_ref()
+                    .is_some_and(|q| q.origin == Some(a)))
     }
 
     /// Прибавка к успеху шпионов (%, Q13): Разведка короля × 5, плюс `PRINCESS_SPY_PCT` в державе, куда

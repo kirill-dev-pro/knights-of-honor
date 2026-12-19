@@ -19,6 +19,7 @@ pub mod hud;
 pub mod load;
 pub mod map;
 pub mod polit;
+pub mod rebels;
 pub mod religion;
 pub mod screen;
 pub mod sim;
@@ -64,6 +65,8 @@ impl Plugin for KohPlugin {
             .add_plugins(battle_ui::BattleUiPlugin)
             // боевой вид: свиток «I'll Lead», сцена, построения, фильтры, медальоны (Q16)
             .add_plugins(battle_view::BattleViewPlugin)
+            // бунтовщики и лоялисты: отладочные клавиши Shift+N / Shift+L (Q18)
+            .add_plugins(rebels::RebelsPlugin)
             .add_plugins(ai::AiPlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
