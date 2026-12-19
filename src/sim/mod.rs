@@ -1,0 +1,38 @@
+//! Экономическое ядро (Q5, веха M2): headless, детерминированное, целочисленное.
+//!
+//! Все константы — из таблиц 1.05 (`docs/data/json-full/`, копии в `web/assets/data/`);
+//! карта «константа → структура → формула» и флаги калибровки — `docs/SIM.md`.
+//!
+//! * [`tables`] — загрузка таблиц 1.05 в типизированный [`tables::SimTables`];
+//! * [`clock`] — такт (5 с; 5,5 с по Q23a), скорость игры;
+//! * [`treasury`] — казна, потолок по доходу и инфляция;
+//! * [`court`] — двор: жалованье по кумулятивной лестнице, найм;
+//! * [`town`] — город: 12 уровней, 4 уровня замка, 18 мест, 68 построек, требования;
+//! * [`zones`] — сельские зоны 7 типов × 3 уровня, рост;
+//! * [`features`] — 8 особенностей провинций (раскладка от зерна мира + якоря Q23a);
+//! * [`goods`] — 19 товаров, 7 заморских, торговые пути, преимущества;
+//! * [`happiness`] — налоги, настроение, риск мятежа, бунтовщики;
+//! * [`power`] — Сила державы −5…+5;
+//! * [`economy`] — выход провинции и книга баланса;
+//! * [`world`] — [`world::SimWorld`]: состояние кампании, такт, действия.
+
+pub mod clock;
+pub mod court;
+pub mod economy;
+pub mod features;
+pub mod goods;
+pub mod happiness;
+pub mod power;
+pub mod rng;
+pub mod tables;
+pub mod town;
+pub mod treasury;
+pub mod world;
+pub mod zones;
+
+pub use economy::{Balance, PietyBook, SimConfig};
+pub use tables::{SimSources, SimTables};
+pub use world::{ActionError, SimEvent, SimWorld};
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,369 @@
+//! Настроение провинций и риск мятежа.
+//!
+//! **Настроение — сумма процентов** (`hconst`, живая часть 1.05). Факторы и их возврат к нулю:
+//!
+//! | Фактор (UI) | Величина | Возврат |
+//! |---|---|---|
+//! | Усталость от войны | −1 за 5 мин войны, до −20 | +2 в минуту в мире |
+//! | Грабёж | −1 за грабёж | +1 за 3 мин в мире |
+//! | Бои в провинции | победа +1, поражение −2 | 1 за 3 мин в мире |
+//! | Ностальгия | −10 после завоевания | +1 за 5 мин в мире |
+//! | Налоги | +5 / 0 / −5 | — |
+//! | Военный налог | −5 | +1 в минуту |
+//! | Иная вера / идёт обращение | −5 / −5 | — |
+//! | Династия | смерть короля −10, свадьба короля +10, смерть ребёнка −5, свадьба принца +10, наследник +5 | 1 в минуту |
+//! | Сила державы | ×3 за плюс, ×1 за минус | — |
+//! | Постройки | сумма `happiness` | — |
+//! | «Празднества» | таверна +2, гостиница +5 | — |
+//! | Клирик-наместник 4★ | +20 | — |
+//!
+//! Доля довольных = сумма положительных факторов, недовольных — модуль суммы отрицательных.
+//!
+//! **Риск мятежа** (окно Revolt Risk: «недовольные − довольные»), ограничения `rconst`
+//! (интерпретация, флаг `REVOLT_RISK`): устойчивость = clamp(настроение, −10, 10) + clamp(Сила, −5, 5)
+//! − 3 (иная вера) − 1 (иная культура) − 5 (лоялисты 30 мин после завоевания); риск = −устойчивость.
+//! Отряды бунтовщиков по риску: ≤5 % → 3, ≤10 % → 5, ≤20 % → 7, ≤100 % → 9 (`SpawnPerc/Count`).
+//! Проверка провинции раз в 10…30 мин (`RealmsCheckTimeMin/Max`), шанс появления = риск % (флаг
+//! `REBEL_SPAWN_CHANCE`). Лимиты: одна армия бунтовщиков и одна лоялистов на провинцию, 5 на
+//! королевство, 50/50/20 на Европу (местные/лоялисты/знаменитые); после разгрома — не раньше 5 мин.
+
+use super::rng::SimRng;
+use super::tables::{HappinessConst, RebelConst, SimTables};
+
+/// Наблюдение Q23a: строка «Священнослужители 1» в книге благочестия Англии без единого клирика.
+/// Флаг `CLERGY_BASE`: источник единицы не найден.
+pub const Q23A_CLERGY_PIETY: i64 = 1;
+
+/// Ставка налога (`Texts/ui/taxratedlg.ini`: notax / nortax / tyrtax; `econst Tax0/1/4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaxRate {
+    None,
+    #[default]
+    Normal,
+    Double,
+}
+
+impl TaxRate {
+    /// Золото на 100 жителей за такт (1.05: 0 / 5 / 10).
+    pub fn gold_per_100(self, t: &SimTables) -> i64 {
+        match self {
+            TaxRate::None => t.econ.tax[0],
+            TaxRate::Normal => t.econ.tax[1],
+            TaxRate::Double => t.econ.tax[4],
+        }
+    }
+
+    pub fn happiness(self, h: &HappinessConst) -> i64 {
+        match self {
+            TaxRate::None => h.tax_none,
+            TaxRate::Normal => h.tax_fair,
+            TaxRate::Double => h.tax_tyrannical,
+        }
+    }
+}
+
+/// Значение, которое со временем возвращается к нулю на `step` каждые `period_ms`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Drift {
+    pub value: i64,
+    acc_ms: u64,
+}
+
+impl Drift {
+    pub fn add(&mut self, v: i64) {
+        self.value += v;
+    }
+
+    pub fn set(&mut self, v: i64) {
+        self.value = v;
+        self.acc_ms = 0;
+    }
+
+    /// Шаг к нулю на |step| за каждый полный `period_ms`.
+    pub fn decay(&mut self, dt_ms: u64, step: i64, period_ms: u64) {
+        if self.value == 0 || period_ms == 0 || step == 0 {
+            self.acc_ms = 0;
+            return;
+        }
+        self.acc_ms += dt_ms;
+        while self.acc_ms >= period_ms && self.value != 0 {
+            self.acc_ms -= period_ms;
+            let s = step.abs();
+            self.value = if self.value > 0 {
+                (self.value - s).max(0)
+            } else {
+                (self.value + s).min(0)
+            };
+        }
+        if self.value == 0 {
+            self.acc_ms = 0;
+        }
+    }
+}
+
+/// Династические события (`hconst dyn*`), порядок = [`HappinessConst::dynasty`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DynastyEvent {
+    KingDied,
+    KingMarried,
+    ChildDied,
+    ChildMarried,
+    HeirBorn,
+}
+
+/// Факторы уровня государства (действуют во всех его провинциях).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KingdomMood {
+    pub war_exhaustion: Drift,
+    war_acc_ms: u64,
+    pub war_tax: Drift,
+    pub dynasty: [Drift; 5],
+}
+
+impl KingdomMood {
+    pub fn dynasty_event(&mut self, h: &HappinessConst, e: DynastyEvent) {
+        let i = e as usize;
+        self.dynasty[i].set(self.dynasty[i].value + h.dynasty[i].0);
+    }
+
+    pub fn dynasty_total(&self) -> i64 {
+        self.dynasty.iter().map(|d| d.value).sum()
+    }
+
+    pub fn advance(&mut self, h: &HappinessConst, dt_ms: u64, at_war: bool) {
+        if at_war {
+            self.war_acc_ms += dt_ms;
+            while self.war_acc_ms >= h.warexh_time {
+                self.war_acc_ms -= h.warexh_time;
+                self.war_exhaustion.value =
+                    (self.war_exhaustion.value + h.warexh_val).max(h.warexh_cap);
+            }
+        } else {
+            self.war_acc_ms = 0;
+            self.war_exhaustion
+                .decay(dt_ms, h.peaceexh_val, h.peaceexh_time);
+        }
+        self.war_tax.decay(dt_ms, h.war_tax_expire, h.war_tax_time);
+        for (i, d) in self.dynasty.iter_mut().enumerate() {
+            let (_, step, period) = h.dynasty[i];
+            d.decay(dt_ms, step, period);
+        }
+    }
+}
+
+/// Факторы уровня провинции.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProvinceMood {
+    pub plunder: Drift,
+    pub battles: Drift,
+    pub nostalgia: Drift,
+    pub converting: bool,
+    /// Сколько ещё игровых мс действует `RRLoyalists` (30 мин после завоевания чужой провинции).
+    pub loyalists_ms: u64,
+}
+
+/// 30 минут лоялистов после завоевания (комментарий `rconst RRLoyalists`).
+pub const LOYALISTS_MS: u64 = 30 * 60_000;
+
+impl ProvinceMood {
+    pub fn advance(&mut self, h: &HappinessConst, dt_ms: u64, at_peace: bool) {
+        if at_peace {
+            self.plunder.decay(dt_ms, h.peacepl_val, h.peacepl_time);
+            self.battles
+                .decay(dt_ms, h.peacebattle_val, h.peacebattle_time);
+            self.nostalgia
+                .decay(dt_ms, h.peacenostalgy_val, h.peacenostalgy_time);
+        }
+        self.loyalists_ms = self.loyalists_ms.saturating_sub(dt_ms);
+    }
+}
+
+/// Разбивка настроения провинции — строки окна «Настроение» (`Texts/economy/happiness.ini`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Happiness {
+    pub war_exhaustion: i64,
+    pub plunder: i64,
+    pub battles: i64,
+    pub nostalgia: i64,
+    pub tax: i64,
+    pub war_tax: i64,
+    pub other_religion: i64,
+    pub converting: i64,
+    pub dynasty: i64,
+    pub power: i64,
+    pub buildings: i64,
+    pub festivals: i64,
+    pub governor: i64,
+}
+
+impl Happiness {
+    fn parts(&self) -> [i64; 13] {
+        [
+            self.war_exhaustion,
+            self.plunder,
+            self.battles,
+            self.nostalgia,
+            self.tax,
+            self.war_tax,
+            self.other_religion,
+            self.converting,
+            self.dynasty,
+            self.power,
+            self.buildings,
+            self.festivals,
+            self.governor,
+        ]
+    }
+
+    pub fn total(&self) -> i64 {
+        self.parts().iter().sum()
+    }
+
+    /// Доля довольных, % (зелёные лица).
+    pub fn happy_pct(&self) -> i64 {
+        self.parts().iter().filter(|v| **v > 0).sum()
+    }
+
+    /// Доля недовольных, % (красные лица).
+    pub fn unhappy_pct(&self) -> i64 {
+        -self.parts().iter().filter(|v| **v < 0).sum::<i64>()
+    }
+}
+
+/// Риск мятежа, % (может быть отрицательным: «маловероятен»).
+pub fn revolt_risk(
+    r: &RebelConst,
+    happiness: i64,
+    kp: i64,
+    other_religion: bool,
+    other_culture: bool,
+    loyalists: bool,
+) -> i64 {
+    let stability = happiness.clamp(r.rr_happiness_min, r.rr_happiness_max)
+        + kp.clamp(r.rr_kp_min, r.rr_kp_max)
+        + if other_religion { r.rr_dif_religion } else { 0 }
+        + if other_culture { r.rr_dif_culture } else { 0 }
+        + if loyalists { r.rr_loyalists } else { 0 };
+    -stability
+}
+
+/// Сколько отрядов у бунтовщиков при риске `risk` % (None — риск ≤ 0).
+pub fn rebel_squads(r: &RebelConst, risk: i64) -> Option<u32> {
+    if risk <= 0 {
+        return None;
+    }
+    r.spawn
+        .iter()
+        .find(|(perc, _)| risk <= *perc)
+        .or(r.spawn.last())
+        .map(|(_, n)| *n)
+}
+
+/// Сколько отрядов у лоялистов при «силе ностальгии» `pct` (таблица `SpawnLoyalists*`).
+pub fn loyalist_squads(r: &RebelConst, pct: i64) -> Option<u32> {
+    if pct <= 0 {
+        return None;
+    }
+    r.spawn_loyalists
+        .iter()
+        .find(|(perc, _)| pct <= *perc)
+        .or(r.spawn_loyalists.last())
+        .map(|(_, n)| *n)
+}
+
+/// Армия бунтовщиков (абстрактно: армии на карте — M5/Q18).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebelArmy {
+    pub province: u16,
+    /// Государство, в котором бунт.
+    pub kingdom: usize,
+    pub squads: u32,
+    pub loyalist: bool,
+    pub famous: bool,
+}
+
+/// Учёт бунтов по Европе с лимитами `rconst`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RebelLedger {
+    pub armies: Vec<RebelArmy>,
+    /// По провинциям (индекс = id − 1): раньше этого игрового времени новых бунтовщиков нет.
+    pub next_allowed_ms: Vec<u64>,
+    /// По провинциям: время следующей проверки риска.
+    pub next_check_ms: Vec<u64>,
+}
+
+impl RebelLedger {
+    pub fn new(provinces: usize, r: &RebelConst, seed: u64) -> Self {
+        let next_check_ms = (0..provinces)
+            .map(|i| {
+                let mut rng = SimRng::stream(seed, super::rng::Stream::RebelCheck, i as u64);
+                rng.range(r.realms_check_min, r.realms_check_max)
+            })
+            .collect();
+        Self {
+            armies: Vec::new(),
+            next_allowed_ms: vec![0; provinces],
+            next_check_ms,
+        }
+    }
+
+    pub fn in_province(&self, province: u16, loyalist: bool) -> u32 {
+        self.armies
+            .iter()
+            .filter(|a| a.province == province && a.loyalist == loyalist)
+            .count() as u32
+    }
+
+    pub fn in_kingdom(&self, kingdom: usize) -> u32 {
+        self.armies
+            .iter()
+            .filter(|a| a.kingdom == kingdom && !a.loyalist)
+            .count() as u32
+    }
+
+    fn in_europe(&self, loyalist: bool, famous: bool) -> u32 {
+        self.armies
+            .iter()
+            .filter(|a| a.loyalist == loyalist && a.famous == famous)
+            .count() as u32
+    }
+
+    /// Можно ли сейчас поднять бунт в провинции (лимиты и пауза после разгрома).
+    pub fn can_spawn(
+        &self,
+        r: &RebelConst,
+        province: u16,
+        kingdom: usize,
+        loyalist: bool,
+        now_ms: u64,
+    ) -> bool {
+        let pi = province as usize - 1;
+        if now_ms < self.next_allowed_ms[pi] {
+            return false;
+        }
+        if loyalist {
+            self.in_province(province, true) < r.max_loyalists_per_realm
+                && self.in_europe(true, false) < r.loyalists_max
+        } else {
+            self.in_province(province, false) < r.max_rebels_per_realm
+                && self.in_kingdom(kingdom) < r.max_rebels_per_kingdom
+                && self.in_europe(false, false) < r.local_max
+        }
+    }
+
+    pub fn spawn(&mut self, army: RebelArmy) {
+        self.armies.push(army);
+    }
+
+    /// Армия разгромлена: следующая в этой провинции — не раньше `NextRebelsKillTime`.
+    pub fn kill(&mut self, r: &RebelConst, index: usize, now_ms: u64) -> RebelArmy {
+        let a = self.armies.remove(index);
+        self.next_allowed_ms[a.province as usize - 1] = now_ms + r.next_rebels_kill_time;
+        a
+    }
+
+    /// Знаменитых по Европе меньше лимита (20)?
+    pub fn famous_slot_free(&self, r: &RebelConst) -> bool {
+        self.armies.iter().filter(|a| a.famous).count() < r.famous_max as usize
+    }
+}

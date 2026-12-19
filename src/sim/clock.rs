@@ -1,0 +1,104 @@
+//! Игровое время и экономический такт.
+//!
+//! * Такт казны в данных не записан. PLAN и GRY: 5 с; Q23a: ≈ 5,5 с (артефакт опроса раз в 0,5 с);
+//!   **Q23b: 5,87 с реального времени при ×1**, от сложности не зависит, масштабируется как
+//!   1/скорость — это значение по умолчанию (`TICK_LENGTH` закрыт; точнее ±0,08 с не вывести).
+//!   `difficulty.in2:economy_tick` (60/45/30 с) — такт решений ИИ, не казны.
+//! * Скорость игры (Q23b, вопрос 14): Numpad −/+ — ступени **0,5 / 1 / 2 / 4 / 8**, Numpad * — сброс
+//!   на 1,0. Регулятора в меню нет.
+//! * Всё целочисленное: время в мс, скорость в процентах — детерминизм между платформами.
+
+/// Замер Q23b: такт казны 5,87 с при ×1 (Сербия 5,88, Уэльс 5,86, Англия 5,86).
+pub const TICK_MS_DEFAULT: u64 = 5_870;
+/// Такт по PLAN/GRY (до калибровки).
+pub const TICK_MS_PLAN: u64 = 5_000;
+/// Грубый замер Q23a (опрос раз в 0,5 с).
+pub const TICK_MS_CALIBRATED_Q23A: u64 = 5_500;
+
+/// Ступени скорости, % от нормальной (Q23b: 0,5 / 1 / 2 / 4 / 8).
+pub const SPEED_STEPS_PCT: [u32; 5] = [50, 100, 200, 400, 800];
+const NORMAL_STEP: usize = 1;
+
+/// Клавиши скорости на стратегической карте (−, +, *).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeedKey {
+    Slower,
+    Faster,
+    /// `*` — сброс на ×1,0 (Q23b, кадр `95`).
+    Normal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimClock {
+    /// Игровое время от старта кампании, мс.
+    pub game_ms: u64,
+    /// Длина экономического такта, игровые мс.
+    pub tick_ms: u64,
+    /// Номер следующего такта (сколько уже прошло).
+    pub ticks: u64,
+    speed_step: usize,
+    pub paused: bool,
+    /// Игровое время, накопленное к следующему такту.
+    carry_ms: u64,
+}
+
+impl Default for SimClock {
+    fn default() -> Self {
+        Self::new(TICK_MS_DEFAULT)
+    }
+}
+
+impl SimClock {
+    pub fn new(tick_ms: u64) -> Self {
+        assert!(tick_ms > 0, "такт 0 мс");
+        Self {
+            game_ms: 0,
+            tick_ms,
+            ticks: 0,
+            speed_step: NORMAL_STEP,
+            paused: false,
+            carry_ms: 0,
+        }
+    }
+
+    pub fn speed_pct(&self) -> u32 {
+        SPEED_STEPS_PCT[self.speed_step]
+    }
+
+    pub fn press(&mut self, key: SpeedKey) {
+        self.speed_step = match key {
+            SpeedKey::Slower => self.speed_step.saturating_sub(1),
+            SpeedKey::Faster => (self.speed_step + 1).min(SPEED_STEPS_PCT.len() - 1),
+            SpeedKey::Normal => NORMAL_STEP,
+        };
+    }
+
+    /// Прошло `real_ms` реального времени: двигает игровое время с учётом скорости и паузы и
+    /// возвращает, сколько экономических тактов наступило.
+    pub fn advance_real(&mut self, real_ms: u64) -> u64 {
+        if self.paused {
+            return 0;
+        }
+        self.advance_game(real_ms * self.speed_pct() as u64 / 100)
+    }
+
+    /// Двигает игровое время (уже с учётом скорости). Возвращает число наступивших тактов.
+    pub fn advance_game(&mut self, game_ms: u64) -> u64 {
+        self.game_ms += game_ms;
+        self.carry_ms += game_ms;
+        let n = self.carry_ms / self.tick_ms;
+        self.carry_ms %= self.tick_ms;
+        self.ticks += n;
+        n
+    }
+
+    /// Сколько игровых мс до следующего такта.
+    pub fn until_next_tick(&self) -> u64 {
+        self.tick_ms - self.carry_ms
+    }
+
+    /// Тактов в игровой минуте (для пересчёта «за такт» → «в минуту»: +50/такт при 5 с = 600/мин).
+    pub fn per_minute(&self, per_tick: i64) -> i64 {
+        per_tick * 60_000 / self.tick_ms as i64
+    }
+}

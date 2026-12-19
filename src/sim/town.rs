@@ -1,0 +1,312 @@
+//! Город провинции: 12 уровней (4 уровня замка по 3), 18 слотов, 68 построек, стройка, склад еды, население.
+//!
+//! * Уровень замка = ⌈уровень города / 3⌉ (`;castle Level N` в `townlevels.in2`/`buildings.in2`).
+//! * Постройка доступна, если: уровень замка ≥ её; есть все требуемые постройки (или их улучшения);
+//!   есть особенности провинции (`req = fish`…); вера государства в `relreq`; свободен слот (улучшение
+//!   слот не занимает — `override`); для собора/великой мечети, гильдии купцов и университета — не больше
+//!   5 на Европу (`CathCount`, `MerchCount`, `UnivCount`; великая мечеть считается собором — флаг
+//!   `WONDER_MOSQUE`).
+//! * «Никогда» (серый камень) — нет особенности или чужая вера; «пока нет» (затемнена) — остальное.
+//! * Стройка — одна за раз: золото списывается при закладке, каждый такт в неё идут все рабочие города.
+//!   Мгновенная постройка = **30 золота × недостающие молоты**, цена постройки в золоте не входит
+//!   (Q23a/Q23b: казармы 4/200 → 5880, конюшня 4/500 → 14880). Отмена стройки возвращает всё золото,
+//!   молоты теряются; сноса готовой постройки в 1.05 нет (Q23b, вопрос 15).
+//! * Подъём уровня города: золото из казны + еда со склада, мгновенно (время не замерено — флаг
+//!   `TOWN_UPGRADE_TIME`).
+//! * Население — запас призывников. Максимум — `globals.in2 [realm] pop_level_<замок−1>` (верхнее число;
+//!   сверка Q23a: военный налог Англии 2150 = 50 × 43 жителя, ожидание по раскладке замков 1000.x — 42),
+//!   рост — `GrowthRate/GrowthScale` = 1 % максимума за такт (интерпретация, флаг `POP_GROWTH`).
+
+use super::tables::{BuildingId, Faith, Feature, FeatureSet, SimTables, TownLevelDef, Yield};
+
+pub const TOWN_SLOTS: usize = 18;
+pub const MAX_TOWN_LEVEL: u32 = 12;
+/// Q23a: мгновенная постройка — 30 золота за каждый недостающий молот.
+pub const INSTANT_BUILD_GOLD_PER_WORKER: i64 = 30;
+/// Население хранится в тысячных долях человека (рост за такт дробный).
+pub const POP_SCALE: i64 = 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Construction {
+    pub building: BuildingId,
+    /// Вложено молотов.
+    pub progress: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Town {
+    /// 0 — города нет (не бывает на старте), 1…12.
+    pub level: u32,
+    /// Готовые постройки (улучшение стоит на месте предшественника).
+    pub built: Vec<BuildingId>,
+    pub construction: Option<Construction>,
+    /// Еда на складе.
+    pub food: i64,
+    /// Население × [`POP_SCALE`].
+    pub pop_milli: i64,
+}
+
+/// Почему постройку нельзя заложить.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lock {
+    CastleLevel(u32),
+    Building(BuildingId),
+    Feature(Feature),
+    Religion,
+    SlotsFull,
+    /// Лимит чудес на Европу (5).
+    WonderCap,
+    /// Уже идёт другая стройка.
+    Busy,
+    NoGold,
+}
+
+/// Состояние постройки в окне города (попап Available Improvements).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Availability {
+    Built,
+    UnderConstruction,
+    /// Заменена своим улучшением.
+    Upgraded,
+    Available,
+    /// Затемнена: станет доступна (уровень замка, другие постройки, слоты, лимит чудес).
+    Locked(Vec<Lock>),
+    /// Серый камень: в этой провинции никогда (нет особенности, чужая вера).
+    Never(Vec<Lock>),
+}
+
+/// Внешний контекст проверки: что знает о провинции и Европе мир.
+pub struct BuildCtx<'a> {
+    pub features: FeatureSet,
+    pub faith: Faith,
+    /// Сколько собор/гильдия/университет уже построено и строится по Европе.
+    pub wonders_in_europe: &'a dyn Fn(BuildingId) -> u32,
+}
+
+/// Лимит чудес для постройки (None — не чудо).
+pub fn wonder_cap(t: &SimTables, b: BuildingId) -> Option<u32> {
+    match t.buildings[b].id.as_str() {
+        "cathedral" | "grand mosque" => Some(t.econ.cath_count),
+        "merchant guild" => Some(t.econ.merch_count),
+        "university" => Some(t.econ.univ_count),
+        _ => None,
+    }
+}
+
+/// Группа чуда (собор и великая мечеть — одна).
+pub fn wonder_group(t: &SimTables, b: BuildingId) -> Option<&'static str> {
+    match t.buildings[b].id.as_str() {
+        "cathedral" | "grand mosque" => Some("cathedral"),
+        "merchant guild" => Some("merchant guild"),
+        "university" => Some("university"),
+        _ => None,
+    }
+}
+
+impl Town {
+    pub fn new(level: u32) -> Self {
+        Self {
+            level,
+            built: Vec::new(),
+            construction: None,
+            food: 0,
+            pop_milli: 0,
+        }
+    }
+
+    pub fn castle_level(&self) -> u32 {
+        castle_level_of(self.level)
+    }
+
+    pub fn has(&self, b: BuildingId) -> bool {
+        self.built.contains(&b)
+    }
+
+    /// Есть сама постройка или её улучшение (по цепочке `override`): так закрывается `req`.
+    pub fn has_or_upgrade(&self, t: &SimTables, b: BuildingId) -> bool {
+        self.built.iter().any(|&x| is_same_or_upgrade(t, x, b))
+    }
+
+    pub fn has_id(&self, t: &SimTables, id: &str) -> bool {
+        t.building(id).is_some_and(|b| self.has(b))
+    }
+
+    pub fn slots_used(&self, t: &SimTables) -> usize {
+        self.built.len()
+            + self
+                .construction
+                .as_ref()
+                .filter(|c| t.buildings[c.building].upgrade_of.is_none())
+                .map_or(0, |_| 1)
+    }
+
+    /// Бонусы уровней города (сумма `base_bonus` по 1…level).
+    pub fn level_bonus(&self, t: &SimTables) -> Yield {
+        t.town_levels
+            .iter()
+            .take(self.level as usize)
+            .fold(Yield::ZERO, |a, l| a + l.bonus)
+    }
+
+    /// Склад еды: уровни + постройки (+ доп. от преимуществ/наместников — их добавляет вызывающий).
+    pub fn base_food_storage(&self, t: &SimTables) -> i64 {
+        let lv: i64 = t
+            .town_levels
+            .iter()
+            .take(self.level as usize)
+            .map(|l| l.food_storage)
+            .sum();
+        lv + self
+            .built
+            .iter()
+            .map(|&b| t.buildings[b].food_storage)
+            .sum::<i64>()
+    }
+
+    pub fn happiness_from_buildings(&self, t: &SimTables) -> i64 {
+        self.built.iter().map(|&b| t.buildings[b].happiness).sum()
+    }
+
+    /// Осадная защита и осадный урон города (для M5).
+    pub fn siege_points(&self, t: &SimTables) -> (i64, i64) {
+        self.built.iter().fold((0, 0), |(d, a), &b| {
+            (
+                d + t.buildings[b].siege_defence,
+                a + t.buildings[b].siege_attrition,
+            )
+        })
+    }
+
+    /// Следующий уровень города (если есть).
+    pub fn next_level<'t>(&self, t: &'t SimTables) -> Option<&'t TownLevelDef> {
+        t.town_levels.get(self.level as usize)
+    }
+
+    /// Проверка постройки `b` (без проверки золота — её делает закладка).
+    pub fn availability(&self, t: &SimTables, b: BuildingId, ctx: &BuildCtx) -> Availability {
+        if self.has(b) {
+            return Availability::Built;
+        }
+        if self.construction.as_ref().is_some_and(|c| c.building == b) {
+            return Availability::UnderConstruction;
+        }
+        if self
+            .built
+            .iter()
+            .any(|&x| x != b && is_same_or_upgrade(t, x, b))
+        {
+            return Availability::Upgraded;
+        }
+        let def = &t.buildings[b];
+        let mut never = Vec::new();
+        for f in &def.requires_features {
+            if !ctx.features.has(*f) {
+                never.push(Lock::Feature(*f));
+            }
+        }
+        if let Some(rel) = &def.religion
+            && !rel.contains(&ctx.faith)
+        {
+            never.push(Lock::Religion);
+        }
+        if !never.is_empty() {
+            return Availability::Never(never);
+        }
+        let mut locks = Vec::new();
+        if self.castle_level() < def.castle_level {
+            locks.push(Lock::CastleLevel(def.castle_level));
+        }
+        for &r in &def.requires {
+            if !self.has_or_upgrade(t, r) {
+                locks.push(Lock::Building(r));
+            }
+        }
+        if def.upgrade_of.is_none() && self.built.len() >= TOWN_SLOTS {
+            locks.push(Lock::SlotsFull);
+        }
+        if let Some(cap) = wonder_cap(t, b)
+            && (ctx.wonders_in_europe)(b) >= cap
+        {
+            locks.push(Lock::WonderCap);
+        }
+        if locks.is_empty() {
+            Availability::Available
+        } else {
+            Availability::Locked(locks)
+        }
+    }
+
+    /// Закончить стройку: улучшение встаёт на место предшественника.
+    pub fn complete(&mut self, t: &SimTables, b: BuildingId) {
+        if let Some(prev) = t.buildings[b].upgrade_of
+            && let Some(slot) = self.built.iter().position(|&x| x == prev)
+        {
+            self.built[slot] = b;
+            return;
+        }
+        if !self.built.contains(&b) {
+            self.built.push(b);
+        }
+    }
+
+    /// Вложить молоты в текущую стройку. Возвращает постройку, если она закончена.
+    pub fn work(&mut self, t: &SimTables, workers: i64) -> Option<BuildingId> {
+        let c = self.construction.as_mut()?;
+        c.progress += workers.max(0);
+        if c.progress >= t.buildings[c.building].cost_workers {
+            let b = c.building;
+            self.construction = None;
+            self.complete(t, b);
+            return Some(b);
+        }
+        None
+    }
+
+    /// Цена мгновенной постройки (Q23a: 30 × недостающие молоты).
+    pub fn instant_cost(&self, t: &SimTables) -> Option<i64> {
+        let c = self.construction.as_ref()?;
+        let missing = (t.buildings[c.building].cost_workers - c.progress).max(0);
+        Some(INSTANT_BUILD_GOLD_PER_WORKER * missing)
+    }
+
+    /// Убрать постройку из города (игроку в 1.05 сноса нет — Q23b; для разорения и событий, M5).
+    pub fn demolish(&mut self, b: BuildingId) -> bool {
+        let before = self.built.len();
+        self.built.retain(|&x| x != b);
+        before != self.built.len()
+    }
+
+    pub fn population(&self) -> i64 {
+        self.pop_milli / POP_SCALE
+    }
+}
+
+pub fn castle_level_of(town_level: u32) -> u32 {
+    town_level.div_ceil(3)
+}
+
+/// `x` — это `target` или его улучшение (по цепочке `upgrade_of`).
+pub fn is_same_or_upgrade(t: &SimTables, x: BuildingId, target: BuildingId) -> bool {
+    let mut cur = Some(x);
+    let mut guard = 0;
+    while let Some(c) = cur {
+        if c == target {
+            return true;
+        }
+        cur = t.buildings[c].upgrade_of;
+        guard += 1;
+        if guard > 16 {
+            break;
+        }
+    }
+    false
+}
+
+/// Максимум населения при уровне города (верхнее число `pop_level` уровня замка), до множителей.
+pub fn base_max_pop(t: &SimTables, town_level: u32) -> i64 {
+    let c = castle_level_of(town_level);
+    if c == 0 {
+        return 0;
+    }
+    t.pop_levels[(c as usize - 1).min(3)].1
+}

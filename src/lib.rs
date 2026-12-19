@@ -1,6 +1,7 @@
 //! Knights of Honor (Black Sea Studios, 2004) — личный preservation-ремейк в браузере.
 //!
 //! * [`data`] — декодеры форматов игры и таблицы (чистые функции, без Bevy);
+//! * [`sim`] — экономическое ядро (headless, детерминированное; `docs/SIM.md`);
 //! * [`view`] — геометрия экрана 1024×768 и камеры карты (чистая математика);
 //! * [`game`] — Bevy-слой: плагин, системы, ассеты.
 //!
@@ -8,6 +9,7 @@
 
 pub mod data;
 pub mod game;
+pub mod sim;
 pub mod view;
 
 use bevy::asset::AssetMetaCheck;

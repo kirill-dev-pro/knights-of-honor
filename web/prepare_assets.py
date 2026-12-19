@@ -17,6 +17,8 @@ art/full/ (PNG-зеркало tools/render_art.py — ускоряет, но н�
   fonts/*.bft               растровые шрифты RU 1.05 байт в байт, под логическими именами из Fonts/fonts.in2
   data/provinces.json       168 провинций: id, имя, EN-имя, bounds, castle_pt, surface (realms.ini)
   data/kingdoms_provinces.json, data/names_en_ru.json, data/buildings.json — копии docs/data/json-full/ (Q2)
+  data/constants.json, goods.json, advantages.json, happiness_rebels.json, religion.json, skills.json,
+  data/units.json           копии docs/data/json-full/ для экономического ядра src/sim (Q5)
   data/heraldry.json        то, чего нет в JSON Q2: color1/color2/ornament/polit_color государств по эпохам,
                             палитра политкарты (Images/kingdom colors.bmp, 256), рампы colorization.bmp (16)
   data/kings.json           королевские семьи Maps/Europe/kings/<государство>;<эпоха>.txt
@@ -76,12 +78,17 @@ TEXT_TABLES = ('main_game_toolbar', 'politicallegend', 'relig', 'titles', 'zone_
                'onlinehelpwnd', 'top_toolbar', 'buildingsui', 'rankingdlg', 'kingdominfodlg', 'menu_dlg',
                'advantages_dlg', 'castle_world_view', 'start_europe')
 
+# таблицы 1.05 для экономического ядра (src/sim, Q5) — копии байт в байт
+SIM_TABLES = ('constants.json', 'goods.json', 'advantages.json', 'happiness_rebels.json', 'religion.json',
+              'skills.json', 'units.json')
+
 OUTPUTS = ['maps/politmap_base.png', 'maps/realms.bmp', 'maps/minimap_mini.png', 'ui/hud_frame.png',
            'ui/shields_big.png', 'ui/shields_small.png',
            'data/provinces.json', 'data/kingdoms_provinces.json', 'data/names_en_ru.json', 'data/buildings.json',
            'data/heraldry.json', 'data/kings.json', 'data/ui_texts.json'] + \
           ['ui/windows/%s.png' % k for k in WINDOWS] + ['ui/screens/%s.in2' % k for k in WINDOWS] + \
           ['ui/buttons/%s.png' % b.replace(' ', '_') for b in BUTTONS] + ['fonts/%s.bft' % k for k in FONTS]
+OUTPUTS += ['data/%s' % f for f in SIM_TABLES]
 
 
 def out(rel):
@@ -376,7 +383,7 @@ def main():
         Image.open(os.path.join(pm, 'base.bmp')).convert('RGB').save(out('maps/politmap_base.png'), optimize=True)
     Image.open(os.path.join(FULL, 'Maps', 'Europe', 'minimap', 'mini.bmp')).convert('RGB').save(
         out('maps/minimap_mini.png'), optimize=True)
-    for f in ('kingdoms_provinces.json', 'names_en_ru.json', 'buildings.json'):
+    for f in ('kingdoms_provinces.json', 'names_en_ru.json', 'buildings.json') + SIM_TABLES:
         shutil.copyfile(os.path.join(JSON_FULL, f), out('data/' + f))
     names = json.load(open(os.path.join(JSON_FULL, 'names_en_ru.json'), encoding='utf-8'))
     n = build_provinces(names)
