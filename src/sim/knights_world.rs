@@ -790,7 +790,8 @@ impl SimWorld {
         true
     }
 
-    /// Рыцарь погиб (бой, казнь, пытка, нет мест в тюрьме). Король — наследование в Q10.
+    /// Рыцарь погиб (бой, казнь, пытка, нет мест в тюрьме). Член семьи уходит в очередь
+    /// `family.deaths`: король — наследование, принц — траур (Q10, [`SimWorld::family_update`]).
     pub fn knight_killed(
         &mut self,
         t: &SimTables,
@@ -808,6 +809,10 @@ impl SimWorld {
             name,
             cause,
         });
+        // король или принц: наследование и прочее разбирает семья (Q10, `family_update`)
+        if let Some(m) = kn.member {
+            self.kingdoms[k].court.family.deaths.push((m, cause));
+        }
         self.refresh(t);
         Some(kn)
     }

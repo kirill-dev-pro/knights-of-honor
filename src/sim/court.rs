@@ -83,8 +83,14 @@ pub struct Knight {
     pub spy_of: Option<(usize, KnightId)>,
     /// Дворы, где этот шпион уже попадался: туда его схватят «за прежние преступления».
     pub burned: Vec<usize>,
-    /// Игровое время рождения — только у стареющих (папа, патриарх, семья Q10). Нанятые не стареют.
+    /// Игровое время рождения — только у стареющих (папа, патриарх). Возраст семьи — у члена семьи
+    /// ([`super::family::Member`]): у рыцаря-члена семьи здесь `None`.
     pub born_ms: Option<u64>,
+    /// Член королевской семьи, которому принадлежит этот рыцарь (король, принц; Q10).
+    pub member: Option<super::family::MemberId>,
+    /// Королевская кровь (флаг 1.05 `+0x30`): ставится члену семьи и не снимается — брат нового короля,
+    /// оставшийся при дворе, в споре о троне получает +10 (`docs/SIM-FAMILY.md`).
+    pub royal_blood: bool,
 }
 
 impl Default for Knight {
@@ -104,6 +110,8 @@ impl Default for Knight {
             spy_of: None,
             burned: Vec::new(),
             born_ms: None,
+            member: None,
+            royal_blood: false,
         }
     }
 }
@@ -175,10 +183,12 @@ pub struct Court {
     pub marshals_hired: u32,
     /// Счётчик наймов — зерно списка кандидатов.
     pub hires: u32,
-    /// Отозванные король и принцы (с опытом и навыками) — «тронный зал» до Q10.
+    /// Король и принцы без места при дворе (отозванные и вошедшие в возраст), с опытом и навыками.
     pub reserve: Vec<Knight>,
     /// Следующая проверка контрразведки (игровые мс).
     pub next_check_ms: u64,
+    /// Королевская семья (Q10, [`super::family`]).
+    pub family: super::family::Family,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

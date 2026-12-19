@@ -9,19 +9,23 @@
 //! * [`court`] — двор: жалованье по кумулятивной лестнице, найм;
 //! * [`knights`], [`knights_world`], [`knights_skills`], [`knights_spies`] — двор Q9: рыцари, опыт,
 //!   23 навыка, наместники, шпионы, пленники (`docs/SIM-KNIGHTS.md`);
+//! * [`family`], [`family_world`] — королевская семья Q10: таланты, возраст, рождения, браки, наследование,
+//!   претензии (`docs/SIM-FAMILY.md`);
 //! * [`town`] — город: 12 уровней, 4 уровня замка, 18 мест, 68 построек, требования;
 //! * [`zones`] — сельские зоны 7 типов × 3 уровня, рост;
 //! * [`features`] — 8 особенностей провинций (раскладка от зерна мира + якоря Q23a);
 //! * [`goods`] — 19 товаров, 7 заморских, торговые пути, преимущества;
 //! * [`happiness`] — налоги, настроение, риск мятежа, бунтовщики;
+//! * [`unrest`] — беспорядки в городе и три средства, знаменитые бунтари (Q5b);
 //! * [`power`] — Сила державы −5…+5;
 //! * [`economy`] — выход провинции и книга баланса;
-//! * [`unrest`] — беспорядки в городе и три средства, знаменитые бунтари (Q5b);
-//! * [`world`] — [`world::SimWorld`]: состояние кампании, такт, действия.
+//! * [`world`] — [`world::SimWorld`]: состояние кампании, такт, действия;
 
 pub mod clock;
 pub mod court;
 pub mod economy;
+pub mod family;
+pub mod family_world;
 pub mod features;
 pub mod goods;
 pub mod happiness;
@@ -45,9 +49,13 @@ pub use tables::{SimSources, SimTables};
 pub use world::{ActionError, SimEvent, SimWorld};
 
 #[cfg(test)]
+#[cfg(test)]
+mod family_tests;
+#[cfg(test)]
 mod knights_tests;
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod unrest_tests;

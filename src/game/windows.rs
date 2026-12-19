@@ -9,14 +9,10 @@ use bevy::sprite::Anchor;
 use super::load::{GameData, Session};
 use super::text::{Align, BitmapText, Fonts};
 use super::ui::WinKind;
-use crate::data::world::{AtlasGrid, Kingdom, Person, PersonSkill, ProvinceInfo};
+use crate::data::world::{AtlasGrid, Kingdom, ProvinceInfo};
 
 const INK: Color = Color::srgb(59.0 / 255.0, 54.0 / 255.0, 24.0 / 255.0);
 const DIM: Color = Color::srgb(0.35, 0.31, 0.22);
-const LIGHT: Color = Color::srgb(230.0 / 255.0, 220.0 / 255.0, 190.0 / 255.0);
-const STONE_DIM: Color = Color::srgb(0.70, 0.70, 0.70);
-/// `textdisabled = 230,230,200` строк навыков в Royal_family.in2.
-const SKILL: Color = Color::srgb(230.0 / 255.0, 230.0 / 255.0, 200.0 / 255.0);
 
 struct Pen<'a, 'w, 's> {
     c: &'a mut Commands<'w, 's>,
@@ -142,33 +138,6 @@ fn climate_ru(c: Option<&str>) -> &'static str {
         Some("palms") => "южный (пальмы)",
         Some("desert") => "пустыня",
         _ => "умеренный",
-    }
-}
-
-/// RU-имя навыка: в kings/*.txt навыки без суффикса `_m` словаря (и с другим написанием у двух).
-fn skill_name(s: &PersonSkill, data: &GameData) -> String {
-    let key = match s.skill.as_str() {
-        "logistic" => "logistics",
-        "engineer" => "engineering",
-        k => k,
-    };
-    data.world
-        .names
-        .get("marshal_skills", &format!("{key}_m"))
-        .or_else(|| data.world.names.get("king_skills", key))
-        .map_or(s.skill.clone(), |n| n.ru.clone())
-}
-
-fn person_line(p: &Person, data: &GameData) -> String {
-    let skills: Vec<String> = p
-        .skills
-        .iter()
-        .map(|s| format!("{} {}", skill_name(s, data), s.level))
-        .collect();
-    if skills.is_empty() {
-        p.name.clone()
-    } else {
-        format!("{} — {}", p.name, skills.join(", "))
     }
 }
 
