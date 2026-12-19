@@ -1,0 +1,137 @@
+# Knights of Honor 1.05.1532 RUS — in-game screenshot set
+
+Own screenshots of the full game, taken in the VM «Windows VM 2» (Win11 ARM, VMPal) on 2026-12-18/19, task Q23a.
+Build: the RUS 1.05 repack (`koh_mod_sfx.exe`), **vanilla only** — `KoH.exe` + `packs/` + system DLLs, no loose `defs/ Texts/ maps/ images/` on top (see `reports/full-vs-demo.md` §2.4, §10). The main menu shows `1.05.1532` in the bottom-right corner; the Readme says «Версия 01.05, 01/25/07».
+Launched with `__COMPAT_LAYER=16BITCOLOR` (see `docs/VM.md`), game mode 1024×768, VM display fixed to 1024×768@1x, so **screenshot pixels = game pixels**: every PNG is 1024×768, a lossless grab via `vmpal ui … screenshot --png`.
+All on-screen text is Russian (the localisation by «Новый Диск»), unless noted.
+
+Campaign shots (22–67) are one game: **England, Высокое Средневековье (1200 era), medium difficulty**, king Ричард I, start in Bordeaux / Аквитания. The save is `save\1\save_1.save` named «231» in the guest (`%APPDATA%\Black Sea Studios\Knights Of Honor\`); it was overwritten right before shot 68.
+
+The checklist is the table «Каждый экран игры» in `reports/Разбор Knights of Honor.md`. Not captured: Emperor election (needs a long game), Rumours («Ценные слухи», need a spy), the marshal skill tooltip with skills (the marshal had none yet), a strategic-map siege, GameSpy / TCP-IP lobbies (no server; the LAN path is shown).
+
+`_mod-a/` — 26 earlier shots of the same screens taken by mistake on **mod «А»** (the repack's `Knights Of Honor/` folder with loose `defs/`): kept only for comparison (e.g. Bordeaux shows Fish only there, Barracks/Palisade costs differ). Do not use them as vanilla reference.
+
+Total: 86 files here + 26 in `_mod-a/`. The PNG/JPGs are git-ignored (`screenshots/*`); only this INDEX is tracked.
+
+## Front end
+
+| File | Shows | Notes |
+|---|---|---|
+| `00_launcher-settings-dialog.png` | KoH.exe start dialog: video mode «1024 × 768, 120 Гц», Играть | Without the 16-bit compat layer the dialog says «Подходящий режим видео не найден» (the VirtIO GPU offers 32 bpp only) |
+| `00_intro_01_frame-i03.jpg` … `00_intro_08_frame-i60.jpg` | 8 frames from the start-up Bink movies: Sunflowers, EA, the CG intro (army on the march), game logo | Grabbed from a timed screenshot loop, JPEG |
+| `01_main-menu.png` | Main menu: castle over the waterfall, stone tablet «Один игрок / Игра по сети / Обучение / Настройки / Авторы / Выход», player profile «Рыцарь / Новый игрок», version `1.05.1532` bottom right | Mod-A session, but front end comes from the packs = vanilla |
+| `02_main-menu_portrait-picker.png` | Profile portrait picker | |
+| `03_preferences.png` | Настройки from the main menu: music / effects sliders, «Переключить колонки», autosave, graphics toggles | |
+| `04_credits_throne-room.png` | Авторы: throne-room backdrop | |
+| `05_credits_scroll-black-sea.jpg`, `06_credits_scroll-ea-localization.jpg` | Credits scroll: Black Sea Studios; EA / GameSpy / localisation block | No «Новый Диск» block in the credits |
+| `07_play-alone-menu.png` | Один игрок: Игра на карте Европы / Быстрая битва / Назад | |
+| `71_multiplayer-menu_gamespy-tcpip-lan.png` | Игра по сети: GAMESPY / INTERNET TCP/IP / LAN / Назад | |
+| `72_multiplayer-lan_open-games-list.png` | LAN: «Открытые игры» list (empty), «Ваш IP 192.168.128.3», Создать игру | Clicking LAN raises a Windows Firewall prompt for KoH.exe — it was cancelled |
+| `73_multiplayer-lan_create-game-dialog.png` | «Игра по локальной сети»: game name, Закрыто, map carousel «Чистое поле», 2 / 4 / 6 players | |
+| `74_multiplayer-lobby_open-field_teams.png` | Lobby: 6 player slots, two team shields, «Сменить команду», ready button, chat line, Отменить / Старт | |
+| `75_tutorial_ireland-ulster_welcome.png` | Обучение: Ireland, Ulster, tutorial text «Добро пожаловать в обучающую миссию игры „Рыцари чести“»; the full strategic map (not political) with the bottom HUD bar | |
+
+## Quick battle and battle view
+
+| File | Shows | Notes |
+|---|---|---|
+| `08_quick-battle_01_open-field.png` | Быстрая битва carousel: «Битва на открытой местности» | |
+| `08_quick-battle_02_town-assault-attacker.png` | «Штурм города», attacker side | |
+| `08_quick-battle_03_town-assault-defender.png` | «Штурм города», defender side | |
+| `09_battle-view_town-assault_deployment.png` | Town assault at start: walls, gate, squads, full battle HUD | |
+| `10_battle-view_unit-card-tooltip_knights.png` | Unit card tooltip «Рыцари»: melee 250, defence 30, size 10, speed 70/120, morale 5 | Vanilla 1.05 values |
+| `11_battle-view_unit-tooltip_trebuchet.png` | «Требюше»: ranged 200, size 1, speed 30/45 | |
+| `12_battle-view_town-assault_defenders-town-keep.png` | Defenders around the keep | |
+| `13_battle-view_town-assault_walls-gate-defenders.png` | Walls, gatehouse, defenders on the wall | |
+| `14_battle-view_town-assault_ladders-at-wall_equal.png` | Ladders on the wall; header «равные силы» | |
+| `15_battle-view_town-assault_massed-at-tower.png` | Attackers massed at a tower | |
+| `16_battle-outcome_victory-town-assault.png` | «Победа!» outcome painting after the town assault | |
+| `17_battle-outcome_defeat_open-field.png` | «Поражение» outcome painting | Copied from the mod-A run (outcome art is in the packs) |
+
+## Campaign start
+
+| File | Shows | Notes |
+|---|---|---|
+| `18_kingdom-select_list_dark-ages.png` | Kingdom selection, list mode, Раннее Средневековье | |
+| `19_kingdom-select_list_high-middle-ages.png` | Same, Высокое Средневековье | |
+| `20_kingdom-select_list_late-middle-ages.png` | Same, Позднее Средневековье | |
+| `21_kingdom-select_map_england-high-middle-ages.png` | «Средневековая Европа», map mode: England in red, era buttons (Возрождение / Средневековье / Темные века), difficulty Низкая / Средняя / Высокая, «Боевая пауза», kingdom history text | |
+| `22_strategic-view_hud_aquitaine-start.png` | Strategic view at the start: top bar (Сила державы / Придворные рыцари Англии / Сокровищница), bottom HUD, event log, minimap | |
+
+## Town window
+
+| File | Shows | Notes |
+|---|---|---|
+| `23_town-window_improvements-column_bordeaux.png` | Bordeaux: «Городские постройки» column, feature and building slots | |
+| `24_town-window_province-feature-tooltip_salt.png` | Province feature tooltip «Соль» | Vanilla Bordeaux has Fish **and** Salt; mod-A had Fish only |
+| `25_town_happiness-revolt-risk_aquitaine.png` | Happiness and revolt-risk factors: risk 3 % («Городские здания −3») | |
+| `26_town-window_available-improvements_military_barracks-tooltip.png` | Available improvements, military tab: «Казармы» 500 gold + 200 hammers | |
+| `27_town-window_available-improvements_military_palisade-unaffordable.png` | «Частокол» 4000 gold + 600 hammers, unaffordable (red) | |
+| `28_town-window_available-improvements_civil_saltworks-tooltip.png` | Civil tab: «Солеварня» 500 + 200, needs Salt + Workshop, +100 food | |
+| `29_town-window_available-improvements_advanced_harbor-tooltip.png` | Advanced tab: «Гавань» 3000 + 800, needs Docks, +3 gold per coastal village | |
+| `30_town-window_force-build-tooltip_barracks.png` | Force-build (instant build) tooltip on Barracks under construction, with its gold price | Price falls as hammers accumulate — see `docs/calibration.md` Q15 |
+
+## In-game system screens
+
+| File | Shows | Notes |
+|---|---|---|
+| `31_ingame-menu_paused.png` | Esc menu: Настройки / Сохранить игру / Восстановить игру / Сложить корону / Назад; «ПАУЗА» | |
+| `32_preferences_ingame.png` | In-game Настройки: Музыка, Звуковые эффекты, Переключить колонки, Автосохранение Выкл/15/30/60, 6 graphics toggles | |
+| `33_save-game-dialog_overwrite-confirm.png` | «Сохранить игру» list (date, name) and «Подтверждение» overwrite prompt | |
+| `34_load-game-dialog.png` | «Восстановить игру» | |
+
+## Court, army, family
+
+| File | Shows | Notes |
+|---|---|---|
+| `35_royal-court_hire-knight_marshal-tooltip.png` | Empty court slot → hire menu (marshal / merchant / spy / cleric / steward / builder), «Полководец» tooltip | Every knight costs 1000 gold |
+| `36_royal-court_hire-marshal_choose-province.png` | Choose the province where the new marshal appears | |
+| `37_royal-court_marshal-hired_army-panel.png` | Marshal hired: army panel bottom-left | |
+| `38_buy-army_peasants-tooltip.png` | Buy Army: «Крестьяне» 1 manpower, 50 gold | |
+| `66_strategic-view_marshal-army-on-map_panel.png` | Marshal (граф Джехан) selected: army figure on the political map, portrait, 9 empty skill slots, empty unit slots «Солдат нет», army orders, food 86/100 | |
+| `39_royal-family_F5_richard-i.png` | F5 «Правящая династия»: Ричард I (Экономика 2★, Политика 3★, Стратегия 2★, Разведка 1★, Религия 1★), queen Марфа, princess Алиса, «Заявить о своих правах» | |
+| `40_royal-family_economy-talent-tooltip.png` | «Экономический талант» tooltip (more town income, more merchant profit, cheaper Kingdom Power) | No numbers in the tooltip |
+
+## Kingdom books (F1, F6–F9)
+
+| File | Shows | Notes |
+|---|---|---|
+| `41_kingdom-wealth_F6_balance-england.png` | F6 «Торговый баланс Англии»: income Налоги 2, Дань с городов 21, Торговые маршруты –, Вассальные подношения 12, Бонусы короля 16, Религия (+30 %) 15, Сила державы (0) –; total 66; expenses Отчисления полководцам 30; balance 36; Военный налог 2150 | Key for calibration Q2/Q4/Q6 |
+| `42_kingdom-wealth_books-england.png` | Books page: 0 | |
+| `43_kingdom-wealth_piety-catholic.png` | Piety page: level 27 = monasteries 18 + towns 8 + clergy 1; cap 1000 | |
+| `44_kingdom-advantages_F7.png` | F7 «Преимущества державы»: ten painted cards, all still unearned (sepia), goods icons above and below each | |
+| `45_kingdom-advantages_great-conquest-tooltip.png` | One advantage card tooltip | |
+| `46_province-overview_F8_england.png` | F8 province overview list | |
+| `47_rankings_F9_most-powerful.png` | F9 rankings «Самые могущественные»: Германия 361, Англия 191, Франция 142… | |
+| `48_rankings_most-hated.png` | «Самые ненавидимые державы» | |
+| `49_rankings_happiest.png` | «Самое счастливое население» | |
+| `50_royal-library_F1_contents.png` | F1 royal library: Научите как / Что такое / Частые вопросы / Таблицы | |
+| `51_royal-library_how-to-list.png` | «Научите как» article list | |
+| `52_royal-library_article_build-faster.png` | Article «Как быстрее возводить здания?» (mentions the instant-build button) | |
+
+## Political view (F10) and diplomacy
+
+| File | Shows | Notes |
+|---|---|---|
+| `53_political-view_F10_kingdoms.png` | Political map, filter Державы | |
+| `54_political-view_diplomacy-relations.png` | Filter Дип. отношения | |
+| `55_political-view_alliances-groupings.png` | Filter Группировки | |
+| `56_political-view_religion.png` | Filter Религия | |
+| `57_political-view_rebellion-risk.png` | Filter Риск восстания | |
+| `58_political-view_features-goods_panel.png` | Filter Ресурсы / Ходовые / Редкие товары: goods panel | |
+| `59_political-view_feature-filter_salt_start1.png` | Salt filter at game start #1: Аквитания, Анжу, Lisbon area, Кембрия, Тироль, Venice area green | Baseline for calibration Q12 |
+| `60_political-view_units-filter.jpg` | Filter Доступные отряды | JPEG |
+| `61_political-view_buildings-filter.png` | Filter Постройки | |
+| `62_audience_D_france_main.png` | D → audience with France (Филипп I, «жадный захватчик»): Предложить / Попросить / Применить союз / Разорвать отношения / Объявить войну / Завершить | |
+| `63_audience_offer-menu.png` | Предложить…: Дар / Пакт о ненападении / Брак / Извините | |
+| `64_audience_non-aggression-pact-accepted.png` | «Прекрасно! … король Франции согласился подписать пакт о ненападении с Англией» | |
+| `65_audience_ask-menu.png` | Попросить…: Золотые монеты / Процветающие земли / Порвать отношения с… / Напасть на… / Извините | |
+| `67_event-scroll_aragon-offers-trade-agreement.png` | Incoming proposal scroll: король Арагона Санчо offers a trade agreement (Принять / Отказать), relation bar «Нейтралитет» | Accepted; income stayed +36 (no merchant yet) |
+
+## End of game
+
+| File | Shows | Notes |
+|---|---|---|
+| `68_game-outcome_retirement.png` | «Сложить корону» → «Отставка!» painting: «Вы покидаете нас, мой господин? Что же, идите. Мы будем ждать вашего возвращения.», Далее… | |
+| `69_game-scoring_rule-statistics_kingdom-power.png` | «Статистика правления — Сила державы»: Германия 404, Англия 218, Египет 183, Франция 166… with 7 filter medallions | Game Scoring screen |
+| `70_game-scoring_richest-kingdoms.png` | «Самые богатые державы»: Англия 6578, Арагон 1956, Генуя 1284, Дания 1026… | AI treasuries are small next to the player's |

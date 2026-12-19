@@ -97,7 +97,7 @@ vmpal send-files "$VM" ./a.png ./b.png          # на рабочий стол �
 #### Экран
 
 ```sh
-vmpal ui "$VM" screenshot -o shot.jpg                 # JPEG 1280 px по ширине (гостевой экран сейчас 2040×1540)
+vmpal ui "$VM" screenshot -o shot.jpg                 # JPEG 1280 px по ширине (гостевой экран с Q23a — 1024×768)
 vmpal ui "$VM" screenshot --png --max-width 2576 -o shot.png
 vmpal ui "$VM" tree                                   # окна и элементы как текст (быстрее и точнее скриншота)
 vmpal ui "$VM" click --text "OK"   |  key alt+F4  |  type "текст"
@@ -105,7 +105,7 @@ vmpal ui "$VM" click --text "OK"   |  key alt+F4  |  type "текст"
 
 Для игровых скриншотов в `screenshots/ingame/` и одинаковых координат между запусками зафиксировать
 размер дисплея: `vmpal set "$VM" --display 1024x768@1x` (ширина кратна 8; `--display window` — вернуть как было).
-Ни разу не меняли — решать в Q23 под разрешение игры.
+**С Q23a дисплей зафиксирован на 1024×768@1x** (было `window`, 2040×1540): это режим игры, пиксели скриншота = пиксели игры.
 
 ### 2. MCP
 
@@ -155,7 +155,64 @@ scp kirill@192.168.128.3:C:/koh/file ./
   `vmpal exec "$VM" --admin -- powershell.exe -Command 'Set-DnsClientServerAddress -InterfaceAlias Ethernet -ResetServerAddresses'`.
 - **OpenSSH Server** + правило брандмауэра + ключ (см. выше).
 - Рабочая папка `C:\koh`.
-- Снапшотов нет, ревертов не было. Папки демо-версии (`KOH_EN_De…`) на рабочем столе гостя не трогались.
+- Снапшотов не было до Q23a; ревертов не было. Папки демо-версии (`KOH_EN_De…`) на рабочем столе гостя не трогались.
+  Состояние после Q23a — в разделе «Игра в госте (Q23a)».
+
+## Игра в госте (Q23a)
+
+Сделано 2026-12-18/19.
+
+- **Снапшот `clean-before-koh`** снят 2026-12-18 23:36 UTC до любых действий с игрой. Revert — только по решению пользователя.
+- **Дистрибутив.** `C:\koh\koh_mod_sfx.exe` (RAR5 SFX, скопирован `scp`). 7-Zip 26.06 arm64 в госте распаковывает его без проблем, в отличие от p7zip на Маке: `7z x koh_mod_sfx.exe -oC:\koh\game`. Сама SFX не запускалась.
+- **Ваниль** — `C:\koh\vanilla`: `KoH.exe`, `binkw32.dll`, `packs\`, `system\`, без россыпи. 29 файлов, 1 262 081 450 байт. MD5 `KoH.exe` f70cc443…, `units.pak` 03214a94…, `texts.pak` 63bbaf80…, `defs.pak` 8bbe146f… — как в `extracted/full`.
+- **Моды для справки** — `C:\koh\game-mods\{Knights Of Honor, Knights Of Honor1}`: мод «А» и World Scenario, распакованные целиком. Их не запускать: россыпь `defs/` перекрывает паки.
+- **Данные пользователя игры** — `%APPDATA%\Black Sea Studios\Knights Of Honor\`:
+  - `KoH.in2` — настройки, создаются при первом запуске;
+  - `users\1.in2` — профиль;
+  - `save\1\save_1.save` — сохранение «231»: Англия, средняя сложность;
+  - `logs\events.htm` — журнал событий партии с игровым временем, перезаписывается при запуске;
+  - `logs\texts.txt`, `sound.txt`, `trainunits.txt`.
+  
+  AppData первого, модового прогона перенесена в `C:\koh\userdata-mod-a`.
+
+### Запуск
+
+Проверенный запуск — MCP `vmpal_exec` с переменной окружения:
+
+```json
+{"vm": "Windows VM 2", "command": "C:\\koh\\vanilla\\KoH.exe", "cwd": "C:\\koh\\vanilla",
+ "env": {"__COMPAT_LAYER": "16BITCOLOR"}, "waitSeconds": 15, "timeoutSeconds": 86400}
+```
+
+Вызов не завершается, пока игра открыта: `waitSeconds` отпускает его, `timeoutSeconds` не даёт VMPal убить игру. Из CLI то же самое должно работать так (не проверялось):
+
+```sh
+vmpal exec "$VM" --timeout 24h --cwd 'C:\koh\vanilla' -- cmd.exe /c "set __COMPAT_LAYER=16BITCOLOR&& start KoH.exe"
+```
+
+По ssh игру не запускать: процесс попадает в сессию 0, и окна не видно.
+
+Дальше идёт диалог настроек: «1024 × 768, 120 Гц» → «Играть». Затем интро, его можно пропустить кликом или Esc. Версия `1.05.1532` видна в правом нижнем углу главного меню.
+
+### Ввод в игре
+
+- **Только MCP `vmpal_act`.** Клики из CLI (`vmpal ui click/move`) при поднятой MCP-маске отвергаются («Another client's mask is up»), а без маски игра их не видит. Координаты — в пикселях скриншота, при дисплее 1024×768 они равны координатам игры.
+- **`type` не работает:** раскладка гостя ru-RU (0419), и VMPal печатать отказывается. Цифры и латиница — через `key`, например `"2 3 1"`.
+- **Горячие клавиши (проверены):**
+
+  | Клавиша | Что открывает |
+  |---|---|
+  | Esc | меню и пауза |
+  | F1 | библиотека |
+  | F5 | династия |
+  | F6 | казна |
+  | F7 | преимущества |
+  | F8 | провинции |
+  | F9 | рейтинги |
+  | F10 | политическая карта |
+  | D | аудиенция с выбранной державой |
+- **Скриншоты без потерь:** `vmpal ui "$VM" screenshot --png --max-width 1024 -o screenshots/ingame/NN_name.png`. MCP-скриншот приходит в JPEG.
+- **Не путать иконки в панели задач:** рядом с иконкой KoH стоит Outlook. Если игра свернулась, например из-за окна брандмауэра, возвращаться кликом по иконке-рыцарю.
 
 ## Грабли
 
@@ -185,3 +242,9 @@ scp kirill@192.168.128.3:C:/koh/file ./
   `vmpal ui "$VM" release`. `exec` и `cp` от этого не зависят.
 - **DRM.** Демо-версия в этой VM падала (SecuROM не переживает виртуализацию) — ожидаемо. Полная версия 1.05
   DRM-free; ставить её — задача Q23.
+- **Игра: «Подходящий режим видео не найден».** VirtIO GPU в госте отдаёт только 32-битные режимы (`CIM_VideoControllerResolution`), а KoH 2004 года ищет 16-битный. Лечится слоем совместимости `__COMPAT_LAYER=16BITCOLOR` в окружении запуска; после этого в диалоге появляется «1024 × 768, 120 Гц». DRM в ванили 1.05 нет: `protect.dll` (StarForce) exe не импортирует.
+- **Брандмауэр и сетевая игра.** «Игра по сети → LAN» вызывает окно брандмауэра Windows для KoH.exe. В Q23a нажали «Отменить», правило не создавалось.
+- **`authorized_keys` перезаписали.** 2026-12-19 около 00:53 другой агент записал в `C:\ProgramData\ssh\administrators_authorized_keys` и `C:\Users\kirill\.ssh\authorized_keys` только свой ключ `… dorft-vm`. Ssh с Маака стал падать с «Too many authentication failures». Починка — дописать (не заменить) ключ Маака:
+  `vmpal exec "$VM" --admin -- powershell.exe -Command "Add-Content C:\ProgramData\ssh\administrators_authorized_keys '<содержимое ~/.ssh/id_rsa.pub>'"`.
+  Чужой ключ оставлен. VM общая: перед ssh проверять, что ключ на месте.
+- **PowerShell по ssh.** `-File` с хвостовым `;` и пути с пробелами (`Black Sea Studios`) в одной строке ssh ломаются на кавычках. Проще положить `.ps1` в `C:\koh` (через `scp`) и запускать его.

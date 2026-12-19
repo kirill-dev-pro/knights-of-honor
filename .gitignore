@@ -14,7 +14,13 @@ extracted/
 art/*
 !art/README.md
 screenshots/*
+# INDEX.md в подпапках отслеживаются: саму подпапку надо вернуть, иначе отрицание для файла не работает
+!screenshots/web/
+!screenshots/ingame/
+screenshots/web/*
+screenshots/ingame/*
 !screenshots/web/INDEX.md
+!screenshots/ingame/INDEX.md
 
 # Временные файлы
 *.aria2
