@@ -156,7 +156,8 @@ pub fn map_input(
     let mut dir = Vec2::ZERO;
     for (codes, d) in [
         ([KeyCode::ArrowLeft, KeyCode::KeyA], Vec2::NEG_X),
-        ([KeyCode::ArrowRight, KeyCode::KeyD], Vec2::X),
+        // D занята аудиенцией (Q11), поэтому вправо — только стрелка (дубликат безвреден)
+        ([KeyCode::ArrowRight, KeyCode::ArrowRight], Vec2::X),
         ([KeyCode::ArrowUp, KeyCode::KeyW], Vec2::NEG_Y),
         ([KeyCode::ArrowDown, KeyCode::KeyS], Vec2::Y),
     ] {
