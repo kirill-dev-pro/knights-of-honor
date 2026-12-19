@@ -8,6 +8,7 @@ pub mod particles;
 pub mod politmap;
 pub mod provinces;
 pub mod screens;
+pub mod sounds;
 pub mod strat;
 pub mod world;
 pub mod worldmap;

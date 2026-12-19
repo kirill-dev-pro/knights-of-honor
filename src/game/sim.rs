@@ -38,10 +38,20 @@ pub struct SimWorldRes(pub SimWorld);
 pub struct SimLog {
     /// (игровое время, событие), новые в конце.
     pub events: Vec<(u64, SimEvent)>,
+    /// Сколько событий записано за всё время (читатели помнят своё «прочитано», Q24 звук).
+    pub pushed: u64,
 }
 
 impl SimLog {
+    /// События, записанные после `seen` (из тех, что ещё в журнале); `seen` догоняет.
+    pub fn since(&self, seen: &mut u64) -> &[(u64, SimEvent)] {
+        let new = self.pushed.saturating_sub(*seen).min(self.events.len() as u64) as usize;
+        *seen = self.pushed;
+        &self.events[self.events.len() - new..]
+    }
+
     fn push(&mut self, at: u64, e: SimEvent) {
+        self.pushed += 1;
         self.events.push((at, e));
         if self.events.len() > LOG_CAP {
             let extra = self.events.len() - LOG_CAP;
