@@ -13,6 +13,7 @@ pub mod map_view;
 pub mod minimap;
 pub mod polit_lut;
 pub mod raster;
+pub mod sound;
 pub mod strat;
 pub mod strat_tex;
 

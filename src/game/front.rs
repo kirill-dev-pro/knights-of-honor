@@ -141,8 +141,18 @@ enum Action {
     Back,
     Load(String),
     Exit,
-    /// Переключатель «Графики» окна настроек (атмосфера Q26).
+    /// Переключатель «Графики» окна настроек (атмосфера Q26) или звука (Q24).
     Toggle(String),
+    /// Ползунок громкости окна настроек (Q24): имя `CBScrollBar`, щелчок — стрелки ±шаг или место в полосе.
+    Slider(String),
+}
+
+/// Бегунок ползунка громкости: имя контрола и его левый край/ширина в окне (сдвигает `sound::sync_pref_sound`).
+#[derive(Component)]
+pub struct PrefThumb {
+    pub name: String,
+    pub x: f32,
+    pub w: f32,
 }
 
 /// Кружок переключателя окна настроек: имя контрола `prefs.in2` (кадр рисует `atmosphere::sync_pref_radios`).
@@ -488,8 +498,9 @@ fn spawn_load_list(commands: &mut Commands, root: Entity, data: &GameData) {
     menu_item(commands, root, data, "singlewnd;back", Some(Action::Back), x + w / 2.0, 580.0, ALONE_TEXT, ALONE_HOVER, ALONE_OFF, "mon_cor_16");
 }
 
-/// Окно «Настройки» по `prefs.in2`: подписи, радио-кнопки, ползунки громкости, «закрыть». Заглушка —
-/// звука и настроек графики в ремейке ещё нет, положение переключателей фиксировано.
+/// Окно «Настройки» по `prefs.in2`: подписи, радио-кнопки, ползунки громкости, «закрыть». Переключатели
+/// «Графики» — `AtmoSettings` (Q26), звук — `sound::SoundSettings` (Q24): строка «Обратить колонки»
+/// (`rev_spkrs`, стерео в ремейке не настраивается) отдана под «Голоса» с третьим ползунком.
 fn spawn_prefs(
     commands: &mut Commands,
     root: Entity,
@@ -520,7 +531,21 @@ fn spawn_prefs(
         "water_light",
         "cl_shades",
     ];
-    for c in &l.controls {
+    let mut controls = l.controls.clone();
+    if let Some(i) = controls.iter().position(|c| c.name == "rev_spkrs") {
+        let mut slider = controls
+            .iter()
+            .find(|c| c.name == "sound_efx_volume")
+            .cloned();
+        let row = &mut controls[i];
+        row.name = "voices".into();
+        if let Some(s) = &mut slider {
+            s.name = "voice_volume".into();
+            s.rect.y = row.rect.y - 1;
+            controls.insert(i + 1, s.clone());
+        }
+    }
+    for c in &controls {
         let r = c.rect;
         let is_radio = c
             .image
@@ -538,10 +563,11 @@ fn spawn_prefs(
                     0.2,
                 ),
             ));
-            // переключатели «Графики» (Q26) — щелчок по кружку и по подписи
+            // переключатели «Графики» (Q26) и звука (Q24) — щелчок по кружку и по подписи
             if super::atmosphere::AtmoSettings::default()
                 .get(&c.name)
                 .is_some()
+                || super::sound::is_sound_switch(&c.name)
             {
                 commands.spawn((
                     ChildOf(root),
@@ -557,24 +583,42 @@ fn spawn_prefs(
             }
         }
         if c.class.eq_ignore_ascii_case("CBScrollBar") {
+            // задник 162×20 с контурами стрелок; стрелки и бегунок — по 3 кадра (N R S) 17 и 18 px
+            use crate::view::sound::{SLIDER_ARROW as ARR, SLIDER_THUMB as THUMB};
             commands.spawn((
                 ChildOf(win),
-                screen_sprite(img("prefs_scroll"), None, Vec2::new(r.x as f32 + 18.0, r.y as f32 + 3.0), 0.2),
+                screen_sprite(img("prefs_scroll"), None, Vec2::new(r.x as f32, r.y as f32), 0.2),
             ));
-            for (n, x) in [("prefs_left", r.x), ("prefs_right", r.x + r.w - 20)] {
+            for (n, x) in [("prefs_left", r.x as f32), ("prefs_right", (r.x + r.w) as f32 - ARR)] {
                 commands.spawn((
                     ChildOf(win),
-                    screen_sprite(img(n), Some(Rect::new(0.0, 0.0, 20.0, 20.0)), Vec2::new(x as f32, r.y as f32), 0.3),
+                    screen_sprite(img(n), Some(Rect::new(0.0, 0.0, ARR, 20.0)), Vec2::new(x, r.y as f32), 0.3),
                 ));
             }
             commands.spawn((
                 ChildOf(win),
+                PrefThumb {
+                    name: c.name.clone(),
+                    x: r.x as f32,
+                    w: r.w as f32,
+                },
                 screen_sprite(
                     img("prefs_thumb"),
-                    Some(Rect::new(0.0, 0.0, 12.0, 20.0)),
+                    Some(Rect::new(0.0, 0.0, THUMB, 20.0)),
                     Vec2::new(r.x as f32 + r.w as f32 * 0.7, r.y as f32),
                     0.4,
                 ),
+            ));
+            commands.spawn((
+                ChildOf(root),
+                MenuItem {
+                    rect: r.offset(ox, oy),
+                    action: Action::Slider(c.name.clone()),
+                    enabled: true,
+                    normal: Color::WHITE,
+                    hover: Color::WHITE,
+                },
+                Transform::default(),
             ));
         }
         if c.name == "back" {
@@ -601,7 +645,12 @@ fn spawn_prefs(
             .map_or(Color::WHITE, |[r, g, b, a]| Color::srgba_u8(r, g, b, a));
         let dx = if is_radio { 25.0 } else { 0.0 };
         let align = if c.name == "title" { Align::Center } else { Align::Left };
-        let mut t = BitmapText::new(ru(data, reference), &font)
+        let label = if c.name == "voices" {
+            super::sound::VOICES_LABEL.to_owned()
+        } else {
+            ru(data, reference)
+        };
+        let mut t = BitmapText::new(label, &font)
             .color(color)
             .align(align)
             .width(r.w as f32 - dx);
@@ -624,12 +673,14 @@ fn menu_input(
     mut items: Query<(&MenuItem, Option<&mut BitmapText>)>,
     mut exit: MessageWriter<AppExit>,
     mut atmo: ResMut<super::atmosphere::AtmoSettings>,
+    mut sound: ResMut<super::sound::SoundSettings>,
 ) {
     let Some(screen) = front.screen else { return };
     if screen == Screen::Select {
         return;
     }
     let mut chosen = None;
+    let mut chosen_rect = None;
     for (item, text) in &mut items {
         let over = item.enabled && input.over(item.rect);
         if let Some(mut t) = text
@@ -642,6 +693,7 @@ fn menu_input(
         }
         if over && input.click {
             chosen = Some(item.action.clone());
+            chosen_rect = Some(item.rect);
         }
     }
     if input.keys.contains(&KeyCode::Escape) {
@@ -662,7 +714,14 @@ fn menu_input(
         }
         Some(Action::Load(slot)) => requests.0.push(Request::Load(slot)),
         Some(Action::Toggle(name)) => {
-            atmo.toggle(&name);
+            if !super::sound::toggle_pref(&mut sound, &name) {
+                atmo.toggle(&name);
+            }
+        }
+        Some(Action::Slider(name)) => {
+            if let (Some(r), Some(cur)) = (chosen_rect, input.cursor) {
+                super::sound::click_slider(&mut sound, &name, cur.x - r.x as f32, r.w as f32);
+            }
         }
         Some(Action::Exit) => {
             // в браузере выйти некуда — вкладку закрывает игрок

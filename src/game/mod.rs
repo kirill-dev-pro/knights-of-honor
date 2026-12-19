@@ -25,6 +25,7 @@ pub mod religion;
 pub mod screen;
 pub mod siege_ui;
 pub mod sim;
+pub mod sound;
 pub mod start;
 pub mod strat;
 pub mod text;
@@ -74,6 +75,8 @@ impl Plugin for KohPlugin {
             .add_plugins(ai::AiPlugin)
             // атмосфера карты: погода, дождь/снег, туман, прибой, блик, Shift+W (Q26)
             .add_plugins(atmosphere::AtmospherePlugin)
+            // звук: музыка по состояниям, эффекты, голоса, громкости окна настроек (Q24)
+            .add_plugins(sound::SoundPlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())
