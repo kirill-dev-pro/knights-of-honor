@@ -168,6 +168,9 @@ pub fn fill(
     let selected: Option<&ProvinceInfo> = session.selected.and_then(|id| w.province(id));
 
     match kind {
+        // свиток «I'll Lead» рисует `battle_view.rs`
+        WinKind::Lead => {}
+
         WinKind::Province => {
             let Some(p) = selected else { return };
             // заголовок — место [title] окна kingdom_info (-1,6,350,30 → x 122)

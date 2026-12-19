@@ -1,0 +1,153 @@
+// Смоук боевого вида (Q16) в headless Chromium → кадры docs/smoke/q16/: старт кампании за Францию
+// (меню, как web/smoke_q15.cjs), армия короля (Tab) нанимает 3 отряда, Shift+B — отладочный бой с
+// мятежниками: свиток «Веду сам» / «Наблюдать» (отчёт 957), «Веду сам» — боевой вид с фазой
+// развёртывания; выбор отряда ЛКМ, перетаскивание ПКМ (построение и направление), Space — бой
+// начался, фильтры F5…F9, построение Q (квадрат), медальоны и табличка сверху, табличка исхода
+// Q15, возврат на карту и Shift+G — отладочный бой сразу в боевом виде. Запуск как у web/smoke_q15:
+//
+//   URL=http://127.0.0.1:8116/ node web/smoke_q16.cjs docs/smoke/q16
+const { chromium } = require(process.env.PWCORE || 'playwright-core');
+
+(async () => {
+  const out = process.argv[2] || '.';
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME || undefined,
+    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const logs = [];
+  page.on('console', (m) => logs.push(m.type() + ': ' + m.text()));
+  page.on('pageerror', (e) => logs.push('pageerror: ' + e.message));
+  await page.goto(process.env.URL || 'http://127.0.0.1:8116/', { waitUntil: 'load' });
+  await page.evaluate(() => localStorage.clear());
+  const has = (s, from = 0) => logs.slice(from).some((l) => l.includes(s));
+  const waitLog = async (s, from = 0, secs = 240) => {
+    for (let i = 0; i < secs * 4; i++) {
+      if (has(s, from)) return;
+      if (logs.some((l) => /pageerror|panicked/.test(l))) break;
+      await page.waitForTimeout(250);
+    }
+    throw new Error(`нет «${s}» в консоли:\n` + logs.join('\n'));
+  };
+  await waitLog('стратегическая карта готова');
+  await waitLog('карта партии');
+  await waitLog('армии: граф карты');
+  await page.waitForTimeout(2500);
+
+  // экран 1024×768 по центру окна 1280×900: смещение (128, 66)
+  const off = { x: 128, y: 66 };
+  const at = (x, y) => [off.x + x, off.y + y];
+  const shot = (name) =>
+    page.screenshot({ path: `${out}/${name}.png`, clip: { x: off.x, y: off.y, width: 1024, height: 768 } });
+  const click = async (x, y, wait = 600, button = 'left') => {
+    await page.mouse.click(...at(x, y), { button });
+    await page.waitForTimeout(wait);
+  };
+  const key = async (k, wait = 600) => {
+    await page.keyboard.press(k);
+    await page.waitForTimeout(wait);
+  };
+  const mid = (x, y, w, h) => [x + w / 2, y + h / 2];
+
+  // 0. старт кампании: «Один игрок» → «Европа» → Франция → «Играть»
+  await click(890, 271, 900);
+  await click(880, 271, 1500);
+  await click(400, 370, 900);
+  const before = logs.length;
+  await click(...mid(861, 687, 126, 53), 600);
+  await waitLog('карта партии', before);
+  await page.waitForTimeout(2500);
+  // окно найма (560, 300); панель армии (0, 617); табличка исхода (272, 170) 480 × 330
+  const rec = (x, y) => [560 + x, 300 + y];
+  const panel = (x, y) => [x, 617 + y];
+  const row = (i) => rec(214 + 104, 68 + 26 * i + 12);
+
+  // 1. Tab — армия короля; найм 3 отрядов из стартовой казны (вкладка «Край»)
+  await key('Tab', 1200);
+  await click(...panel(190 + 33, 12 + 12), 900);
+  await click(...rec(214 + 53 + 25, 44 + 10), 700);
+  for (const i of (process.env.ROWS || '0,0,0').split(',').map(Number)) {
+    await click(...row(i), 700);
+  }
+  await click(...rec(402 + 14, 226 + 14), 600); // закрыть найм
+  await page.mouse.move(...at(900, 300));
+  await page.waitForTimeout(500);
+  await shot('01_king_army_ready');
+
+  // 2. Shift+B — мятежники у армии; свиток «Веду сам» / «Наблюдать» (свиток боя, отчёт 957)
+  const b0 = logs.length;
+  await page.keyboard.down('Shift');
+  await page.waitForTimeout(120);
+  await page.keyboard.press('KeyB');
+  await page.waitForTimeout(120);
+  await page.keyboard.up('Shift');
+  await waitLog('бой Q15: отладочный бой', b0, 20);
+  await waitLog('бой Q16: свиток', b0, 20);
+  await page.waitForTimeout(600);
+  await shot('02_lead_scroll');
+  // 3. «Веду сам» — боевой вид: фаза развёртывания (LEAD 312,190 400×380)
+  await click(312 + 48 + 70, 220 + 250 + 18, 900);
+  await waitLog('бой Q16: боевой вид', b0, 20);
+  await page.waitForTimeout(900);
+  await shot('03_deploy');
+  // 4. выбор отряда ЛКМ и перетаскивание ПКМ: место и направление строя
+  await click(170, 120, 500);
+  await page.mouse.move(...at(170, 120));
+  await page.mouse.down({ button: 'right' });
+  for (let i = 1; i <= 8; i++) {
+    await page.mouse.move(...at(170 + i * 20, 120 + i * 18));
+    await page.waitForTimeout(40);
+  }
+  await page.mouse.up({ button: 'right' });
+  await page.waitForTimeout(900);
+  await shot('04_formation_drag');
+  // 5. квадрат (Q) и плотность (N); Space — развёртывание кончено, бой идёт
+  await key('KeyQ', 500);
+  await key('KeyN', 400);
+  await shot('05_square');
+  await key('Space', 700);
+  await waitLog('бой Q16: бой начат', b0, 20);
+  // 6. фильтры F5…F9 пока вид активен — сразу после начала, до конца боя
+  await key('F7', 500);
+  await shot('07_filter_arrows');
+  await key('F9', 500);
+  await page.waitForTimeout(1400);
+  await shot('06_battle_melee');
+  // 7. исход: табличка исхода Q15 поверх карты
+  await waitLog('бой Q15: исход', b0, 120);
+  await page.waitForTimeout(900);
+  await shot('08_outcome_plaque');
+  await click(272 + 240, 170 + 330 - 24, 900); // «Хорошо»
+  await page.waitForTimeout(900);
+  await shot('09_map_after');
+  // 8. Shift+G — отладочный бой сразу в боевом виде (повторы: на медленном headless
+  // нажатие иногда не попадает в кадр Bevy)
+  const b1 = logs.length;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await page.keyboard.down('Shift');
+    await page.waitForTimeout(250);
+    await page.keyboard.press('KeyG');
+    await page.waitForTimeout(250);
+    await page.keyboard.up('Shift');
+    for (let i = 0; i < 16; i++) {
+      if (has('бой Q16: боевой вид', b1)) break;
+      await page.waitForTimeout(250);
+    }
+    if (has('бой Q16: боевой вид', b1)) break;
+  }
+  await waitLog('бой Q16: боевой вид', b1, 20);
+  await page.waitForTimeout(1200);
+  await shot('10_debug_scene');
+  await key('Space', 900);
+  await page.waitForTimeout(2500);
+  await shot('11_debug_battle');
+
+  if (process.env.SMOKE_LOGS) console.log(logs.join('\n'));
+  const bad = logs.filter((l) => /pageerror|panicked|error:/.test(l));
+  if (bad.length) console.log('ошибки консоли:\n' + bad.join('\n'));
+  console.log(logs.filter((l) => /бой Q1[56]/.test(l)).join('\n'));
+  await browser.close();
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

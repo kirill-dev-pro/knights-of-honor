@@ -34,7 +34,9 @@ use super::ui::{OpenWindows, UiPointer, UiWindow, WinKind, Z_TOOLTIP, Z_WINDOW};
 use crate::data::screens::IRect;
 use crate::sim::SimWorld;
 use crate::sim::army::{ArmyId, BattleId, BattleKind, Fate, RebelTag, Side};
-use crate::sim::battle::{BattleReport, FState, Fight, Fighter, MoraleLevels, Note, Src, other};
+use crate::sim::battle::{
+    BattleReport, FState, Fight, Fighter, LeadChoice, MoraleLevels, Note, Src, other,
+};
 use crate::sim::court::KnightId;
 use crate::view::strat::{depth, strat_local};
 use crate::view::virtual_to_world;
@@ -449,7 +451,7 @@ fn province_name(data: &GameData, p: crate::data::politmap::ProvinceId) -> Strin
 }
 
 /// Строка бойца в колонке стороны.
-fn fighter_label(t: &crate::sim::SimTables, x: &Fighter) -> String {
+pub fn fighter_label(t: &crate::sim::SimTables, x: &Fighter) -> String {
     let name = &t.army.def(x.unit).name;
     match x.src {
         Src::Guard(_) => format!("Гвардия: {name}"),
@@ -554,12 +556,14 @@ fn follow_battles(
     };
     let w = &world.0;
     let now = time.elapsed_secs();
-    // выбранная армия в бою — панель боя (раз на бой: закрытую сам не открываю)
+    // выбранная армия в бою — панель боя (раз на бой: закрытую сам не открываю);
+    // свиток «I'll Lead» отвечает первым, панель — только для «Наблюдать» (Q16)
     if let Some(bid) = selected
         .0
         .and_then(|id| w.armies.get(id))
         .and_then(|a| a.in_battle())
         && *auto_opened != Some(bid)
+        && w.combat.lead.get(&bid) == Some(&LeadChoice::Watch)
     {
         *auto_opened = Some(bid);
         view.battle = Some(bid);
@@ -717,6 +721,7 @@ fn battle_input(
     hits: Res<BattleHits>,
     news: Res<BattleNews>,
     time: Res<Time>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut view: ResMut<BattleView>,
     mut result: ResMut<ResultView>,
     mut open: ResMut<OpenWindows>,
@@ -780,7 +785,10 @@ fn battle_input(
         };
         return;
     }
-    // щелчок по вести — камера на бой и панель
+    // щелчок по вести — камера на бой и панель (под боевой сценой вести не кликаются)
+    if scene.is_some_and(|s| s.battle.is_some()) {
+        return;
+    }
     let now = time.elapsed_secs();
     for (i, n) in news.items.iter().enumerate() {
         let r = IRect::new(NEWS_POS.0, NEWS_POS.1 + i as i32 * 18, NEWS_W, 17);
@@ -1195,10 +1203,19 @@ fn draw_news(
     time: Res<Time>,
     news: Res<BattleNews>,
     root: Option<Single<Entity, With<NewsRoot>>>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut pointer: ResMut<UiPointer>,
     mut shown: Local<Vec<(String, u32)>>,
 ) {
     let Some(root) = root else { return };
+    // вести под боевой сценой не рисуем (Q16): строки гаснут
+    if scene.is_some_and(|s| s.battle.is_some()) {
+        if !shown.is_empty() {
+            shown.clear();
+            commands.entity(*root).despawn_children();
+        }
+        return;
+    }
     let now = time.elapsed_secs();
     // строки вестей — интерфейс: щелчок по ним не уходит карте и армиям
     let blocks: Vec<IRect> = (0..news.items.len())

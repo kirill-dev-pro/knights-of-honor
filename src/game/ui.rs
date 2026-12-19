@@ -70,6 +70,8 @@ pub enum WinKind {
     Battle,
     /// Табличка исхода боя (Q15, `battle_ui.rs`).
     BattleResult,
+    /// Свиток «Assault» / «I'll Lead» (Q16, `battle_view.rs`).
+    Lead,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,7 +84,7 @@ enum Slot {
 }
 
 impl WinKind {
-    pub const ALL: [WinKind; 20] = [
+    pub const ALL: [WinKind; 21] = [
         WinKind::Province,
         WinKind::Economy,
         WinKind::Overview,
@@ -103,6 +105,7 @@ impl WinKind {
         WinKind::Religion,
         WinKind::Battle,
         WinKind::BattleResult,
+        WinKind::Lead,
     ];
 
     /// Ключ фона `ui/windows/<key>.png` и раскладки `ui/screens/<key>.in2`.
@@ -123,7 +126,11 @@ impl WinKind {
             WinKind::Town => "buildings",
             WinKind::Legend => "legend",
             WinKind::LegendReligion => "legend_religion",
-            WinKind::Army | WinKind::Recruit | WinKind::Battle | WinKind::BattleResult => "army",
+            WinKind::Army
+            | WinKind::Recruit
+            | WinKind::Battle
+            | WinKind::BattleResult
+            | WinKind::Lead => "army",
         }
     }
 
@@ -144,7 +151,7 @@ impl WinKind {
             }
             WinKind::Town | WinKind::Army => Slot::Left,
             WinKind::Recruit => Slot::Right,
-            WinKind::Battle | WinKind::BattleResult => Slot::Free,
+            WinKind::Battle | WinKind::BattleResult | WinKind::Lead => Slot::Free,
             _ => Slot::Center,
         }
     }
@@ -328,6 +335,7 @@ pub fn spawn_ui(
                 | WinKind::Religion
                 | WinKind::Battle
                 | WinKind::BattleResult
+                | WinKind::Lead
         ) {
             continue;
         }
@@ -503,6 +511,7 @@ pub fn ui_clicks(
     hud_buttons: Query<&HudButton>,
     data: Option<Res<GameData>>,
     session: Option<ResMut<Session>>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut open: ResMut<OpenWindows>,
 ) {
     if !buttons.just_pressed(MouseButton::Left) {
@@ -529,7 +538,10 @@ pub fn ui_clicks(
         }
         return;
     }
-    if let Some(b) = hud_buttons.iter().find(|b| b.rect.contains(v.x, v.y)) {
+    // кнопки нижней панели под боевой сценой не кликаются (Q16)
+    if scene.is_none_or(|s| s.battle.is_none())
+        && let Some(b) = hud_buttons.iter().find(|b| b.rect.contains(v.x, v.y))
+    {
         if b.name == "polit_map" {
             if let Some(mut s) = session {
                 s.political = !s.political;
@@ -547,12 +559,17 @@ pub fn hotkeys(
     data: Option<Res<GameData>>,
     pm: Option<Res<super::load::Politmap>>,
     session: Option<ResMut<Session>>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut open: ResMut<OpenWindows>,
     mut cam: ResMut<MapCam>,
 ) {
     let (Some(data), Some(pm), Some(mut session)) = (data, pm, session) else {
         return;
     };
+    // боевой вид глушит глобальные хоткеи: F5…F9 там фильтры (Q16)
+    if scene.is_some_and(|s| s.battle.is_some()) {
+        return;
+    }
     // Shift+F7 — слухи (Q11, `diplomacy.rs`), F7 без Shift — преимущества
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     for (key, kind) in [
@@ -645,18 +662,23 @@ pub fn hud_buttons_hover(
     open: Res<OpenWindows>,
     session: Option<Res<Session>>,
     fonts: Option<Res<Fonts>>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut buttons: Query<(&HudButton, &mut Sprite, &mut Visibility), Without<Tooltip>>,
     mut tip: Single<(&mut Transform, &mut Visibility, &Children), With<Tooltip>>,
     mut tip_text: Query<&mut BitmapText>,
     mut tip_back: Query<&mut Sprite, (With<TooltipBack>, Without<HudButton>)>,
     wins: Query<&UiWindow>,
 ) {
-    // кнопка под открытым окном (панель армии лежит поверх нижней панели) не подсвечивается
-    let v = pointer.cursor.filter(|v| {
-        !wins
-            .iter()
-            .any(|w| open.is_open(w.kind) && w.rect.contains(v.x, v.y))
-    });
+    // кнопка под открытым окном (панель армии лежит поверх нижней панели) не подсвечивается;
+    // под боевой сценой кнопки скрыты (Q16)
+    let v = pointer
+        .cursor
+        .filter(|_| scene.is_none_or(|s| s.battle.is_none()))
+        .filter(|v| {
+            !wins
+                .iter()
+                .any(|w| open.is_open(w.kind) && w.rect.contains(v.x, v.y))
+        });
     let mut hovered: Option<(String, IRect)> = None;
     for (b, mut sprite, mut vis) in &mut buttons {
         let over = v.is_some_and(|v| b.rect.contains(v.x, v.y));
@@ -802,7 +824,12 @@ mod tests {
         o.open(WinKind::Recruit);
         assert_eq!(
             o.0,
-            vec![WinKind::Army, WinKind::Battle, WinKind::BattleResult, WinKind::Recruit]
+            vec![
+                WinKind::Army,
+                WinKind::Battle,
+                WinKind::BattleResult,
+                WinKind::Recruit
+            ]
         );
         o.open(WinKind::Dynasty);
         assert_eq!(o.0, vec![WinKind::Dynasty]);

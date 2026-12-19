@@ -89,12 +89,17 @@ pub fn map_input(
     pm: Option<Res<Politmap>>,
     strat: Option<Res<StratWorld>>,
     session: Option<ResMut<Session>>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut windows: ResMut<OpenWindows>,
     mut taken: ResMut<ClickTaken>,
     mut drag: Local<Option<Vec2>>,
     mut press: Local<Option<(Vec2, f32)>>,
     mut cam: ResMut<MapCam>,
 ) {
+    // боевой вид занимает мышь целиком (Q16)
+    if scene.is_some_and(|s| s.battle.is_some()) {
+        return;
+    }
     let cursor = pointer.cursor;
     let over_map = cursor.filter(|_| !pointer.over_ui);
     let drag_buttons = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];

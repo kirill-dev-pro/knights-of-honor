@@ -3,10 +3,15 @@
 //! подкрепления и отступление, штурм с гарнизоном и башнями, сдача осаждённого города голодом), детерминизм
 //! и сохранение.
 
-use super::army::{ArmyEvent, ArmyId, ArmyState, BattleId, BattleKind, Fate, Side, Squad};
+use super::army::{
+    ArmyEvent, ArmyId, ArmyState, BattleId, BattleKind, Fate, Side, Squad, Terrain, Weather,
+};
 use super::army_tests::{add_squads, army_events, kt, war_line};
 use super::army_world::ArmyError;
-use super::battle::{FState, MoraleKind, Note, Src, TimedMod, charge_pct, kill_eff, level_chance};
+use super::battle::{
+    Density, FState, FormKind, Formation, LeadChoice, MoraleKind, Note, Src, TimedMod, charge_pct,
+    kill_eff, level_chance,
+};
 use super::save::SaveGame;
 use super::tables::SimTables;
 use super::tests::t;
@@ -621,4 +626,338 @@ fn rebels_and_ranged_support() {
     let rep = w.combat.reports.last().unwrap().clone();
     assert!(rep.sides[1].rebels);
     assert_eq!(rep.winner, Side::Attacker);
+}
+
+// ---------------------------------------------------------------------------------------------
+// боевой вид (Q16): построения, местность, ночь и погода, развёртывание
+// ---------------------------------------------------------------------------------------------
+
+/// Бой в поле с заданными отрядами сторон (по отряду на сторону) — для проверок построений.
+fn field_pair(
+    w: &mut SimWorld,
+    t: &SimTables,
+    cap: ProvinceId,
+    a: ArmyId,
+    b: ArmyId,
+    ua: &str,
+    ub: &str,
+) -> BattleId {
+    let at = &t.army;
+    // предыдущий бой на этих армиях закрыт: иначе его раунды пишут потери поверх
+    for old in w.armies.battles.keys().copied().collect::<Vec<_>>() {
+        w.armies.battles.remove(&old);
+        w.combat.fights.remove(&old);
+        w.combat.joining.retain(|j| j.1 != old);
+    }
+    for army in [a, b] {
+        if let Some(x) = w.armies.armies.get_mut(&army) {
+            x.state = ArmyState::Idle;
+        }
+    }
+    for (id, u) in [(a, ua), (b, ub)] {
+        let army = w.armies.armies.get_mut(&id).unwrap();
+        army.squads = vec![Squad::full(at, at.u(u))];
+    }
+    w.combat.rules.live = true;
+    open_field(w, t, cap, a, b)
+}
+
+/// Построение бойца `i` (по индексу в раунде боя).
+fn form(w: &mut SimWorld, id: BattleId, i: usize, f: Formation) {
+    w.combat.fights.get_mut(&id).unwrap().fighters[i].formation = f;
+}
+
+#[test]
+fn formations_change_strike_chance() {
+    let (mut w, _, _, cap, _, a, b) = war_line();
+    let t = t();
+    // атакующая конница против защищающихся мечников
+    let id = field_pair(&mut w, t, cap, a, b, "cavalry", "swordsman");
+    let _ = &mut w;
+    w.advance(t, 100);
+    let (by, at) = (1, 3); // гвардия сторон — бойцы 0 и 2
+    let s = |ranged: bool| super::battle_world::Strike {
+        by,
+        at,
+        ranged,
+        rank_pct: 100,
+    };
+    let mut plain = w.armies.battles[&id].clone();
+    // небо и погода — управляемые: сравнения идут по чистому бою
+    plain.night = false;
+    plain.weather = Weather::Clear;
+    let chance = |w: &SimWorld,
+                  b: &super::army::Battle,
+                  fa: Formation,
+                  ft: Formation,
+                  charge: Option<i64>| {
+        let mut w = w.clone();
+        form(&mut w, id, by, fa);
+        form(&mut w, id, at, ft);
+        let f = w.combat.fights[&id].clone();
+        w.strike_chance(t, b, &f, &s(false), charge)
+    };
+    let lin = Formation::default();
+    let sq = Formation {
+        kind: FormKind::Square,
+        ..Default::default()
+    };
+    let wedge = Formation {
+        kind: FormKind::Wedge,
+        ..Default::default()
+    };
+    // Square против конницы: натиск мечников гасится (SQUARE_CAV)
+    let line = chance(&w, &plain, lin, lin, None);
+    let square = chance(&w, &plain, lin, sq, None);
+    assert!(square < line, "квадрат гасит конницу: {line} → {square}");
+    // Square защищает фланги: удар по квадрту не получает фланговый бонус цели... (rank — в
+    // plan_strikes); здесь — сам квадрат
+    let wedge_c = chance(&w, &plain, wedge, lin, Some(500));
+    let line_c = chance(&w, &plain, lin, lin, Some(500));
+    assert!(
+        wedge_c > line_c,
+        "клин получает натиск: {line_c} → {wedge_c}"
+    );
+    // плотность: часто строже в ближнему бою
+    let narrow = Formation {
+        density: Density::Narrow,
+        ..Default::default()
+    };
+    let wide = Formation {
+        density: Density::Wide,
+        ..Default::default()
+    };
+    let n = chance(&w, &plain, narrow, lin, None);
+    let d = chance(&w, &plain, wide, lin, None);
+    assert!(n > line && d < line, "плотность: {d} < {line} < {n}");
+    // стрелы: по частой цели попадают лучше
+    let ranged_of = |w: &SimWorld, b: &super::army::Battle, ft: Formation| {
+        let mut w = w.clone();
+        w.combat.fights.get_mut(&id).unwrap().fighters[by].unit = t.army.u("archer");
+        form(&mut w, id, at, ft);
+        let f = w.combat.fights[&id].clone();
+        w.strike_chance(t, b, &f, &s(true), None)
+    };
+    let ra = ranged_of(&w, &plain, lin);
+    let rn = ranged_of(&w, &plain, narrow);
+    let rw = ranged_of(&w, &plain, wide);
+    assert!(rn > ra && rw < ra, "плотность и стрелы: {rw} < {ra} < {rn}");
+    // лес губителен для конницы (FOREST_MOUNTED)
+    let mut forest = plain.clone();
+    forest.terrain = Terrain::Forest;
+    let ff = chance(&w, &forest, lin, lin, None);
+    assert!(ff < line, "конница в лесу: {line} → {ff}");
+    // ночь и погода режут стрьбу и ближний бой (NIGHT_*, WEATHER_RANGED)
+    let mut night = plain.clone();
+    night.night = true;
+    let nm = chance(&w, &night, lin, lin, None);
+    assert!(nm < line, "ночью ближний бой: {line} → {nm}");
+    let nr = ranged_of(&w, &night, lin);
+    assert!(nr < ra, "ночью стрелы: {ra} → {nr}");
+    let mut wet = plain.clone();
+    wet.weather = Weather::Rain;
+    let wr = ranged_of(&w, &wet, lin);
+    assert!(wr < ra, "дождь режет стрьбу: {ra} → {wr}");
+    // шеренги копий бьют лучше (LINE_SPEAR)
+    let sp = plain.clone();
+    let spear_of = |kind: FormKind| {
+        let mut w = w.clone();
+        w.combat.fights.get_mut(&id).unwrap().fighters[by].unit = t.army.u("spearman");
+        form(
+            &mut w,
+            id,
+            by,
+            Formation {
+                kind,
+                ..Default::default()
+            },
+        );
+        let f = w.combat.fights[&id].clone();
+        w.strike_chance(t, &sp, &f, &s(false), None)
+    };
+    let sl = spear_of(FormKind::Line);
+    let ss = spear_of(FormKind::Square);
+    assert!(sl > ss, "шеренги копий: {ss} → {sl}");
+}
+
+#[test]
+fn wedge_breaks_morale_and_decays() {
+    let (mut w, _, _, cap, _, a, b) = war_line();
+    let t = t();
+    let id = field_pair(&mut w, t, cap, a, b, "cavalry", "swordsman");
+    w.advance(t, 100);
+    form(
+        &mut w,
+        id,
+        1,
+        Formation {
+            kind: FormKind::Wedge,
+            ..Default::default()
+        },
+    );
+    // мораль цели до и после слома
+    let b0 = w.armies.battles[&id].clone();
+    let before = {
+        let f = w.combat.fights[&id].clone();
+        w.fighter_morale(t, &b0, &f, 3)
+    };
+    w.advance(t, 2100);
+    let f = &w.combat.fights[&id];
+    assert!(f.fighters[3].shock < 0, "клин сломал мораль");
+    let after = w.fighter_morale(t, &b0, f, 3);
+    assert!(after < before, "слом морали: {before} → {after}");
+    // за раунд без ударов слом восстанавливается на 1
+    w.combat.fights.get_mut(&id).unwrap().fighters[3].shock = -2;
+    w.combat.fights.get_mut(&id).unwrap().fighters[1].men = 0;
+    w.advance(t, 1000);
+    let f = &w.combat.fights[&id];
+    assert_eq!(f.fighters[3].shock, -1, "слом восстанавливается");
+}
+
+#[test]
+fn stand_ground_holds_when_morale_low() {
+    let (mut w, _, _, cap, _, a, b) = war_line();
+    let t = t();
+    // бегство при морали ≤ 4: потери 95 % роняют мораль ниже порога
+    let id = field_pair(&mut w, t, cap, a, b, "swordsman", "swordsman");
+    w.advance(t, 100);
+    w.combat.fights.get_mut(&id).unwrap().fighters[3].men = 1;
+    w.advance(t, 1000);
+    let f = &w.combat.fights[&id];
+    assert!(
+        f.fighters[3].morale <= 4,
+        "мораль упала: {}",
+        f.fighters[3].morale
+    );
+    assert_eq!(f.fighters[3].state, FState::Fled, "отряд бежит");
+    // «Стоять насмерть» (G): тот же отряд стоит
+    let id2 = field_pair(&mut w, t, cap, a, b, "swordsman", "swordsman");
+    w.advance(t, 100);
+    w.combat.fights.get_mut(&id2).unwrap().fighters[3].men = 1;
+    form(
+        &mut w,
+        id2,
+        3,
+        Formation {
+            stand_ground: true,
+            ..Default::default()
+        },
+    );
+    w.advance(t, 1000);
+    let f = &w.combat.fights[&id2];
+    assert_eq!(f.fighters[3].state, FState::Fighting, "стоит насмерть");
+}
+
+#[test]
+fn hold_fire_stops_arrows() {
+    let (mut w, _, _, cap, _, a, b) = war_line();
+    let t = t();
+    // сближение: бьют только стрелки — залпы атакующих лучников
+    let id = field_pair(&mut w, t, cap, a, b, "archer", "swordsman");
+    w.advance(t, 100);
+    w.advance(t, 1000);
+    let f = &w.combat.fights[&id];
+    assert!(
+        f.fighters[3].men < f.fighters[3].men0,
+        "стрелы ложатся на врага"
+    );
+    let id2 = field_pair(&mut w, t, cap, a, b, "archer", "swordsman");
+    w.advance(t, 100);
+    let m = w.combat.fights[&id2].fighters[3].men;
+    form(
+        &mut w,
+        id2,
+        1,
+        Formation {
+            hold_fire: true,
+            ..Default::default()
+        },
+    );
+    // один раунд сближения: залпов нет (ближний бой пойдёт со второго раунда)
+    w.advance(t, 1000);
+    let f = &w.combat.fights[&id2];
+    assert_eq!(f.fighters[3].men, m, "не стреляют");
+}
+
+#[test]
+fn lead_scroll_deploys_and_saves() {
+    let (mut w, _, _, cap, _, a, b) = war_line();
+    let t = t();
+    let id = field_pair(&mut w, t, cap, a, b, "swordsman", "swordsman");
+    // «Наблюдать»: раунды идут сразу
+    w.battle_lead(id, LeadChoice::Watch);
+    w.advance(t, 1000);
+    assert!(w.combat.fights[&id].round > 0);
+    assert!(w.combat.fights[&id].deployed);
+    // «Веду сам»: развёртывание держит раунды, `fight_deploy` начинает бой
+    let id2 = field_pair(&mut w, t, cap, a, b, "swordsman", "swordsman");
+    w.battle_lead(id2, LeadChoice::Lead);
+    w.advance(t, 100);
+    assert!(
+        !w.combat.fights[&id2].deployed,
+        "свиток держит развёртывание"
+    );
+    w.advance(t, 5000);
+    assert_eq!(w.combat.fights[&id2].round, 0, "развёртывание держит бой");
+    w.fight_deploy(id2);
+    w.advance(t, 2000);
+    assert!(
+        w.combat.fights[&id2].round > 0,
+        "после развёртывания раунды идут"
+    );
+    // выбор и построение переживают сохранение
+    form(
+        &mut w,
+        id2,
+        1,
+        Formation {
+            kind: FormKind::Wedge,
+            hold_fire: true,
+            ..Default::default()
+        },
+    );
+    let json = SaveGame::capture(&w, "q16", false).to_json();
+    let mut w2 = SaveGame::from_json(&json).unwrap().world;
+    w2.set_army_map(w.army_map().clone());
+    assert_eq!(w2.combat.lead[&id2], LeadChoice::Lead);
+    assert_eq!(w2.combat.fights[&id2].round, w.combat.fights[&id2].round);
+    let f2 = &w2.combat.fights[&id2];
+    assert_eq!(f2.fighters[1].formation.kind, FormKind::Wedge);
+    assert!(f2.fighters[1].formation.hold_fire);
+    // построение меняется из боевого вида
+    w2.battle_formation(id2, 1).unwrap().density = Density::Narrow;
+    assert_eq!(
+        w2.combat.fights[&id2].fighters[1].formation.density,
+        Density::Narrow
+    );
+}
+
+#[test]
+fn night_and_weather_roll_per_battle() {
+    let t = t();
+    let (mut w, _, _, cap, _, a, b) = war_line();
+    w.combat.rules.live = true;
+    let mut rolls: Vec<(bool, Weather)> = Vec::new();
+    for _ in 0..24 {
+        let id = open_field(&mut w, t, cap, a, b);
+        let bt = &w.armies.battles[&id];
+        rolls.push((bt.night, bt.weather));
+        w.combat.fights.remove(&id);
+        w.armies.battles.remove(&id);
+        for army in [a, b] {
+            if let Some(x) = w.armies.armies.get_mut(&army) {
+                x.state = ArmyState::Idle;
+            }
+        }
+    }
+    let nights = rolls.iter().filter(|&&(n, _)| n).count();
+    let rains = rolls.iter().filter(|&&(_, wt)| wt == Weather::Rain).count();
+    assert!(nights > 0, "ночные бои встречаются: {nights} из 24");
+    assert!(rains > 0, "дожди встречаются: {rains} из 24");
+    // детерминизм: то же зерно — те же броски ночи и погоды
+    let (mut w2, _, _, cap2, _, a2, b2) = war_line();
+    w2.combat.rules.live = true;
+    let id = open_field(&mut w2, t, cap2, a2, b2);
+    let bt = &w2.armies.battles[&id];
+    assert_eq!((bt.night, bt.weather), rolls[0]);
 }

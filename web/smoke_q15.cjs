@@ -81,6 +81,9 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await page.waitForTimeout(120);
   await page.keyboard.up('Shift');
   await waitLog('бой Q15: отладочный бой', b0, 20);
+  // свиток боя (Q16) поверх панели: «Наблюдать» — авторасчёт на карте
+  await waitLog('бой Q16: свиток', b0, 20);
+  await click(594, 488, 700);
   await page.waitForTimeout(Number(process.env.START_MS || 1500));
   await shot('02_battle_panel_approach');
   // 3. схватка: мораль отрядов падает с потерями; пауза (P) — кадры 3–5 на одном раунде

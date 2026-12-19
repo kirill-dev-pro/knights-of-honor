@@ -615,6 +615,38 @@ pub struct CombatRules {
     /// победы) сначала ограничена 0…10, потери и события боя — поверх: отряд без поправок бежит,
     /// потеряв 60 % людей, а вожди не делают его бессмертным.
     pub standing_cap: bool,
+    // --- построения и боевой вид (Q16; флаги до калибровки в VM) ---
+    /// `SQUARE_CAV`: конница бьёт по квадрату хуже на этот % (руководство с. 41: Square —
+    /// основное построение мечников, ломает натиск).
+    pub square_cav_pct: i64,
+    /// `SQUARE_FLANK`: фланг / тыл по квадрату хуже на этот % (Square «защищает фланги»).
+    pub square_flank_pct: i64,
+    /// `WEDGE_CHARGE`: клин с конницей получает плюс к натиску, % (клин ломает строй).
+    pub wedge_charge_pct: i64,
+    /// `WEDGE_SHOCK`: слом морали цели от клина (клин «lower their morale»), пунктов морали.
+    pub wedge_shock: i64,
+    /// `LINE_SPEAR`: шеренги копий бьют лучше на этот % (задние ряды бьют вместе с передними).
+    pub line_spear_pct: i64,
+    /// `LINE_ARROW`: шеренги стрелков бьют лучше на этот % (построение «good for ranged units»).
+    pub line_arrow_pct: i64,
+    /// `DENSITY_MELEE`: плотная застройка + этот % ближнего боя, редкая − (с. 41).
+    pub density_melee_pct: i64,
+    /// `DENSITY_ARROW`: по плотной цели стрелы попадают лучше на этот %, по редкой хуже.
+    pub density_arrow_pct: i64,
+    /// `FOREST_MOUNTED`: конница в лесу бьёт хуже на этот % («forests are a serious hurdle
+    /// for all mounted units», с. 40).
+    pub forest_mounted_pct: i64,
+    /// `NIGHT_RANGED` / `NIGHT_MELEE`: ночью стрелки и ближний бой бьют с этими % (Ночной
+    /// охотник маршала — сверху, `night_attack_pct`).
+    pub night_ranged_pct: i64,
+    pub night_melee_pct: i64,
+    /// `WEATHER_RANGED`: дождь и снег (частицы `particles.in2`) режут стрельбу на этот %.
+    pub weather_ranged_pct: i64,
+    /// `NIGHT_PCT` / `RAIN_PCT` / `SNOW_PCT`: шансы ночи, дождя и снега при начале боя
+    /// (бросок от `Stream::BattleView`; снег — только горы).
+    pub night_pct: u32,
+    pub rain_pct: u32,
+    pub snow_pct: u32,
 }
 
 impl Default for CombatRules {
@@ -640,6 +672,21 @@ impl Default for CombatRules {
             charge_share_pct: 10,
             guard_behind: true,
             standing_cap: true,
+            square_cav_pct: 30,
+            square_flank_pct: 5,
+            wedge_charge_pct: 25,
+            wedge_shock: 2,
+            line_spear_pct: 10,
+            line_arrow_pct: 10,
+            density_melee_pct: 10,
+            density_arrow_pct: 10,
+            forest_mounted_pct: 30,
+            night_ranged_pct: 75,
+            night_melee_pct: 90,
+            weather_ranged_pct: 20,
+            night_pct: 20,
+            rain_pct: 15,
+            snow_pct: 10,
         }
     }
 }
@@ -735,6 +782,60 @@ impl Src {
     }
 }
 
+/// Вид построения (руководство с. 40–41, отчёт 972): шеренги, квадрат, клин.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum FormKind {
+    /// Line (I): 2–3 шеренги — копья и стрелки; задние ряды бьют вместе с передними.
+    #[default]
+    Line,
+    /// Square (Q): мечники; защищает фланги и тыл, ломает натиск конницы.
+    Square,
+    /// Wedge (W): клин — конница и тевтонцы; ломает строй и мораль врага.
+    Wedge,
+}
+
+/// Плотность построения (руководство с. 41): «Narrow / Widen» (N / D).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum Density {
+    /// Плотная: лучше в ближнему бою, уязвимее для стрел.
+    Narrow,
+    #[default]
+    Normal,
+    /// Редкая: хуже в ближнему бою, труднее попасть стрелами.
+    Wide,
+}
+
+/// Построение отряда (боевой вид Q16): вид, плотность, разворот (E / R), особые приказы
+/// «Стоять насмерть» (G) и «Не стрелять» (F). В бой входит через [`super::battle_world`]:
+/// Square против конницы и флангов, Wedge — натиск и слом морали, шеренги Line — копья и стрелы,
+/// плотность — ближний бой и стрелы, Hold Fire — залпы, Stand Ground — отказ от отступления.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Formation {
+    pub kind: FormKind,
+    pub density: Density,
+    /// Сторона строя (0…8): разворот E / R в боевом виде.
+    pub facing: u8,
+    /// «Стоять насмерть» (G): при морали ≤ `retreat` не бежит (сдаётся по-прежнему при ≤ 0).
+    pub stand_ground: bool,
+    /// «Не стрелять» (F): стрелки не бьют залпами (врукопашную — да).
+    pub hold_fire: bool,
+}
+
+impl Default for Formation {
+    fn default() -> Self {
+        Self {
+            kind: FormKind::Line,
+            density: Density::Normal,
+            facing: 0,
+            stand_ground: false,
+            hold_fire: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum FState {
@@ -770,6 +871,12 @@ pub struct Fighter {
     pub charged: bool,
     /// Номер раунда, с которого боец в бою (подкрепления подходят позже).
     pub joined_round: u32,
+    /// Построение (боевой вид Q16; по умолчанию шеренги).
+    #[serde(default)]
+    pub formation: Formation,
+    /// Слом морали клином (Wedge): ≤ 0, каждый раунд восстанавливается на 1.
+    #[serde(default)]
+    pub shock: i64,
 }
 
 /// Временная поправка морали стороны (события `battle` / `range` из `morale.csv`).
@@ -862,6 +969,25 @@ pub struct Fight {
     pub starving: bool,
     /// Бой начался осадой (опыт `ExperienceSiege` при сдаче).
     pub was_siege: bool,
+    /// Фаза развёртывания (боевой вид Q16): раунды идут только после `fight_deploy`.
+    /// Свиток «I'll Lead» ставит `false`; авторасчёт — сразу `true`.
+    #[serde(default = "default_deployed")]
+    pub deployed: bool,
+}
+
+fn default_deployed() -> bool {
+    true
+}
+
+/// Как бой ведётся — ответ на свиток боя (отчёт 957): «Assault» — авторасчёт на карте (панель Q15),
+/// «I'll Lead» — боевой вид с развёртыванием. Вернуться в боевой вид нельзя: один выбор на бой.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LeadChoice {
+    /// Наблюдать: живой бой на стратегической карте.
+    #[default]
+    Watch,
+    /// Вести самому: боевой вид (фаза развёртывания до `fight_deploy`).
+    Lead,
 }
 
 impl Fight {
@@ -937,6 +1063,9 @@ pub struct Combat {
     /// Последние исходы (новые в конце).
     pub reports: Vec<BattleReport>,
     pub next_report: u64,
+    /// Ответ на свиток боя по каждому бою игрока (свиток «Assault» / «I'll Lead»).
+    #[serde(default)]
+    pub lead: BTreeMap<BattleId, LeadChoice>,
 }
 
 /// Сколько отчётов хранить.
