@@ -11,6 +11,7 @@ pub mod battle_ui;
 pub mod battle_view;
 pub mod campaign;
 pub mod court;
+pub mod cursor;
 pub mod diplomacy;
 pub mod elections;
 pub mod endgame;
@@ -29,6 +30,7 @@ pub mod sim;
 pub mod sound;
 pub mod start;
 pub mod strat;
+pub mod tablets;
 pub mod text;
 pub mod town;
 pub mod ui;
@@ -82,6 +84,8 @@ impl Plugin for KohPlugin {
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
             // концовки, счёт партии, окна сохранения, автосохранение, Shift+Z / Shift+A (Q22)
             .add_plugins(endgame::EndgamePlugin)
+            // HUD-рама: таблички Силы/казны, кнопки миникарты, курсоры .ani, HD-сэмплеры (Q25)
+            .add_plugins((tablets::TabletsPlugin, cursor::CursorPlugin))
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::GroundMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::TreesMaterial>::default())
