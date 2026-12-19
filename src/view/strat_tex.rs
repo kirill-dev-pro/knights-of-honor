@@ -5,7 +5,7 @@
 //!   целым повтором (см. [`array_layer`]); вода — свой массив 192 × 114 × 60 кадров;
 //! * атлас тайлов (ячейки 64 × 36): дороги 1…33, берега 1…24, реки 1…52;
 //! * листы деревьев: 25 слоёв (5 наборов × 5 вариантов) 320 × 192, кадр 60 × 60 в ячейке 64 × 64;
-//! * сетки: вершины (RG: слой текстуры, свет), клетки (RGBA: провинция, дорога, дерево), клетки 64 px (RG: берег, река);
+//! * сетки: вершины (RG: слой текстуры, свет), клетки (RGBA: провинция, дорога, дерево), клетки 64 px (RGBA: берег, река, прибой, фаза);
 //! * LUT 256 × 1: код провинции → цвет государства на политкарте и его номер.
 
 use super::raster::{Rgba, array_layer, layer_major, mip_chain, recolor};
@@ -185,13 +185,39 @@ pub fn cell_texture(g: &WorldGrids) -> Vec<u8> {
     out
 }
 
-/// Сетка клеток 64 px: RG8 448² (берег, река).
+/// Сетка клеток 64 px: RGBA8 448² (берег, река, прибой, фаза прибоя). Прибой (Q26) — столбец листа пены + 1
+/// (0 — нет): в клетке, где среди её 5 × 5 вершин есть и вода (`water deep`/`water shallow`), и суша, волна
+/// катится от воды к суше ([`super::atmosphere::shore_wave`], окно 9 × 9); фаза — хеш клетки, чтобы волны
+/// не шли в ногу.
 pub fn coarse_texture(g: &WorldGrids) -> Vec<u8> {
     let side = g.shores.side;
-    let mut out = Vec::with_capacity(side * side * 2);
+    let step = (VERTS - 1) / side; // 4 вершины на клетку 64 px
+    let mut out = Vec::with_capacity(side * side * 4);
     for y in 0..side {
         for x in 0..side {
-            out.extend([g.shores.get(x, y), g.rivers.get(x, y)]);
+            // берег — в своих 5 × 5 вершинах есть и вода, и суша; направление — по окну 9 × 9 вокруг
+            // (плавнее: 5 × 5 даёт лишь 13 направлений из 32)
+            let mut water = [[false; 9]; 9];
+            for (j, row) in water.iter_mut().enumerate() {
+                for (i, w) in row.iter_mut().enumerate() {
+                    let vx = (x * step + i).saturating_sub(2);
+                    let vy = (y * step + j).saturating_sub(2);
+                    let t = g.textures.get(vx, vy);
+                    *w = t == IDX_WATER_DEEP || t == IDX_WATER_SHALLOW;
+                }
+            }
+            let inner = water[2..7].iter().flat_map(|r| &r[2..7]);
+            let (wet, dry) = inner.fold((false, false), |(a, b), &w| (a || w, b || !w));
+            let wave = if wet && dry {
+                super::atmosphere::shore_wave(&water).map_or(0, |d| d + 1)
+            } else {
+                0
+            };
+            let phase = (x as u32)
+                .wrapping_mul(73_856_093)
+                .wrapping_add((y as u32).wrapping_mul(19_349_663))
+                .wrapping_shr(7) as u8;
+            out.extend([g.shores.get(x, y), g.rivers.get(x, y), wave, phase]);
         }
     }
     out

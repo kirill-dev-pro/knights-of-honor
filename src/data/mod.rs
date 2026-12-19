@@ -4,6 +4,7 @@ pub mod bft;
 pub mod campaign;
 pub mod declension;
 pub mod defs;
+pub mod particles;
 pub mod politmap;
 pub mod provinces;
 pub mod screens;

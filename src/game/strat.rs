@@ -67,7 +67,10 @@ const LABEL_COLOR: Color = Color::srgb(0.96, 0.93, 0.80);
 const LABEL_SHADOW: Color = Color::srgba(0.05, 0.04, 0.02, 0.9);
 /// Облака: сколько вокруг вида, скорость ветра (страт-px/с).
 const CLOUDS: usize = 14;
-const WIND: Vec2 = Vec2::new(14.0, 4.0);
+pub const WIND: Vec2 = Vec2::new(14.0, 4.0);
+/// Атмосфера (Q26): пена прибоя и маска блика солнца (`web/prepare_atmosphere_assets.py`).
+const ATMO_FOAM: &str = "atmo/worldfoam.png";
+const ATMO_SUNSHINE: &str = "atmo/sunshine.png";
 /// Флаги: кадров и кадров в секунду (`animtime = 66` мс).
 pub const FLAG_FPS: f32 = 15.0;
 
@@ -99,6 +102,14 @@ pub struct GroundMaterial {
     pub lut: Handle<Image>,
     #[uniform(14)]
     pub params: GroundParams,
+    /// Пена прибоя `atmo/worldfoam.png` (Q26).
+    #[texture(15)]
+    #[sampler(16)]
+    pub foam: Handle<Image>,
+    /// Маска блика солнца `atmo/sunshine.png` (Q26).
+    #[texture(17)]
+    #[sampler(18)]
+    pub sunshine: Handle<Image>,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
@@ -107,6 +118,10 @@ pub struct GroundParams {
     pub a: Vec4,
     /// x: провинция под курсором (−1), y: выбранная, z: мип тайлов.
     pub b: Vec4,
+    /// Атмосфера (Q26): x — прибой, y — блик солнца, z — анимация воды, w — пасмурность 0…1.
+    pub c: Vec4,
+    /// Видимая часть карты в страт-px: левый верхний угол и размер.
+    pub d: Vec4,
 }
 
 impl Material2d for GroundMaterial {
@@ -217,6 +232,14 @@ pub struct Cloud {
     vel: Vec2,
     /// Точка облака (тени) в страт-px.
     pos: Vec2,
+}
+
+/// Спрайт облака (`shadow: false`) или его тени — для погоды и переключателей «Графики» (Q26).
+#[derive(Component)]
+pub struct CloudPart {
+    pub shadow: bool,
+    /// Непрозрачность в ясную погоду.
+    pub alpha: f32,
 }
 
 /// Загрузка в два шага: сетки и `strat.json`, затем картинки по списку из json.
@@ -332,6 +355,26 @@ pub fn strat_loading(
                         (p, h)
                     })
                     .collect();
+                // атмосфера (Q26): пена прибоя и маска блика — сырые байты, линейная выборка
+                for (p, address) in [
+                    (ATMO_FOAM, ImageAddressMode::ClampToEdge),
+                    (ATMO_SUNSHINE, ImageAddressMode::MirrorRepeat),
+                ] {
+                    let h = assets
+                        .load_builder()
+                        .with_settings(move |s: &mut ImageLoaderSettings| {
+                            s.is_srgb = false;
+                            s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                                address_mode_u: address,
+                                address_mode_v: address,
+                                mag_filter: ImageFilterMode::Linear,
+                                min_filter: ImageFilterMode::Linear,
+                                ..default()
+                            });
+                        })
+                        .load(p.to_owned());
+                    pending.images.push((p.to_owned(), h));
+                }
                 pending.defs = Some(defs);
             }
             Err(e) => {
@@ -432,7 +475,7 @@ pub fn strat_loading(
     let sgrid = images.add(grid(
         grids.shores.side,
         coarse_texture(&grids),
-        TextureFormat::Rg8Unorm,
+        TextureFormat::Rgba8Unorm,
     ));
     let terrain = images.add(array_image(terrain, ImageAddressMode::Repeat));
     let water = images.add(array_image(water, ImageAddressMode::Repeat));
@@ -463,7 +506,11 @@ pub fn strat_loading(
         params: GroundParams {
             a: Vec4::new(0.0, 0.0, 0.15, 1.0),
             b: Vec4::new(-1.0, -1.0, 0.0, 0.0),
+            c: Vec4::new(1.0, 1.0, 1.0, 0.0),
+            d: Vec4::new(0.0, 0.0, 1024.0, 768.0),
         },
+        foam: handle(ATMO_FOAM),
+        sunshine: handle(ATMO_SUNSHINE),
     });
     let mut o = [Vec4::ZERO; 6];
     for (k, v) in origins.iter().enumerate() {
@@ -823,6 +870,10 @@ fn spawn_cloud(
         sprite.color = Color::srgba(1.0, 1.0, 1.0, alpha);
         commands.spawn((
             ChildOf(cloud),
+            CloudPart {
+                shadow: part == "shadow",
+                alpha,
+            },
             sprite,
             anchor(c.origin, c.rect),
             // y экрана вниз, y Bevy вверх
@@ -967,6 +1018,8 @@ pub fn update_strat_layer(
     cam: Res<MapCam>,
     fit: Res<ScreenFit>,
     time: Res<Time>,
+    atmo: Option<Res<super::atmosphere::AtmoSettings>>,
+    weather: Option<Res<super::atmosphere::WeatherNow>>,
     mut images: ResMut<Assets<Image>>,
     mut ground: ResMut<Assets<GroundMaterial>>,
     mut trees: ResMut<Assets<TreesMaterial>>,
@@ -997,6 +1050,21 @@ pub fn update_strat_layer(
             lod.min((TILE_MIPS - 1) as f32),
             0.0,
         ),
+        c: {
+            let a = atmo.as_deref().copied().unwrap_or_default();
+            let flag = |on: bool| if on { 1.0 } else { 0.0 };
+            let oc = weather.map_or(0.0, |w| w.overcast);
+            Vec4::new(
+                flag(a.sea_waves),
+                flag(a.water_light),
+                flag(a.water_anim),
+                oc,
+            )
+        },
+        d: {
+            let (min, max) = cam.0.visible_rect();
+            Vec4::new(min.x, min.y, max.x - min.x, max.y - min.y)
+        },
     };
     if ground
         .get(&layer.ground)

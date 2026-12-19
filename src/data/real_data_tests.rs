@@ -599,3 +599,22 @@ fn titles_descriptions_and_difficulty_labels() {
     let n: Vec<usize> = Period::ALL.iter().map(|&p| playable(w.period(p)).len()).collect();
     assert_eq!(n, vec![47, 53, 60]);
 }
+
+// ---- Q26: прибой у берегов (`strat_tex::coarse_texture`, канал b — столбец листа пены + 1)
+
+#[test]
+fn coast_waves_follow_shores() {
+    let g = grids();
+    let t = crate::view::strat_tex::coarse_texture(&g);
+    assert_eq!(t.len(), 448 * 448 * 4);
+    let cells: Vec<&[u8]> = t.chunks(4).collect();
+    let waves = cells.iter().filter(|c| c[2] > 0).count();
+    let shores = cells.iter().filter(|c| c[0] > 0).count();
+    let shores_waved = cells.iter().filter(|c| c[0] > 0 && c[2] > 0).count();
+    let dirs: std::collections::BTreeSet<u8> =
+        cells.iter().filter(|c| c[2] > 0).map(|c| c[2]).collect();
+    // берег (клетка 64 px с водой и сушей среди 5 × 5 вершин) совпадает с тайлами wshores.dt: 8598 из 8598
+    assert_eq!((waves, shores, shores_waved), (8598, 8598, 8598));
+    // окно 9 × 9 даёт все 32 направления листа пены
+    assert_eq!(dirs, (1..=32).collect());
+}
