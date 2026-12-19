@@ -715,3 +715,41 @@ fn sieges_survive_save_and_old_saves_load() {
     let old = SaveGame::from_json(&v.to_string()).unwrap();
     assert!(old.world.sieges.works.is_empty() && old.world.sieges.rules.attrition);
 }
+
+#[test]
+fn debug_siege_arms_the_army_and_the_town_and_assault_takes_it() {
+    let t = t();
+    let (mut w, k, fr, _, paris, a, b) = war_line();
+    w.disband_army(b).unwrap();
+    w.make_peace(t, k, fr);
+    let bid = w.debug_siege(t, a).unwrap();
+    assert!(w.at_war(k, fr), "отладочная осада объявляет войну");
+    let bt = &w.armies.battles[&bid];
+    assert_eq!((bt.kind, bt.province), (BattleKind::Siege, paris));
+    let x = w.siege_works(bid).unwrap();
+    assert_ne!(x.walls, WallLevel::None);
+    assert!(!w.fortification(t, paris).towers.is_empty());
+    for id in ["ladderman", "battering ram", "catapult", "trebuchet"] {
+        assert_eq!(w.siege_engines_of(t, bid, id), 1, "{id}");
+    }
+    let g = w.armies.garrison(paris).unwrap();
+    assert!(g.squads.iter().filter(|s| s.men > 0).count() >= 2);
+    assert!(w.debug_siege(t, a).is_err(), "армия уже в бою");
+    // смоук: атрит после 10 с, затем штурм — пролом или ворота и город взят
+    run(&mut w, t, 12_000);
+    assert!(w.siege_works(bid).unwrap().lost != [0, 0]);
+    w.assault_siege(t, bid).unwrap();
+    let mut opened = false;
+    for _ in 0..1200 {
+        w.advance(t, 100);
+        opened |= w.siege_works(bid).is_some_and(|x| x.open());
+        if !w.armies.battles.contains_key(&bid) {
+            break;
+        }
+    }
+    assert!(opened, "машины открыли стены");
+    assert!(!w.armies.battles.contains_key(&bid), "штурм закончен");
+    assert_eq!(w.province(paris).unwrap().owner, Some(k));
+    assert!(w.authority_pending(paris));
+    assert_eq!(w.sieges.taken.last().unwrap().province, paris);
+}

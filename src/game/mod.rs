@@ -22,6 +22,7 @@ pub mod polit;
 pub mod rebels;
 pub mod religion;
 pub mod screen;
+pub mod siege_ui;
 pub mod sim;
 pub mod start;
 pub mod strat;
@@ -67,6 +68,8 @@ impl Plugin for KohPlugin {
             .add_plugins(battle_view::BattleViewPlugin)
             // бунтовщики и лоялисты: отладочные клавиши Shift+N / Shift+L (Q18)
             .add_plugins(rebels::RebelsPlugin)
+            // осады и штурм: слой стен и машин в боевом виде, взятие власти, Shift+S (Q17)
+            .add_plugins(siege_ui::SiegeUiPlugin)
             .add_plugins(ai::AiPlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))

@@ -742,4 +742,82 @@ impl SimWorld {
             authority_ms,
         });
     }
+
+    // -----------------------------------------------------------------------------------------
+    // отладка (Shift+S, смоук Q17)
+    // -----------------------------------------------------------------------------------------
+
+    /// Отладочная осада: армия `army` получает отряды и машины (лестницы, таран, катапульта,
+    /// требюше), ближайший чужой город — частокол, каменную стену, угловые башни и гарнизон; война
+    /// объявляется, армия встаёт у замка, живой бой включён — бой «Осада» открыт.
+    pub fn debug_siege(&mut self, t: &SimTables, army: ArmyId) -> Result<BattleId, String> {
+        let a = self.armies.get(army).ok_or("нет армии")?;
+        let k = a.owner.ok_or("армия без державы")?;
+        if a.in_battle().is_some() {
+            return Err("армия уже в бою".into());
+        }
+        let pos = a.pos;
+        let busy: Vec<ProvinceId> = self.armies.battles.values().map(|b| b.province).collect();
+        let target = self
+            .provinces
+            .iter()
+            .filter(|p| p.owner.is_some_and(|o| o != k) && !busy.contains(&p.id))
+            .filter_map(|p| {
+                let c = self.army_map().camp_of(p.id)?;
+                Some((super::army_map::dist_mpx(pos, c), p.id, c))
+            })
+            .min_by_key(|x| (x.0, x.1));
+        let (_, p, camp) = target.ok_or("нет чужого города рядом")?;
+        let o = self.province(p).and_then(|x| x.owner).unwrap();
+        if !self.at_war(k, o) {
+            self.declare_war(t, k, o);
+        }
+        // укрепления: стена и башни, если их нет
+        let fort = self.fortification(t, p);
+        let mut add: Vec<&str> = Vec::new();
+        if fort.walls == WallLevel::None {
+            add.extend(["palisade", "stone wall"]);
+        }
+        if fort.towers.is_empty() {
+            add.push("corner towers");
+        }
+        let i = p as usize - 1;
+        for id in add {
+            if let Some(b) = t.building(id) {
+                self.provinces[i].town.complete(t, b);
+            }
+        }
+        // гарнизон не меньше двух отрядов
+        let at = &t.army;
+        if let (Some(g), Some(m)) = (self.armies.garrisons.get_mut(i), at.unit("militia")) {
+            g.squads.retain(|s| s.men > 0);
+            while g.squads.len() < 2 {
+                g.squads.push(super::army::Squad::full(at, m));
+            }
+        }
+        // армия: пехота, лучники и машины штурма
+        let a = self.armies.armies.get_mut(&army).unwrap();
+        for id in ["swordsman", "swordsman", "spearman", "archer"] {
+            if a.squads.len() >= 6 {
+                break;
+            }
+            if let Some(u) = at.unit(id) {
+                a.squads.push(super::army::Squad::full(at, u));
+            }
+        }
+        a.engines.clear();
+        for id in ["ladderman", "battering ram", "catapult", "trebuchet"] {
+            if let Some(u) = at.unit(id) {
+                a.engines.push(super::army::Squad::full(at, u));
+            }
+        }
+        a.path.clear();
+        a.target = None;
+        a.state = super::army::ArmyState::Idle;
+        a.province = p;
+        a.pos = [camp[0] - 40 * super::army::MPX, camp[1]];
+        self.combat.rules.live = true;
+        self.request_battle(t, BattleKind::Siege, p, vec![army], Vec::new())
+            .map_err(|e| format!("{e:?}"))
+    }
 }

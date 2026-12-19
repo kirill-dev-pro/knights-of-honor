@@ -143,6 +143,7 @@ pub fn update_polit_layer(
     world: Option<Res<super::sim::SimWorldRes>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<PolitMaterial>>,
+    mut authority: Local<u64>,
 ) {
     let (Some(layer), Some(data), Some(pm), Some(session)) = (layer, data, pm, session) else {
         return;
@@ -153,7 +154,14 @@ pub fn update_polit_layer(
     // Q12: религиозный вид красится по живой вере — тоже на каждом шаге мира
     let live = dipl || session.filter == PolitFilter::Religion;
     let world_moved = live && world.as_ref().is_some_and(|w| w.is_changed());
-    if fresh || hovered.is_changed() || session.is_changed() || world_moved {
+    // Q17: взятые города (живой владелец) и «взятие власти» (фиолетовый) — в обычном виде
+    let auth = match world.as_ref() {
+        Some(w) if !live && w.is_changed() => super::siege_ui::authority_sig(w),
+        _ => *authority,
+    };
+    let auth_moved = auth != *authority;
+    *authority = auth;
+    if fresh || hovered.is_changed() || session.is_changed() || world_moved || auth_moved {
         let setup = data.world.period(session.period);
         let visible = session
             .player
@@ -181,6 +189,14 @@ pub fn update_polit_layer(
         }
         if let (true, Some(w)) = (dipl, world.as_ref()) {
             super::diplomacy::recolor_lut(&mut bytes, w, session.filter);
+        }
+        if let (false, Some(w)) = (live, world.as_ref()) {
+            super::siege_ui::recolor_authority(
+                &mut bytes,
+                w,
+                &|k| setup.kingdoms.get(k).map(|x| x.polit_color),
+                &|id| setup.owner.get(id).copied().flatten(),
+            );
         }
         if let Some(mut img) = images.get_mut(&layer.lut) {
             img.data = Some(bytes);

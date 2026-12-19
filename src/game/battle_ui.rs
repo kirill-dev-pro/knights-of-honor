@@ -158,7 +158,7 @@ pub fn report_lines(
         kingdom_name(r.sides[win_i].kingdom, r.sides[win_i].rebels)
     )];
     if r.conquered {
-        head.push("Город взят.".into());
+        head.push("Город взят — взятие власти.".into());
     }
     if r.plundered {
         head.push("Земли разграблены.".into());
@@ -241,6 +241,8 @@ enum Act {
     Reinforce,
     Retreat,
     Assault,
+    /// Вылазка гарнизона (Q17).
+    Sally,
     CloseResult,
 }
 
@@ -782,6 +784,10 @@ fn battle_input(
                 Ok(()) => "Штурм!".into(),
                 Err(e) => err_text(&e),
             },
+            Act::Sally => match w.sally_siege(&tables, bid) {
+                Ok(()) => "Вылазка!".into(),
+                Err(e) => err_text(&e),
+            },
             Act::CloseResult => String::new(),
         };
         return;
@@ -810,8 +816,9 @@ fn battle_input(
 // панель боя
 // ---------------------------------------------------------------------------------------------
 
-/// Что видно на панели боя: бой, раунд, воины сторон, запас осады, строка итога и армии.
-type PanelSig = (BattleId, u32, u32, u32, i64, usize);
+/// Что видно на панели боя: бой, раунд, воины сторон, запас осады, строка итога и армии,
+/// осадные работы Q17 (тип боя и строка стен).
+type PanelSig = (BattleId, u32, u32, u32, i64, usize, BattleKind, String);
 
 #[allow(clippy::too_many_arguments)]
 fn rebuild_panel(
@@ -845,6 +852,7 @@ fn rebuild_panel(
     };
     let f = w.combat.fights.get(&b.id);
     let supply = b.siege.as_ref().map_or(0, |s| s.supply);
+    let works = super::siege_ui::panel_works(&tables.0, w, b.id);
     let sig = (
         b.id,
         f.map_or(0, |f| f.round),
@@ -852,8 +860,10 @@ fn rebuild_panel(
         f.map_or(0, |f| f.side_men(Side::Defender)),
         supply / 100,
         view.msg.len() + b.attackers.len() * 31 + b.defenders.len() * 7,
+        b.kind,
+        works.clone(),
     );
-    if *last == Some(sig) && !open.is_changed() && !view.is_changed() {
+    if last.as_ref() == Some(&sig) && !open.is_changed() && !view.is_changed() {
         return;
     }
     *last = Some(sig);
@@ -888,6 +898,8 @@ fn rebuild_panel(
     let player = w.player;
     let mine = player.and_then(|k| side_of(w, b.id, k));
     let levels = &t.battle.levels;
+    // осадные работы (Q17) — две строки под отрядами
+    let max_rows = if works.is_empty() { ROWS } else { ROWS - 2 };
     for side in [Side::Attacker, Side::Defender] {
         let x0 = if side == Side::Attacker {
             10
@@ -970,28 +982,34 @@ fn rebuild_panel(
         );
         let Some(f) = f else { continue };
         let rows: Vec<&Fighter> = f.fighters.iter().filter(|x| x.side == side).collect();
-        for (i, x) in rows.iter().take(ROWS).enumerate() {
+        for (i, x) in rows.iter().take(max_rows).enumerate() {
             row(&mut p, t, levels, x, x0, 74 + i as i32 * ROW_H);
         }
-        if rows.len() > ROWS {
+        if rows.len() > max_rows {
             p.text(
-                format!("… ещё {}", rows.len() - ROWS),
+                format!("… ещё {}", rows.len() - max_rows),
                 "arial_10",
                 SOFT,
                 x0 + 8,
-                74 + ROWS as i32 * ROW_H,
+                74 + max_rows as i32 * ROW_H,
                 120.0,
                 Align::Left,
             );
         }
     }
     // перевес сторон или запас осады
-    let bar_y = 74 + ROWS as i32 * ROW_H + 18;
+    let bar_y = 74 + max_rows as i32 * ROW_H + 18;
     let bw = BATTLE.w - 20;
     if let Some(s) = b.siege.as_ref() {
+        let eta = match w.siege_eta_ms(b.id) {
+            Some(ms) if !s.starving && s.step > 0 => {
+                format!(" · голод через {}", super::siege_ui::mm_ss(ms))
+            }
+            _ => String::new(),
+        };
         p.text(
             format!(
-                "Запас осаждённого города: {}{}",
+                "Запас осаждённого города: {}{}{eta}",
                 s.supply.max(0) / 100,
                 if s.starving { " — голод!" } else { "" }
             ),
@@ -1013,6 +1031,17 @@ fn rebuild_panel(
         p.fill(ATT, 10, bar_y, aw, 10);
         p.fill(DEF, 10 + aw, bar_y, bw - aw, 10);
     }
+    if !works.is_empty() {
+        p.text(
+            works,
+            "arial_10",
+            SOFT,
+            10,
+            bar_y + 16,
+            bw as f32,
+            Align::Left,
+        );
+    }
     // кнопки своей стороны
     let by = BATTLE.h - 34;
     if let (Some(side), Some(k)) = (mine, player) {
@@ -1029,6 +1058,9 @@ fn rebuild_panel(
         p.button("Отступить", 190, by, 120, true, Act::Retreat);
         if b.kind == BattleKind::Siege && side == Side::Attacker {
             p.button("Штурм", 320, by, 100, true, Act::Assault);
+        }
+        if b.kind == BattleKind::Siege && side == Side::Defender {
+            p.button("Вылазка", 320, by, 100, true, Act::Sally);
         }
     }
     if !view.msg.is_empty() {
@@ -1425,7 +1457,7 @@ mod tests {
         let (title, head, sides) = report_lines(&r, Some(0), &kn, &mn);
         assert_eq!(title, "Победа!");
         assert!(head[0].contains("Штурм города") && head[0].contains("14 с"));
-        assert!(head.contains(&"Город взят.".to_owned()));
+        assert!(head.contains(&"Город взят — взятие власти.".to_owned()));
         assert!(head.iter().any(|l| l.contains("-2")));
         assert_eq!(sides[0][1], "Воинов: 160 → 120");
         assert!(sides[0].iter().any(|l| l == "Опыт: +3000 (повышено: 1)"));

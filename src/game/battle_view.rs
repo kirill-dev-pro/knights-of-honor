@@ -635,7 +635,8 @@ fn ring(side: usize) -> Vec<(f32, f32)> {
 pub fn start_pos(kind: BattleKind, side: Side, n: usize) -> Vec2 {
     let (ax, dx) = match kind {
         BattleKind::RiverCross => (470.0, 700.0),
-        BattleKind::TownAssault | BattleKind::Siege => (200.0, 660.0),
+        // Q17: защитники за стеной (`siege_ui::WALL_X`), осаждающие — в поле
+        BattleKind::TownAssault | BattleKind::Siege => (200.0, 790.0),
         BattleKind::CampAssault | BattleKind::FortifiedCampAssault => (220.0, 600.0),
         _ => (170.0, 640.0),
     };
@@ -717,7 +718,8 @@ fn scene_offer(
             .iter()
             .chain(&b.defenders)
             .any(|a| w.armies.get(*a).is_some_and(|x| x.owner == Some(k)));
-        if !mine || w.combat.lead.contains_key(&bid) {
+        // Q17: осада — гонка запасов без поля боя; свиток — на штурме или вылазке (Town Assault)
+        if !mine || w.combat.lead.contains_key(&bid) || b.kind == BattleKind::Siege {
             continue;
         }
         last.insert(bid);
@@ -2062,19 +2064,8 @@ fn rebuild_decor(
                 p.fill(Color::srgb(0.45, 0.33, 0.20), x, y, 48, 26);
             }
         }
-        BattleKind::TownAssault | BattleKind::Siege => {
-            // стена и башни у города
-            p.fill(Color::srgb(0.52, 0.49, 0.44), 900, 0, 44, 576);
-            p.fill(Color::srgb(0.62, 0.59, 0.53), 900, 0, 44, 6);
-            for i in 0..12 {
-                p.fill(Color::srgb(0.62, 0.59, 0.53), 902, 12 + i * 47, 8, 10);
-                p.fill(Color::srgb(0.62, 0.59, 0.53), 934, 12 + i * 47, 8, 10);
-            }
-            for y in [120, 420] {
-                p.fill(Color::srgb(0.44, 0.41, 0.36), 894, y, 56, 64);
-                p.fill(GOLD, 918, y - 10, 6, 10);
-            }
-        }
+        // Q17: город, стены по участкам, ворота, башни и машины — слой `siege_ui` по осадным работам
+        BattleKind::TownAssault | BattleKind::Siege => {}
         BattleKind::CampAssault | BattleKind::FortifiedCampAssault => {
             // палатки лагеря, укреплённый — с башнями
             for (x, y) in [(640, 110), (780, 250), (660, 410), (840, 470)] {
