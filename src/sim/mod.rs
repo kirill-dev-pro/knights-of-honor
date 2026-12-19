@@ -25,7 +25,9 @@
 //! * [`army`], [`army_map`], [`army_world`] — армии Q14: состав, найм, гарнизоны, обоз, приказы, наёмники,
 //!   точки входа боя (`docs/ARMY.md`);
 //! * [`events`], [`events_quests`], [`events_unite`], [`events_rel`], [`events_text`] — события Q20: планировщик,
-//!   13 квестов, 16 unite, минимальные отношения (`docs/EVENTS.md`).
+//!   13 квестов, 16 unite, минимальные отношения (`docs/EVENTS.md`);
+//! * [`elections`], [`elections_world`] — выборы императора Q19: плановые (2 кандидата, 5 выборщиков, две
+//!   трети), заявка на титул (7 выборщиков, единогласие), формула голоса `Vote*` (`docs/SIM-ELECTIONS.md`).
 
 pub mod army;
 pub mod army_map;
@@ -36,6 +38,8 @@ pub mod diplomacy;
 pub mod diplomacy_ai;
 pub mod diplomacy_world;
 pub mod economy;
+pub mod elections;
+pub mod elections_world;
 pub mod events;
 pub mod events_quests;
 pub mod events_rel;
@@ -69,6 +73,8 @@ pub use world::{ActionError, SimEvent, SimWorld};
 mod army_tests;
 #[cfg(test)]
 mod diplomacy_tests;
+#[cfg(test)]
+mod elections_tests;
 #[cfg(test)]
 mod events_tests;
 #[cfg(test)]

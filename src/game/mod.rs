@@ -8,6 +8,7 @@ pub mod assets;
 pub mod campaign;
 pub mod court;
 pub mod diplomacy;
+pub mod elections;
 pub mod events;
 pub mod family;
 pub mod front;
@@ -42,6 +43,8 @@ impl Plugin for KohPlugin {
             .add_plugins(court::CourtPlugin)
             // дипломатия: аудиенция D, слухи Shift+F7, значки договоров (Q11)
             .add_plugins(diplomacy::DiplomacyPlugin)
+            // выборы императора: окно Y, заявка на титул из окна семьи, строка императора (Q19)
+            .add_plugins(elections::ElectionsPlugin)
             // королевская семья: окно F5, претензии, вести (Q10)
             .add_plugins(family::FamilyPlugin)
             // товары, редкости и преимущества державы (Q8)

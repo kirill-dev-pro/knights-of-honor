@@ -238,6 +238,9 @@ pub struct SimWorld {
     /// ([`SimWorld::set_army_map`]).
     #[serde(skip)]
     pub army_map: super::army_map::MapRef,
+    /// Выборы императора Q19: титул, текущие и последние выборы ([`super::elections`]).
+    #[serde(default)]
+    pub elections: super::elections::Elections,
     /// Не сохраняется: события такта забирает UI (`take_events`).
     #[serde(skip)]
     pub events: Vec<SimEvent>,
@@ -350,6 +353,7 @@ impl SimWorld {
             diplomacy: Default::default(),
             armies: Default::default(),
             army_map: Default::default(),
+            elections: Default::default(),
             events: Vec::new(),
         };
         w.init_garrisons(t, world);
@@ -877,6 +881,8 @@ impl SimWorld {
         }
         // Q11: сроки договоров, короли, рейтинг Силы, ходы ИИ
         self.diplomacy_tick(t);
+        // Q19: срок выборов по рейтингу Силы, ожидание игрока
+        self.elections_tick(t);
         if self.events.len() > EVENTS_CAP {
             self.events.drain(..self.events.len() - EVENTS_CAP / 2);
         }
