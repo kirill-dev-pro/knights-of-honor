@@ -758,7 +758,7 @@ impl SimWorld {
     fn spinoff(&mut self, t: &SimTables, k: usize) {
         let kd = &self.kingdoms[k];
         let faith = kd.religion.faith();
-        let culture = kd.culture.clone();
+        let culture = kd.culture;
         let lost: Vec<ProvinceId> = kd
             .provinces
             .iter()

@@ -697,7 +697,7 @@ fn spinoff_loses_foreign_provinces_only() {
             w.provinces.iter_mut().find(|x| x.id == p).unwrap().mood.loyalists_ms = 60_000;
         }
         // чужие для державы: другая вера или культура, сторонники прежнего хозяина, ностальгия
-        let (faith, culture) = (w.kingdoms[e].religion.faith(), w.kingdoms[e].culture.clone());
+        let (faith, culture) = (w.kingdoms[e].religion.faith(), w.kingdoms[e].culture);
         let expected: Vec<_> = w.kingdoms[e]
             .provinces
             .iter()
