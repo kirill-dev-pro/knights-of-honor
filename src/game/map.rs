@@ -159,6 +159,8 @@ pub fn map_input(
     }
 
     let mut dir = Vec2::ZERO;
+    // Shift+буква — отладочные клавиши (Shift+W — погода Q26): WASD тогда не двигают карту
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     for (codes, d) in [
         ([KeyCode::ArrowLeft, KeyCode::KeyA], Vec2::NEG_X),
         // D занята аудиенцией (Q11), поэтому вправо — только стрелка (дубликат безвреден)
@@ -166,6 +168,7 @@ pub fn map_input(
         ([KeyCode::ArrowUp, KeyCode::KeyW], Vec2::NEG_Y),
         ([KeyCode::ArrowDown, KeyCode::KeyS], Vec2::Y),
     ] {
+        let codes = if shift { [codes[0], codes[0]] } else { codes };
         if keys.any_pressed(codes) {
             dir += d;
         }

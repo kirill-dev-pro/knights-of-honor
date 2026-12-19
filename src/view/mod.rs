@@ -7,6 +7,7 @@
 //! * **пиксели политкарты 1400×1400**, y вниз (`MapView` переводит виртуальный экран ↔ карта);
 //! * мир Bevy: начало в центре виртуального экрана, y вверх (`virtual_to_world`).
 
+pub mod atmosphere;
 pub mod letterbox;
 pub mod map_view;
 pub mod minimap;

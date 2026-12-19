@@ -6,6 +6,7 @@ pub mod army;
 pub mod army_map;
 pub mod army_ui;
 pub mod assets;
+pub mod atmosphere;
 pub mod battle_ui;
 pub mod battle_view;
 pub mod campaign;
@@ -68,6 +69,8 @@ impl Plugin for KohPlugin {
             // бунтовщики и лоялисты: отладочные клавиши Shift+N / Shift+L (Q18)
             .add_plugins(rebels::RebelsPlugin)
             .add_plugins(ai::AiPlugin)
+            // атмосфера карты: погода, дождь/снег, туман, прибой, блик, Shift+W (Q26)
+            .add_plugins(atmosphere::AtmospherePlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())

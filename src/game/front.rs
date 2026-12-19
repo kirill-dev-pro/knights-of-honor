@@ -141,7 +141,13 @@ enum Action {
     Back,
     Load(String),
     Exit,
+    /// Переключатель «Графики» окна настроек (атмосфера Q26).
+    Toggle(String),
 }
+
+/// Кружок переключателя окна настроек: имя контрола `prefs.in2` (кадр рисует `atmosphere::sync_pref_radios`).
+#[derive(Component)]
+pub struct PrefRadio(pub String);
 
 pub struct FrontPlugin;
 
@@ -524,6 +530,7 @@ fn spawn_prefs(
             let frame = if on.contains(&c.name.as_str()) { 1.0 } else { 0.0 };
             commands.spawn((
                 ChildOf(win),
+                PrefRadio(c.name.clone()),
                 screen_sprite(
                     img("prefs_radio"),
                     Some(Rect::new(0.0, frame * 16.0, 17.0, frame * 16.0 + 16.0)),
@@ -531,6 +538,23 @@ fn spawn_prefs(
                     0.2,
                 ),
             ));
+            // переключатели «Графики» (Q26) — щелчок по кружку и по подписи
+            if super::atmosphere::AtmoSettings::default()
+                .get(&c.name)
+                .is_some()
+            {
+                commands.spawn((
+                    ChildOf(root),
+                    MenuItem {
+                        rect: r.offset(ox, oy),
+                        action: Action::Toggle(c.name.clone()),
+                        enabled: true,
+                        normal: Color::WHITE,
+                        hover: Color::WHITE,
+                    },
+                    Transform::default(),
+                ));
+            }
         }
         if c.class.eq_ignore_ascii_case("CBScrollBar") {
             commands.spawn((
@@ -599,6 +623,7 @@ fn menu_input(
     mut requests: ResMut<Requests>,
     mut items: Query<(&MenuItem, Option<&mut BitmapText>)>,
     mut exit: MessageWriter<AppExit>,
+    mut atmo: ResMut<super::atmosphere::AtmoSettings>,
 ) {
     let Some(screen) = front.screen else { return };
     if screen == Screen::Select {
@@ -636,6 +661,9 @@ fn menu_input(
             }
         }
         Some(Action::Load(slot)) => requests.0.push(Request::Load(slot)),
+        Some(Action::Toggle(name)) => {
+            atmo.toggle(&name);
+        }
         Some(Action::Exit) => {
             // в браузере выйти некуда — вкладку закрывает игрок
             if cfg!(not(target_arch = "wasm32")) {
