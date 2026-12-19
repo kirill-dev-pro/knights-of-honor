@@ -29,6 +29,8 @@ pub enum DeathCause {
     Tortured,
     /// Умер от старости (Q10).
     Age,
+    /// Убит шпионом (Q13: «Убить короля», «Убить члена семьи»).
+    Assassinated,
 }
 
 /// События двора (в общий поток [`SimEvent::Court`]).
@@ -96,7 +98,7 @@ pub enum CourtEvent {
 /// Ошибки двора, которых нет у общего [`ActionError`], сведены к нему: нет книг — `NoBooks`,
 /// нет очков навыка — `NothingToDo`, навык на максимуме — `MaxLevel`.
 impl SimWorld {
-    fn court_event(&mut self, e: CourtEvent) {
+    pub(crate) fn court_event(&mut self, e: CourtEvent) {
         self.events.push(SimEvent::Court(e));
     }
 
@@ -446,7 +448,7 @@ impl SimWorld {
     }
 
     /// Снять со всех поручений в своей державе: наместничество, торговые пути.
-    fn release_duties(&mut self, k: usize, id: KnightId) {
+    pub(crate) fn release_duties(&mut self, k: usize, id: KnightId) {
         self.kingdoms[k].routes.retain(|r| r.merchant != id);
         for p in &mut self.provinces {
             if p.owner == Some(k) && p.governor == Some(id) {
@@ -505,7 +507,7 @@ impl SimWorld {
     }
 
     /// Убрать следы рыцаря при чужих дворах: очередь лазутчиков, личина, место в чужой тюрьме.
-    fn leave_abroad(&mut self, k: usize, id: KnightId) {
+    pub(crate) fn leave_abroad(&mut self, k: usize, id: KnightId) {
         let Some(kn) = self.kingdoms[k].court.get(id) else {
             return;
         };
@@ -715,7 +717,7 @@ impl SimWorld {
     }
 
     /// Пойманный шпион в тюрьму `k` (или смерть, если мест нет).
-    fn jail_spy(
+    pub(crate) fn jail_spy(
         &mut self,
         t: &SimTables,
         k: usize,
@@ -832,7 +834,7 @@ impl SimWorld {
     }
 
     /// Отпустить пленника `pi` из тюрьмы `k` домой (хозяин жив — его рыцарь снова при дворе).
-    fn release_prisoner(&mut self, k: usize, pi: usize) -> Prisoner {
+    pub(crate) fn release_prisoner(&mut self, k: usize, pi: usize) -> Prisoner {
         let p = self.kingdoms[k].court.prisoners.remove(pi);
         if let Some((owner, id)) = p.origin
             && let Some(kn) = self.kingdoms[owner].court.get_mut(id)

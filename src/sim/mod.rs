@@ -24,6 +24,8 @@
 //!   договоров, подарки, мир и дань, вассалы, Сила (`KPD*`, `Power*`), правители ИИ (`docs/SIM-DIPLOMACY.md`);
 //! * [`events`], [`events_quests`], [`events_unite`], [`events_rel`], [`events_text`] — события Q20: планировщик,
 //!   13 квестов, 16 unite, минимальные отношения (`docs/EVENTS.md`).
+//! * [`spies`], [`spies_world`], [`spies_ai`] — миссии шпионов Q13: 20 миссий, поимка, пытка и выкуп по
+//!   замерам Q23e, ИИ-сторона (`docs/SIM-SPIES.md`).
 
 pub mod clock;
 pub mod court;
@@ -48,6 +50,9 @@ pub mod knights_world;
 pub mod power;
 pub mod rng;
 pub mod save;
+pub mod spies;
+pub mod spies_ai;
+pub mod spies_world;
 pub mod tables;
 pub mod town;
 pub mod treasury;
@@ -70,6 +75,8 @@ mod family_tests;
 mod knights_tests;
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod spies_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

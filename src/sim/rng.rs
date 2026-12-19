@@ -23,6 +23,8 @@ pub enum Stream {
     Family = 9,
     /// Дипломатия: правители, ходы ИИ (Q11).
     Diplomacy = 10,
+    /// Шпионы: миссии, пытки, ИИ-проверки миссий и пленников (Q13).
+    SpyMissions = 13,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

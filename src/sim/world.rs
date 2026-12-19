@@ -167,6 +167,8 @@ pub enum SimEvent {
     Court(super::knights_world::CourtEvent),
     /// Королевская семья (Q10): рождения, браки, смерть короля и наследование, претензии.
     Family(super::family::FamilyEvent),
+    /// Шпионы (Q13): миссии, мятежи армий, марионетки.
+    Spy(super::spies_world::SpyEvent),
 }
 
 /// Почему действие не выполнено.
@@ -229,6 +231,9 @@ pub struct SimWorld {
     /// Дипломатия Q11: отношения, договоры и сроки, правители, слухи ([`super::diplomacy`]).
     #[serde(default)]
     pub diplomacy: super::diplomacy::Diplomacy,
+    /// Шпионская служба Q13: готовность, таймеры ИИ, пытки, журнал ([`super::spies`]).
+    #[serde(default)]
+    pub spies: super::spies::SpyBook,
     /// Не сохраняется: события такта забирает UI (`take_events`).
     #[serde(skip)]
     pub events: Vec<SimEvent>,
@@ -339,6 +344,7 @@ impl SimWorld {
             wars: BTreeSet::new(),
             trade_agreements: BTreeSet::new(),
             diplomacy: Default::default(),
+            spies: Default::default(),
             events: Vec::new(),
         };
         w.refresh(t);
