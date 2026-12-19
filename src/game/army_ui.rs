@@ -142,6 +142,10 @@ struct ArmyTipBack;
 
 pub struct ArmyUiPlugin;
 
+/// Системы панели армии (после них — панель боя Q15, `battle_ui.rs`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArmyUiSet;
+
 impl Plugin for ArmyUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SelectedArmy>()
@@ -164,6 +168,7 @@ impl Plugin for ArmyUiPlugin {
                     army_tooltip,
                 )
                     .chain()
+                    .in_set(ArmyUiSet)
                     .after(super::ui::ui_clicks),
             );
     }
@@ -342,6 +347,8 @@ fn auto_armies(
         }
     }
     w.refresh_army_bonuses(&kt);
+    // Q15: снимки боевых навыков маршалов и отложенный опыт маршалам после боёв
+    w.refresh_battle_edges(&kt);
     if changed {
         world.set_changed();
     }

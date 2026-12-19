@@ -1758,6 +1758,11 @@ impl SimWorld {
     /// `ArmyRules::auto_resolve_ms`).
     fn battles_step(&mut self, t: &SimTables) {
         let now = self.armies.time_ms;
+        let live = self.combat.rules.live;
+        if live {
+            // Q15: забыть бои, которые закрылись мимо боя (отступление, приказ), и довести подкрепления
+            self.combat_gc();
+        }
         let ids: Vec<BattleId> = self.armies.battles.keys().copied().collect();
         for id in ids {
             let Some(b) = self.armies.battles.get(&id) else {
@@ -1794,14 +1799,21 @@ impl SimWorld {
                         battle: id,
                         province,
                     }));
-                    if self.armies.rules.auto_resolve_ms.is_some() {
+                    if self.armies.rules.auto_resolve_ms.is_some() && !live {
                         // до Q17: город сдаётся сразу, как кончился запас
                         let _ = self.finish_battle(t, id, Side::Attacker, &[]);
                     }
                 }
+                if live {
+                    // Q15: голод гарнизона, отсчёт `SiegeEnd*`, сдача города
+                    self.combat_siege_step(t, id);
+                }
                 continue;
             }
-            if let Some(after) = self.armies.rules.auto_resolve_ms
+            if live {
+                // Q15: живой бой вместо заглушки
+                self.combat_step(t, id);
+            } else if let Some(after) = self.armies.rules.auto_resolve_ms
                 && now >= b.started_ms + after
             {
                 let _ = self.stub_resolve(t, id);

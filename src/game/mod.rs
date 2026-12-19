@@ -6,6 +6,7 @@ pub mod army;
 pub mod army_map;
 pub mod army_ui;
 pub mod assets;
+pub mod battle_ui;
 pub mod campaign;
 pub mod court;
 pub mod diplomacy;
@@ -58,6 +59,8 @@ impl Plugin for KohPlugin {
             .add_plugins(events::EventsPlugin)
             // армии на карте: граф, фигуры, панель армии и найм (Q14)
             .add_plugins(army_ui::ArmyUiPlugin)
+            // бой на карте: панель, табличка исхода, вести, знаки боёв, Shift+B (Q15)
+            .add_plugins(battle_ui::BattleUiPlugin)
             .add_plugins(ai::AiPlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))

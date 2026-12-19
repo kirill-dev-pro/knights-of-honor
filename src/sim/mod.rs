@@ -24,6 +24,8 @@
 //!   договоров, подарки, мир и дань, вассалы, Сила (`KPD*`, `Power*`), правители ИИ (`docs/SIM-DIPLOMACY.md`);
 //! * [`army`], [`army_map`], [`army_world`] — армии Q14: состав, найм, гарнизоны, обоз, приказы, наёмники,
 //!   точки входа боя (`docs/ARMY.md`);
+//! * [`battle`], [`battle_world`] — авторасчёт боя Q15: формула убийства, `bonuses.ini`, мораль 0–10, бегство и
+//!   сдача, судьбы маршалов, опыт отрядов, подкрепления и отступление (`docs/BATTLE.md`);
 //! * [`ai`], [`ai_eval`], [`ai_econ`], [`ai_military`] — ИИ королевств Q21: оценка провинций, экономический и
 //!   военный ходы по `difficulty.in2`, найм, стройка по `ai_build.in2`, армии и вторжения, война и мир
 //!   (`docs/SIM-AI.md`);
@@ -43,6 +45,8 @@ pub mod ai_military;
 pub mod army;
 pub mod army_map;
 pub mod army_world;
+pub mod battle;
+pub mod battle_world;
 pub mod clock;
 pub mod court;
 pub mod diplomacy;
@@ -89,6 +93,8 @@ pub use world::{ActionError, SimEvent, SimWorld};
 mod ai_tests;
 #[cfg(test)]
 mod army_tests;
+#[cfg(test)]
+mod battle_tests;
 #[cfg(test)]
 mod diplomacy_tests;
 #[cfg(test)]
