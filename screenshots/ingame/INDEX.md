@@ -9,11 +9,13 @@ Campaign shots (22–67) are one game: **England, Высокое Среднев�
 
 Q23b (2026-12-19, calibration runs) added 76–96: two fresh campaigns (Serbia on high difficulty, Wales on low) and a continuation of «231» saved as «232»/«233» in the guest; see the last section and `docs/calibration.md`.
 
+Q23c (2026-12-19, calibration-2) added 120–122 and the branch «234»; its answers come mostly from the exe (`docs/calibration/exe-notes.md`).
+
 The checklist is the table «Каждый экран игры» in `reports/Разбор Knights of Honor.md`. Not captured: Emperor election (needs a long game), Rumours («Ценные слухи», need a spy), the marshal skill tooltip with skills (the marshal had none yet), a strategic-map siege (only its assault prompt, `92`, from Q23b), GameSpy / TCP-IP lobbies (no server; the LAN path is shown).
 
 `_mod-a/` — 26 earlier shots of the same screens taken by mistake on **mod «А»** (the repack's `Knights Of Honor/` folder with loose `defs/`): kept only for comparison (e.g. Bordeaux shows Fish only there, Barracks/Palisade costs differ). Do not use them as vanilla reference.
 
-Total: 107 files here (00–75 from Q23a, 76–96 from Q23b) + 26 in `_mod-a/`. The PNG/JPGs are git-ignored (`screenshots/*`); only this INDEX is tracked.
+Total: 110 files here (00–75 from Q23a, 76–96 from Q23b, 120–122 from Q23c) + 26 in `_mod-a/`. The PNG/JPGs are git-ignored (`screenshots/*`); only this INDEX is tracked.
 
 ## Front end
 
@@ -165,3 +167,13 @@ Three campaigns, all Высокое Средневековье, vanilla 1.05. «
 | `94_king-died_no-heir_knight-usurps-throne.png` | «король Англии умер!»: Ричард I «был заколот во сне»; no lawful heir, so граф Джехан seized the throne | At 1:22 game time; `events.htm` says only «умер от старости» |
 | `95_numpad-multiply_resets-speed-to-1.0.png` | Stacked labels «Скорость: 2.0 / 4.0 / 8.0 / 1.0»: three Numpad + then Numpad * | Numpad * resets speed to 1.0 (Q14) |
 | `96_spy-tooltip_still-infiltrating-aragon.png` | Spy tooltip: «Ваш шпион, граф Тевенин, пытается устроиться при дворе Арагона» | Still infiltrating after the 8× run (Q8) |
+
+## Calibration-2 (Q23c)
+
+Same VM and build. `KoH.exe` was started again, so `logs\events.htm` restarted (copy: `docs/calibration/events/04_q23c-quickbattle-232.htm`). Branch «234» (`save_4.save`) = «232» + two peasant units hired for marshal Jehan at Bordeaux. Most Q23c answers come from the exe, not from frames: see `docs/calibration/exe-notes.md`.
+
+| File | Shows | Notes |
+|---|---|---|
+| `120_quick-battle_town-assault_wall-tower-hp-bar.png` | Quick battle «Штурм города» → «Городские бои (преимущество)», 11 vs 9 units: a round wall tower with its HP bar, the wall and red defenders behind it; our Knights selected (unit card «Рыцари» bottom-left) | Towers and walls have HP bars on the battle map (Q19). The two battle types in the menu are «Битва на открытой местности» and «Штурм города»; armies are random («равны по силам»), so the kill formula was taken from the exe, not from controlled battles (Q1) |
+| `121_numpad-multiply_toggles-speed-10.0.png` | Esc menu over the map, label «Скорость: 10.0» top-left after one Numpad * at speed 1.0 | Numpad * toggles 1.0 ↔ 10.0, it is not only a reset (Q14; compare `95`). Converted from a JPEG grab, not lossless |
+| `122_handover_save-234_paused-speed-1.0.png` | Hand-off state: Esc menu, «ПАУЗА», «Скорость: 1.0», marshal Jehan with two peasant units, treasury 8449 (+41) | VM left like this after Q23c |
