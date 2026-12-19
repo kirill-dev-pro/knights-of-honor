@@ -444,7 +444,10 @@ pub fn sync_armies(
         } else {
             (a.idle_rows, IDLE_FPS, a.walk_rows)
         };
-        let frame = ((t_now * fps) as u32 + e.to_bits() as u32) % rows.max(1);
+        // фаза анимации своя у каждой фигуры: `index()` + wrapping — иначе переполнение
+        // (у Bevy нижние биты сущности не обязаны быть малыми, а паника здесь убивала
+        // обновление Transform — фигурки замерали на месте)
+        let frame = ((t_now * fps) as u32).wrapping_add(e.index().index()) % rows.max(1);
         let index = ((row0 + frame) * a.dirs + f.dir as u32) as usize;
         if let Some(atlas) = sprite.texture_atlas.as_mut() {
             atlas.index = index;
@@ -482,7 +485,8 @@ pub fn sync_armies(
             // локальные оси фигуры: y вверх; глубина — ниже на экране ближе
             st.translation =
                 Vec3::new(off.x, -off.y, (depth(f.pos + off) - depth(f.pos)) * Z_DEPTH);
-            let frame = ((t_now * fps) as u32 + sq.0 as u32 * 3) % rows.max(1);
+            let frame =
+                ((t_now * fps) as u32).wrapping_add((sq.0 as u32).wrapping_mul(3)) % rows.max(1);
             if let Some(atlas) = ss.texture_atlas.as_mut() {
                 atlas.index = ((row0 + frame) * a.dirs + f.dir as u32) as usize;
             }
