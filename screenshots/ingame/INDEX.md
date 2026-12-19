@@ -7,11 +7,13 @@ All on-screen text is Russian (the localisation by «Новый Диск»), unl
 
 Campaign shots (22–67) are one game: **England, Высокое Средневековье (1200 era), medium difficulty**, king Ричард I, start in Bordeaux / Аквитания. The save is `save\1\save_1.save` named «231» in the guest (`%APPDATA%\Black Sea Studios\Knights Of Honor\`); it was overwritten right before shot 68.
 
-The checklist is the table «Каждый экран игры» in `reports/Разбор Knights of Honor.md`. Not captured: Emperor election (needs a long game), Rumours («Ценные слухи», need a spy), the marshal skill tooltip with skills (the marshal had none yet), a strategic-map siege, GameSpy / TCP-IP lobbies (no server; the LAN path is shown).
+Q23b (2026-12-19, calibration runs) added 76–96: two fresh campaigns (Serbia on high difficulty, Wales on low) and a continuation of «231» saved as «232»/«233» in the guest; see the last section and `docs/calibration.md`.
+
+The checklist is the table «Каждый экран игры» in `reports/Разбор Knights of Honor.md`. Not captured: Emperor election (needs a long game), Rumours («Ценные слухи», need a spy), the marshal skill tooltip with skills (the marshal had none yet), a strategic-map siege (only its assault prompt, `92`, from Q23b), GameSpy / TCP-IP lobbies (no server; the LAN path is shown).
 
 `_mod-a/` — 26 earlier shots of the same screens taken by mistake on **mod «А»** (the repack's `Knights Of Honor/` folder with loose `defs/`): kept only for comparison (e.g. Bordeaux shows Fish only there, Barracks/Palisade costs differ). Do not use them as vanilla reference.
 
-Total: 86 files here + 26 in `_mod-a/`. The PNG/JPGs are git-ignored (`screenshots/*`); only this INDEX is tracked.
+Total: 107 files here (00–75 from Q23a, 76–96 from Q23b) + 26 in `_mod-a/`. The PNG/JPGs are git-ignored (`screenshots/*`); only this INDEX is tracked.
 
 ## Front end
 
@@ -135,3 +137,31 @@ Total: 86 files here + 26 in `_mod-a/`. The PNG/JPGs are git-ignored (`screensho
 | `68_game-outcome_retirement.png` | «Сложить корону» → «Отставка!» painting: «Вы покидаете нас, мой господин? Что же, идите. Мы будем ждать вашего возвращения.», Далее… | |
 | `69_game-scoring_rule-statistics_kingdom-power.png` | «Статистика правления — Сила державы»: Германия 404, Англия 218, Египет 183, Франция 166… with 7 filter medallions | Game Scoring screen |
 | `70_game-scoring_richest-kingdoms.png` | «Самые богатые державы»: Англия 6578, Арагон 1956, Генуя 1284, Дания 1026… | AI treasuries are small next to the player's |
+
+## Calibration runs (Q23b)
+
+Three campaigns, all Высокое Средневековье, vanilla 1.05. «Serbia» = a new game on **high** difficulty (start #2), «Wales» = a new game on **low** difficulty (start #3), «England» = save «231» (medium) continued; the branch is saved as «232» (`save_2.save`, 3 marshals, 2 merchants, a spy, king as marshal) and «233» (`save_3.save`, after the 8× run, new king).
+
+| File | Shows | Notes |
+|---|---|---|
+| `76_serbia-hard_F6_balance_orthodox-10pct_vassal-tribute.png` | Serbia (a vassal at start) F6: Дань с городов 5, «Религия (+10%)» –, income 5; expense «Вассальные подношения» 2 | Orthodox dependent = +10 % (calibration Q6); tribute 2 = floor(5 / 2) |
+| `77_political-view_feature-filter_salt_start2-serbia.png` | Salt filter, start #2: Аквитания, Прованс, Андалусия/Толедо area green; Анжу and Lisbon not | Compare `59`, `82` — layout differs per game (Q12) |
+| `78_strategic-view_game-speed-2.0_numpad-plus.png` | Label «Скорость: 2.0» top-left after Numpad + | Steps 0.5 / 1 / 2 / 4 / 8 (Q14) |
+| `79_game-outcome_kingdom-destroyed_serbia-hard.png` | «Поражение!» — Serbia destroyed by Hungary at 0:11.42 game time | End-of-game screen for a lost kingdom |
+| `80_wales-easy_F6_balance_vassal-tribute-50pct.png` | Wales (England's vassal) F6: Дань с городов 2, Бонусы короля 3, Религия 1, income 6; «Вассальные подношения» 3 | Tribute = 50 % of gross income (Q6) |
+| `81_wales-easy_F5_llywelyn-ii_economy-3star.png` | F5 royal family: Llywelyn II, Экономика 3★ | King bonus 3 = 1 town × 3 (Q18) |
+| `82_political-view_feature-filter_salt_start3-wales.png` | Salt filter, start #3: Бретань, Анжу, Аквитания, Кастилия, Пфальц, Мекленбург, Манстер | Third different layout (Q12) |
+| `83_england-medium_F6_balance_inflation-8pct_2-marshals.png` | England F6, treasury 7163: income 66 (Налоги 2, Дань с городов 21, Вассальные подношения 12, Бонусы короля 16, Религия 15); expenses Отчисления полководцам 30, «Инфляция (8%)» 5; balance 31 | Inflation check point A: floor(100·7163/13200) = 54 → (54−50)·2 = 8 % |
+| `84_england-medium_F6_3-marshals-wages-50_inflation-0.png` | After hiring a 3rd marshal: Отчисления полководцам 50; «Инфляция (0%)» at treasury 6395; balance 16 | Wage ladder 10 → 30 → 50 is cumulative (Q4) |
+| `85_england-medium_F6_2-merchants-at-court_no-wage-line.png` | Two merchants hired: no new expense line, marshal wages still 50 | Merchants pay no wage (Q4) |
+| `86_merchant_trade-partner-list_profit-aragon6-germany11-france11.png` | Merchant level 0 → «Торговать с…» list with expected profit: Арагон 6, Германия 11, Франция 11 | Q3 |
+| `87_england-medium_F6_trade-routes-11-germany_religion-18.png` | Merchant 1 in Germany: Торговые маршруты 11; religion 18 (base 62) | Religion bonus counts trade (Q3) |
+| `88_england-medium_F6_trade-17-germany11-aragon6_religion-20.png` | Merchant 2 in Aragon: Торговые маршруты 17 = 11 + 6; religion 20 (base 68) | Trade is the sum of the list values; still no merchant wage |
+| `89_town-window_force-build-tooltip_stable-14880-at-4of500.png` | «Форсировать строительство» tooltip: Конюшня (2000 gold + 500 hammers) at 4/500 → 14880 | = 30 × 496; the building's gold price is not in the formula (Q15) |
+| `90_england-medium_F6_king-as-marshal-no-extra-wage_trade-18.png` | King Richard I appointed marshal: Отчисления полководцам stays 50; trade 18 | The king is not counted in the marshal ladder |
+| `91_england-medium_F6_spy-wage-10_separate-ladder.png` | One spy hired: new line «Отчисления шпионам» 10 | Separate ladder = `UpkeepSpy1` (Q8) |
+| `92_assault-scroll_enemy-storms-mercia.png` | «Штурм в Мерсии»: «Господин! Враг штурмует город. Прикажете приступить к обороне?» — Где? / Оборонять / За мной! | Strategic-map siege, the assault prompt (Q19); used as the auto-defend template |
+| `93_england-medium_F6_inflation-26pct_7-towns-king-bonus-14.png` | After losing Mercia, treasury 8423: income 66 (Налоги 2, Дань с городов 17, Торговые маршруты 18, Бонусы короля 14, Религия 15); expenses полководцам 50, шпионам 10, «Инфляция (26%)» 17; balance −11 | Inflation point B: floor(100·8423/13200) = 63 → 26 %; king bonus 14 = 7 towns × 2★ (Q18) |
+| `94_king-died_no-heir_knight-usurps-throne.png` | «король Англии умер!»: Ричард I «был заколот во сне»; no lawful heir, so граф Джехан seized the throne | At 1:22 game time; `events.htm` says only «умер от старости» |
+| `95_numpad-multiply_resets-speed-to-1.0.png` | Stacked labels «Скорость: 2.0 / 4.0 / 8.0 / 1.0»: three Numpad + then Numpad * | Numpad * resets speed to 1.0 (Q14) |
+| `96_spy-tooltip_still-infiltrating-aragon.png` | Spy tooltip: «Ваш шпион, граф Тевенин, пытается устроиться при дворе Арагона» | Still infiltrating after the 8× run (Q8) |
