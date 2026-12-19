@@ -1,0 +1,227 @@
+//! Граф карты для армий (Q14): из соседства политкарты и сеток `.dt` стратегической карты строит
+//! [`ArmyMap`] ядра и ставит его в мир (каждый раз, когда у мира графа нет: новая партия, загрузка).
+//!
+//! * точка стоянки — у ворот замка: `castle_pt × 16 + 8` и на 178 мировых px ниже (страт-px 100,
+//!   как у заглушки Q3b и на скриншоте 22);
+//! * переход между соседями — отрезок «замок → замок», по нему шаг в 16 px:
+//!   * **горы** (флаг `MOUNTAIN_LINKS`): ≥ 60 % точек на скальных / снежных текстурах — переход
+//!     непроходим (армия идёт в обход; отчёт §«Армия»: «горы непроходимы»);
+//!   * **большая река** (флаг `RIVER_BIG`): отрезок пересекает клетку `wrivers` medium / forks
+//!     (тайлы 17…52; thin 1…16 — броды) — переход `River`, враг на том берегу даёт бой на переправе;
+//! * побережье — провинция, у которой есть клетка `wshores` (клетка 64 px) в пределах соседних 16-px
+//!   клеток суши;
+//! * местность провинции (для типа боя) — по текстурам и деревьям в квадрате 41 × 41 клетки у замка.
+
+use bevy::prelude::*;
+
+use super::load::{GameData, Politmap};
+use super::sim::SimWorldRes;
+use super::strat::StratWorld;
+use crate::data::politmap::ProvinceId;
+use crate::data::strat::StratDefs;
+use crate::data::worldmap::{CELL_PX, CELLS, WorldGrids};
+use crate::sim::army::Terrain;
+use crate::sim::army_map::{ArmyMap, LinkKind};
+use crate::view::strat::castle_world;
+
+/// Смещение стоянки от точки замка, мировые px (страт-px 100 × 16 / 9).
+pub const CAMP_DY: f32 = 178.0;
+/// Доля скальных точек отрезка, с которой переход — горы.
+const MOUNTAIN_SHARE_PCT: usize = 60;
+/// Тайлы `wrivers` больших рек (medium 17…28, forks 29…52).
+const RIVER_BIG: std::ops::RangeInclusive<u8> = 17..=52;
+
+/// Готовый граф (строится один раз на карту).
+#[derive(Resource, Clone)]
+pub struct ArmyMapRes(pub ArmyMap);
+
+/// Номера скальных и снежных текстур (`strat.json` `terrain[].name`).
+fn rock_textures(defs: &StratDefs) -> Vec<u8> {
+    defs.terrain
+        .iter()
+        .filter(|(_, t)| {
+            let n = t.name.to_ascii_lowercase();
+            (n.contains("rock") && !n.contains("grass")) || n.starts_with("snow")
+        })
+        .filter_map(|(k, _)| k.parse().ok())
+        .collect()
+}
+
+/// Точка стоянки у замка (мировые px).
+pub fn camp_world(data: &GameData, id: ProvinceId) -> Option<Vec2> {
+    data.world
+        .province(id)
+        .map(|p| castle_world(p.castle_pt) + Vec2::new(0.0, CAMP_DY))
+}
+
+/// Граф армий по данным карты.
+pub fn build(data: &GameData, pm: &Politmap, grids: &WorldGrids, defs: &StratDefs) -> ArmyMap {
+    let n = pm.adjacency.len();
+    let camps: Vec<Option<[i64; 2]>> = (0..n)
+        .map(|i| camp_world(data, i as ProvinceId).map(|v| [v.x as i64, v.y as i64]))
+        .collect();
+    let castles: Vec<Option<Vec2>> = (0..n)
+        .map(|i| {
+            data.world
+                .province(i as ProvinceId)
+                .map(|p| castle_world(p.castle_pt))
+        })
+        .collect();
+    let mut map = ArmyMap::from_points(&pm.adjacency, &camps);
+    let rock = rock_textures(defs);
+    for (a, nb) in pm.adjacency.iter().enumerate() {
+        for &b in nb {
+            if (b as usize) <= a {
+                continue;
+            }
+            let (Some(pa), Some(pb)) = (castles[a], castles.get(b as usize).copied().flatten())
+            else {
+                continue;
+            };
+            let kind = link_kind(grids, &rock, pa, pb);
+            if kind != LinkKind::Land {
+                map.set_link(a as ProvinceId, b, kind);
+            }
+        }
+    }
+    // побережье: клетки берега (64 px) → провинции суши под ними и рядом
+    let side = grids.shores.side;
+    for sy in 0..side {
+        for sx in 0..side {
+            if grids.shores.get(sx, sy) == 0 {
+                continue;
+            }
+            for dy in -1..5i64 {
+                for dx in -1..5i64 {
+                    let (cx, cy) = (sx as i64 * 4 + dx, sy as i64 * 4 + dy);
+                    if let Some(p) = grids.realms.province(cx, cy)
+                        && let Some(c) = map.coastal.get_mut(p as usize)
+                    {
+                        *c = true;
+                    }
+                }
+            }
+        }
+    }
+    for (p, castle) in castles.iter().enumerate() {
+        if let Some(c) = castle {
+            map.terrain[p] = terrain_at(grids, &rock, *c);
+        }
+    }
+    map
+}
+
+/// Тип перехода по отрезку между замками.
+fn link_kind(grids: &WorldGrids, rock: &[u8], a: Vec2, b: Vec2) -> LinkKind {
+    let len = (b - a).length();
+    let steps = ((len / CELL_PX as f32) as usize).max(1);
+    let mut rocky = 0;
+    let mut big_river = false;
+    for i in 0..=steps {
+        let p = a + (b - a) * (i as f32 / steps as f32);
+        let (vx, vy) = (
+            (p.x / CELL_PX as f32).round() as usize,
+            (p.y / CELL_PX as f32).round() as usize,
+        );
+        if rock.contains(&grids.textures.get(vx, vy)) {
+            rocky += 1;
+        }
+        let r = grids
+            .rivers
+            .get((p.x / 64.0) as usize, (p.y / 64.0) as usize);
+        if RIVER_BIG.contains(&r) {
+            big_river = true;
+        }
+    }
+    if rocky * 100 >= (steps + 1) * MOUNTAIN_SHARE_PCT {
+        LinkKind::Mountain
+    } else if big_river {
+        LinkKind::River
+    } else {
+        LinkKind::Land
+    }
+}
+
+/// Местность у замка: скалы → горы, лес (деревья в ≥ 30 % клеток) → лес, иначе равнина.
+fn terrain_at(grids: &WorldGrids, rock: &[u8], c: Vec2) -> Terrain {
+    let (cx, cy) = ((c.x / CELL_PX as f32) as i64, (c.y / CELL_PX as f32) as i64);
+    let (mut rocky, mut trees, mut all) = (0, 0, 0);
+    for dy in -20..=20i64 {
+        for dx in -20..=20i64 {
+            let (x, y) = (cx + dx, cy + dy);
+            if x < 0 || y < 0 || x >= CELLS as i64 || y >= CELLS as i64 {
+                continue;
+            }
+            all += 1;
+            if rock.contains(&grids.textures.get(x as usize, y as usize)) {
+                rocky += 1;
+            }
+            if grids.trees.get(x as usize, y as usize) != 0 {
+                trees += 1;
+            }
+        }
+    }
+    if all == 0 {
+        Terrain::Plain
+    } else if rocky * 100 >= all * 30 {
+        Terrain::Mountains
+    } else if rocky * 100 >= all * 10 {
+        Terrain::Hills
+    } else if trees * 100 >= all * 30 {
+        Terrain::Forest
+    } else {
+        Terrain::Plain
+    }
+}
+
+/// Строит граф, когда готовы данные и стратегическая карта, и ставит его в мир без графа.
+pub fn install_army_map(
+    mut commands: Commands,
+    data: Option<Res<GameData>>,
+    pm: Option<Res<Politmap>>,
+    strat: Option<Res<StratWorld>>,
+    built: Option<Res<ArmyMapRes>>,
+    world: Option<ResMut<SimWorldRes>>,
+) {
+    let Some(mut world) = world else { return };
+    let Some(built) = built else {
+        if let (Some(data), Some(pm), Some(strat)) = (data, pm, strat) {
+            let started = bevy::platform::time::Instant::now();
+            let map = build(&data, &pm, &strat.grids, &strat.defs);
+            let count =
+                |k: LinkKind| map.links.iter().flatten().filter(|l| l.kind == k).count() / 2;
+            info!(
+                "армии: граф карты — {} переходов, рек {}, гор {}, побережий {}, {:.0} мс",
+                map.links.iter().map(Vec::len).sum::<usize>() / 2,
+                count(LinkKind::River),
+                count(LinkKind::Mountain),
+                map.coastal.iter().filter(|&&c| c).count(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            commands.insert_resource(ArmyMapRes(map));
+        }
+        return;
+    };
+    if world.bypass_change_detection().army_map().is_empty() {
+        world.set_army_map(built.0.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rock_textures_from_strat_json() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/web/assets/data/strat.json"
+        ))
+        .unwrap();
+        let defs = StratDefs::from_json(&bytes).unwrap();
+        let mut rock = rock_textures(&defs);
+        rock.sort();
+        // Gray Rock, yellow rock, snow1…6; «… rock grass» — трава с камнями, проходима
+        assert_eq!(rock, vec![13, 17, 51, 52, 53, 54, 55, 56]);
+    }
+}

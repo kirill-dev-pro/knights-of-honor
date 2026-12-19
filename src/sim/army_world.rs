@@ -248,7 +248,18 @@ impl SimWorld {
     ) -> ArmyId {
         self.armies.next_army += 1;
         let id = self.armies.next_army;
-        let pos = self.army_map().camp_of(province).unwrap_or([0, 0]);
+        // вторая и следующие армии у того же замка — рядом, по ±70 px в стороны (чтобы не слиться)
+        let mut pos = self.army_map().camp_of(province).unwrap_or([0, 0]);
+        if pos != [0, 0] {
+            let here = self
+                .armies
+                .armies
+                .values()
+                .filter(|a| a.province == province && !a.is_marching())
+                .count() as i64;
+            let side = if here % 2 == 1 { 1 } else { -1 };
+            pos[0] += side * ((here + 1) / 2) * 70 * MPX;
+        }
         self.armies.armies.insert(
             id,
             Army {

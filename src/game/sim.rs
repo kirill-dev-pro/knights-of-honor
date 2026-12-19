@@ -190,13 +190,9 @@ fn advance_sim(
     }
     // `advance` меняет мир только когда наступил такт — иначе не трогаем `ResMut` (окна перестраиваются по
     // `is_changed`)
+    // `SimWorld::advance` — такты и между ними шаги армий (Q14, 100 игровых мс)
     let w = world.bypass_change_detection();
-    let before = w.clock.ticks;
-    w.clock.advance_real(ms as u64);
-    let ticks = w.clock.ticks - before;
-    for _ in 0..ticks {
-        w.tick(&tables);
-    }
+    let ticks = w.advance(&tables, ms as u64);
     let events = w.take_events();
     let now = w.clock.game_ms;
     if ticks > 0 || !events.is_empty() {

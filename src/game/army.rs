@@ -1,100 +1,97 @@
-//! Армии на стратегической карте — заглушка до Q14 (приказы, скорость, снабжение там).
+//! Армии на стратегической карте (Q14): фигуры армий ядра (`crate::sim::army*`) и ввод.
 //!
 //! Фигура армии — лист `Images/Units/Army/army_walk|idle` (8 сторон из 16, 73 × 73 px), перекрашенный
 //! по карте веса W в рампу `color1` государства; знамя — `Images/Flags/World` (поле `color1`,
-//! фигура `ornament` в `color2`). Армия стоит у замка провинции; поход — по соседним (по суше)
-//! провинциям от замка к замку с интерполяцией. ЛКМ по армии — выбрать, ПКМ по провинции — идти туда.
-//! Для показа по карте ходит армия соседнего государства (дозор по трём своим провинциям).
-
-use std::collections::VecDeque;
+//! фигура `ornament` в `color2`). За маршалом — уменьшенные фигурки по числу отрядов (до 9, строем по
+//! три позади, по направлению похода). Лагеря наёмников — серые фигуры без знамени.
+//!
+//! Позиция — из ядра (мировые px × 1000 → страт-px), между шагами ядра (100 игровых мс) фигура
+//! догоняет её плавно. Направление — `heading` ядра.
+//!
+//! Ввод: Tab — следующая своя армия (выбрать и показать); ЛКМ по фигуре — выбрать (панель армии, [`WinKind::Army`]), ЛКМ мимо — снять выбор;
+//! ПКМ по карте своей выбранной армией — поход в провинцию, ПКМ по чужой армии — атака; после приказа
+//! «Атака» / «Осада» / «Поход» с панели или цифрового блока ПКМ задаёт цель этого приказа.
+//! Цифровой блок (7 поход, 8 стоп, 9 лагерь, 4 укрепиться, 5 атака, 6 осада, 1 на корабль,
+//! 2 высадка, 3 строить корабль) работает, пока выбрана своя армия на стратегическом виде: нажатия
+//! снимаются до `ui::hotkeys`, фильтры политкарты в это время не включаются. Буквенные клавиши
+//! оригинала (W T C F A I O N U) заняты прокруткой карты и окнами ремейка — только кнопки панели.
 
 use bevy::prelude::*;
 
-use super::load::{GameData, Politmap, Session};
+use super::load::{GameData, Session};
 use super::map::{ClickTaken, MapCam};
+use super::sim::{SimTablesRes, SimWorldRes};
 use super::strat::{
     FLAG_FPS, FrameAnim, KingdomArt, StratRoot, StratWorld, Z_DEPTH, Z_OBJECT, anchor, sprite_image,
 };
-use super::ui::UiPointer;
+use super::ui::{OpenWindows, UiPointer, WinKind};
 use crate::data::politmap::ProvinceId;
+use crate::sim::army::{ArmyId, ArmyState, MPX, Order, Target};
+use crate::sim::army_world::ArmyError;
 use crate::view::raster::{Rgba, recolor};
-use crate::view::strat::{
-    castle_world, depth, dir8, lerp_path, path_len, strat_local, world_to_strat,
-};
+use crate::view::strat::{depth, dir8, strat_local, world_to_strat};
 
-/// Скорость похода, страт-px в секунду (заглушка: настоящая — Q14).
-const SPEED: f32 = 90.0;
 /// Кадров в секунду: ходьба (14 кадров) и стоянка (7).
 const WALK_FPS: f32 = 14.0;
 const IDLE_FPS: f32 = 7.0;
-/// Где армия стоит у замка (страт-px от точки замка): чуть ниже ворот, как на скриншоте 22.
-const CAMP_OFFSET: Vec2 = Vec2::new(0.0, 100.0);
 /// Радиус «попадания» по армии, страт-px.
 const PICK_RADIUS: f32 = 30.0;
 const CLICK_SLOP: f32 = 4.0;
+/// Масштаб фигурок отрядов.
+const SQUAD_SCALE: f32 = 0.6;
+/// Дальше этого (страт-px) фигура не догоняет, а прыгает (загрузка, высадка).
+const SNAP: f32 = 400.0;
+/// Рампа лагерей наёмников и мятежников (серая).
+const NEUTRAL_COLOR: u8 = 0;
 
+/// Фигура армии ядра (или лагеря наёмников — `camp`).
 #[derive(Component)]
 pub struct Army {
-    pub kingdom: usize,
-    pub province: ProvinceId,
-    /// Точки пути (страт-px) и провинции, в которые они ведут.
-    pub path: Vec<Vec2>,
-    pub stops: Vec<ProvinceId>,
-    pub travelled: f32,
+    pub id: ArmyId,
+    pub camp: bool,
+    pub kingdom: Option<usize>,
+    /// Где фигура сейчас (страт-px) — догоняет позицию ядра.
     pub pos: Vec2,
     pub dir: u8,
-    /// Дозор: провинции по кругу (армия ИИ для показа).
-    pub patrol: Vec<ProvinceId>,
-    pub anim: f32,
+    pub squads: usize,
 }
 
-/// Выбранная армия.
+/// Фигурка отряда за маршалом.
+#[derive(Component)]
+pub struct SquadFig(usize);
+
+/// Точка пути выбранной армии.
+#[derive(Component)]
+pub struct PathDot;
+
+/// Выбранная армия (id ядра).
 #[derive(Resource, Default)]
-pub struct SelectedArmy(pub Option<Entity>);
+pub struct SelectedArmy(pub Option<ArmyId>);
 
-/// Точка стоянки у замка провинции (страт-px).
-pub fn camp_point(data: &GameData, id: ProvinceId) -> Option<Vec2> {
-    data.world
-        .province(id)
-        .map(|p| world_to_strat(castle_world(p.castle_pt)) + CAMP_OFFSET)
+/// Состояние панели армии: приказ, ждущий цели, выбранный отряд, строка итога.
+#[derive(Resource, Default, Debug)]
+pub struct ArmyUi {
+    pub pending: Option<Order>,
+    /// Выбранный слот: (машина?, номер).
+    pub squad: Option<(bool, usize)>,
+    pub msg: String,
 }
 
-/// Кратчайший путь по соседству провинций (суша), без начальной провинции.
-pub fn land_path(
-    adjacency: &[Vec<ProvinceId>],
-    from: ProvinceId,
-    to: ProvinceId,
-) -> Option<Vec<ProvinceId>> {
-    if from == to {
-        return Some(Vec::new());
-    }
-    let n = adjacency.len();
-    let mut prev = vec![u16::MAX; n];
-    let mut q = VecDeque::from([from]);
-    prev[from as usize] = from as u16;
-    while let Some(p) = q.pop_front() {
-        for &nb in adjacency.get(p as usize).map(Vec::as_slice).unwrap_or(&[]) {
-            if prev[nb as usize] != u16::MAX {
-                continue;
-            }
-            prev[nb as usize] = p as u16;
-            if nb == to {
-                let mut path = vec![to];
-                let mut cur = to;
-                while prev[cur as usize] as ProvinceId != from {
-                    cur = prev[cur as usize] as ProvinceId;
-                    path.push(cur);
-                }
-                path.reverse();
-                return Some(path);
-            }
-            q.push_back(nb);
-        }
-    }
-    None
+/// Позиция ядра (мировые px × 1000) → страт-px.
+pub fn strat_of(pos: [i64; 2]) -> Vec2 {
+    world_to_strat(Vec2::new(
+        pos[0] as f32 / MPX as f32,
+        pos[1] as f32 / MPX as f32,
+    ))
 }
 
-fn kingdom_army_image(
+/// Направление `heading` ядра (мировые оси) → одна из 8 сторон листа.
+fn heading_dir(h: [i64; 2]) -> Option<u8> {
+    let v = world_to_strat(Vec2::new(h[0] as f32, h[1] as f32));
+    (v.length_squared() > 0.0).then(|| dir8(v))
+}
+
+fn army_image(
     images: &mut Assets<Image>,
     sheets: &(Rgba, Rgba),
     ramps: &[Vec<[u8; 3]>],
@@ -104,121 +101,438 @@ fn kingdom_army_image(
     images.add(sprite_image(recolored))
 }
 
-/// Армия игрока у столицы и армия соседа в дозоре — когда стратегическая карта готова.
-#[allow(clippy::too_many_arguments)]
-pub fn spawn_armies(
-    mut commands: Commands,
-    data: Res<GameData>,
-    pm: Res<Politmap>,
-    session: Res<Session>,
-    strat: Res<StratWorld>,
-    mut art: ResMut<KingdomArt>,
-    mut images: ResMut<Assets<Image>>,
-    root: Single<Entity, With<StratRoot>>,
+/// Текст ошибки приказа / найма.
+pub fn err_text(e: &ArmyError) -> String {
+    match e {
+        ArmyError::NoArmy => "Армии нет.".into(),
+        ArmyError::NoProvince => "Нет такой провинции.".into(),
+        ArmyError::NotMarshal => "Нужен маршал.".into(),
+        ArmyError::MarshalBusy => "Маршал уже ведёт армию.".into(),
+        ArmyError::NotOwner => "Это не наша провинция.".into(),
+        ArmyError::ArmyFull => "В армии нет места (9 отрядов).".into(),
+        ArmyError::EnginesFull => "Машин уже 4.".into(),
+        ArmyError::GarrisonFull => "Гарнизон полон (6 отрядов).".into(),
+        ArmyError::EnginesNeedArmy => "Машины — только в армию.".into(),
+        ArmyError::Blocked(_) => "Нельзя нанять: не выполнены требования.".into(),
+        ArmyError::NoGold { need } => format!("Нужно золота: {need}."),
+        ArmyError::NoFood { need } => format!("Нужно еды на складе города: {need}."),
+        ArmyError::NoPeople => "В провинции нет людей.".into(),
+        ArmyError::NotHere => "Армия должна стоять в этом городе.".into(),
+        ArmyError::Busy => "Армия занята.".into(),
+        ArmyError::InBattle => "Армия в бою.".into(),
+        ArmyError::NoPath => "Туда нет пути по суше.".into(),
+        ArmyError::NoPassage => "Чужая земля: проход только на войне.".into(),
+        ArmyError::NeedTactics => "Укрепиться: нужен навык «Тактика».".into(),
+        ArmyError::NeedAdmiral => "Строить корабли: нужен навык «Адмирал».".into(),
+        ArmyError::NeedPort => "Сесть на корабль: нужны пристань или свой корабль.".into(),
+        ArmyError::NotCoastal => "Провинция не у моря.".into(),
+        ArmyError::AtSea => "Армия в море.".into(),
+        ArmyError::NotAtSea => "Армия не в море.".into(),
+        ArmyError::NotHostile => "Это не враг.".into(),
+        ArmyError::NoSquad => "Нет такого отряда.".into(),
+        ArmyError::NothingToDo => "Укажите цель (ПКМ по карте).".into(),
+        ArmyError::NoBattle => "Боя нет.".into(),
+    }
+}
+
+/// Название приказа.
+pub fn order_ru(o: Order) -> &'static str {
+    match o {
+        Order::March => "Поход",
+        Order::Stop => "Стой",
+        Order::Camp => "Лагерь",
+        Order::Fortify => "Укрепиться",
+        Order::Attack => "Атака",
+        Order::Siege => "Осада",
+        Order::BoardShip => "На корабль",
+        Order::Land => "Высадка",
+        Order::BuildShip => "Корабль",
+    }
+}
+
+/// Приказ без цели — сразу; с целью — ждёт ПКМ.
+pub fn give_order(
+    w: &mut crate::sim::SimWorld,
+    t: &crate::sim::SimTables,
+    id: ArmyId,
+    o: Order,
+    ui: &mut ArmyUi,
 ) {
-    let setup = data.world.period(session.period);
-    let Some(player) = session.player else { return };
-    let Some(capital) = setup.kingdoms[player].capital else {
+    if matches!(o, Order::March | Order::Attack | Order::Siege) {
+        ui.pending = Some(o);
+        ui.msg = format!("{}: укажите цель (ПКМ по карте).", order_ru(o));
+        return;
+    }
+    ui.pending = None;
+    ui.msg = match w.order_army(t, id, o, None) {
+        Ok(()) => format!("{}: исполняется.", order_ru(o)),
+        Err(e) => err_text(&e),
+    };
+}
+
+/// Цифровой блок — приказы выбранной своей армии (нажатия снимаются до `ui::hotkeys`).
+pub fn army_keys(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    session: Option<Res<Session>>,
+    tables: Option<Res<SimTablesRes>>,
+    world: Option<ResMut<SimWorldRes>>,
+    selected: Res<SelectedArmy>,
+    mut ui: ResMut<ArmyUi>,
+) {
+    let (Some(session), Some(tables), Some(mut world), Some(id)) =
+        (session, tables, world, selected.0)
+    else {
         return;
     };
-    let art = &mut *art;
-    let Some(sheets) = art.army_sheets.as_ref() else {
-        warn!("армии: нет листа strat/army.png");
+    let w = world.bypass_change_detection();
+    if session.political
+        || w.armies
+            .get(id)
+            .is_none_or(|a| a.owner.is_none() || a.owner != w.player)
+    {
         return;
-    };
-    // сосед: владелец провинции, граничащей с землями игрока, не вассал и не сюзерен
-    let neighbour = setup.kingdoms[player]
-        .provinces
-        .iter()
-        .flat_map(|&p| pm.adjacency.get(p as usize).cloned().unwrap_or_default())
-        .filter_map(|p| setup.owner_index(p))
-        .find(|&k| {
-            k != player
-                && setup.kingdoms[k].suzerain != Some(player)
-                && setup.kingdoms[player].suzerain != Some(k)
-        });
-    let mut todo = vec![(player, capital, Vec::new())];
-    if let Some(n) = neighbour {
-        // дозор — до трёх провинций, связанных по суше (столица и её соседи)
-        let start = setup.kingdoms[n]
-            .capital
-            .unwrap_or(setup.kingdoms[n].provinces[0]);
-        let mut provs = setup.kingdoms[n].provinces.clone();
-        provs.retain(|&p| {
-            p == start
-                || pm
-                    .adjacency
-                    .get(start as usize)
-                    .is_some_and(|a| a.contains(&p))
-        });
-        provs.truncate(3);
-        if provs.len() >= 2 {
-            todo.push((n, start, provs));
+    }
+    const PAD: [(KeyCode, u8); 9] = [
+        (KeyCode::Numpad1, 1),
+        (KeyCode::Numpad2, 2),
+        (KeyCode::Numpad3, 3),
+        (KeyCode::Numpad4, 4),
+        (KeyCode::Numpad5, 5),
+        (KeyCode::Numpad6, 6),
+        (KeyCode::Numpad7, 7),
+        (KeyCode::Numpad8, 8),
+        (KeyCode::Numpad9, 9),
+    ];
+    for (key, n) in PAD {
+        if keys.just_pressed(key) {
+            keys.clear_just_pressed(key);
+            if let Some(o) = Order::from_numpad(n) {
+                give_order(&mut world, &tables, id, o, &mut ui);
+            }
         }
     }
+}
+
+/// Tab — следующая своя армия: выбрать, открыть панель и показать (камера — на армию).
+pub fn army_cycle(
+    keys: Res<ButtonInput<KeyCode>>,
+    session: Option<Res<Session>>,
+    world: Option<Res<SimWorldRes>>,
+    mut cam: ResMut<MapCam>,
+    mut selected: ResMut<SelectedArmy>,
+    mut ui: ResMut<ArmyUi>,
+    mut open: ResMut<OpenWindows>,
+) {
+    if !keys.just_pressed(KeyCode::Tab) {
+        return;
+    }
+    let (Some(session), Some(world)) = (session, world) else {
+        return;
+    };
+    if session.political {
+        return;
+    }
+    let Some(k) = world.player else { return };
+    let own: Vec<_> = world
+        .armies
+        .of_kingdom(k)
+        .filter(|a| a.pos != [0, 0])
+        .map(|a| (a.id, a.pos))
+        .collect();
+    let next = own
+        .iter()
+        .find(|(id, _)| selected.0.is_some_and(|s| *id > s))
+        .or(own.first())
+        .copied();
+    let Some((id, pos)) = next else {
+        ui.msg = "Армий нет: наймите маршала при дворе (K).".into();
+        return;
+    };
+    if selected.0 != Some(id) {
+        ui.pending = None;
+        ui.squad = None;
+        ui.msg.clear();
+    }
+    selected.0 = Some(id);
+    open.open(WinKind::Army);
+    cam.0.center_on(strat_of(pos));
+}
+
+/// Фигуры по армиям и лагерям ядра: новые ставит, лишние убирает, позицию и кадр обновляет.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn sync_armies(
+    mut commands: Commands,
+    time: Res<Time>,
+    data: Option<Res<GameData>>,
+    session: Option<Res<Session>>,
+    strat: Option<Res<StratWorld>>,
+    world: Option<Res<SimWorldRes>>,
+    art: Option<ResMut<KingdomArt>>,
+    mut images: ResMut<Assets<Image>>,
+    root: Option<Single<Entity, With<StratRoot>>>,
+    selected: Res<SelectedArmy>,
+    mut figs: Query<(
+        Entity,
+        &mut Army,
+        &mut Transform,
+        &mut Sprite,
+        Option<&Children>,
+    )>,
+    mut squad_figs: Query<(&SquadFig, &mut Transform, &mut Sprite, &mut Visibility), Without<Army>>,
+    dots: Query<Entity, With<PathDot>>,
+    mut last_path: Local<Vec<[i64; 2]>>,
+) {
+    let (Some(data), Some(session), Some(strat), Some(world), Some(mut art), Some(root)) =
+        (data, session, strat, world, art, root)
+    else {
+        return;
+    };
+    let root = *root;
+    let setup = data.world.period(session.period);
     let a = &strat.defs.army;
-    let f = &strat.defs.flags.army;
-    for (kingdom, at, patrol) in todo {
-        let Some(pos) = camp_point(&data, at) else {
+    let dt = time.delta_secs();
+    let w = &world.0;
+    // что должно быть на карте: (id, лагерь?, держава, позиция, направление, отрядов, идёт?, на море?)
+    struct Want {
+        id: ArmyId,
+        camp: bool,
+        kingdom: Option<usize>,
+        pos: Vec2,
+        dir: Option<u8>,
+        squads: usize,
+        walking: bool,
+        sea: bool,
+        battle: bool,
+    }
+    let mut want: Vec<Want> = w
+        .armies
+        .armies
+        .values()
+        .filter(|x| x.pos != [0, 0])
+        .map(|x| Want {
+            id: x.id,
+            camp: false,
+            kingdom: x.owner,
+            pos: strat_of(x.pos),
+            dir: heading_dir(x.heading),
+            squads: x.squads.len() + x.engines.len(),
+            walking: x.is_marching(),
+            sea: x.at_sea,
+            battle: x.in_battle().is_some(),
+        })
+        .collect();
+    want.extend(w.armies.camps.iter().map(|c| Want {
+        id: c.id,
+        camp: true,
+        kingdom: None,
+        pos: strat_of(c.pos),
+        dir: None,
+        squads: c.squads.len(),
+        walking: false,
+        sea: false,
+        battle: false,
+    }));
+    // лишние фигуры
+    for (e, f, ..) in &figs {
+        if !want.iter().any(|x| x.id == f.id && x.camp == f.camp) {
+            commands.entity(e).despawn();
+        }
+    }
+    let art = &mut *art;
+    for x in &want {
+        if figs
+            .iter()
+            .any(|(_, f, ..)| f.id == x.id && f.camp == x.camp)
+        {
             continue;
+        }
+        let Some(sheets) = art.army_sheets.as_ref() else {
+            return;
         };
-        let color = setup.kingdoms[kingdom].color1;
-        let image = match art.armies.get(&kingdom) {
+        let color = x
+            .kingdom
+            .and_then(|k| setup.kingdoms.get(k))
+            .map_or(NEUTRAL_COLOR, |k| k.color1);
+        let key = x.kingdom.unwrap_or(usize::MAX);
+        let image = match art.armies.get(&key) {
             Some(h) => h.clone(),
             None => {
-                let h = kingdom_army_image(&mut images, sheets, &art.ramps, color);
-                art.armies.insert(kingdom, h.clone());
+                let h = army_image(&mut images, sheets, &art.ramps, color);
+                art.armies.insert(key, h.clone());
                 h
             }
         };
         let layout = art.army_layout.clone().unwrap_or_default();
-        let army = commands
+        let fig = commands
             .spawn((
-                ChildOf(*root),
+                ChildOf(root),
                 Army {
-                    kingdom,
-                    province: at,
-                    path: Vec::new(),
-                    stops: Vec::new(),
-                    travelled: 0.0,
-                    pos,
+                    id: x.id,
+                    camp: x.camp,
+                    kingdom: x.kingdom,
+                    pos: x.pos,
                     dir: 0,
-                    patrol,
-                    anim: 0.0,
+                    squads: 0,
                 },
-                Sprite::from_atlas_image(image, TextureAtlas { layout, index: 0 }),
+                Sprite::from_atlas_image(
+                    image.clone(),
+                    TextureAtlas {
+                        layout: layout.clone(),
+                        index: 0,
+                    },
+                ),
                 anchor(a.origin, [0, 0, a.frame[0], a.frame[1]]),
                 Transform::from_translation(
-                    strat_local(pos).extend(Z_OBJECT + depth(pos) * Z_DEPTH + 0.0002),
+                    strat_local(x.pos).extend(Z_OBJECT + depth(x.pos) * Z_DEPTH + 0.0002),
                 ),
             ))
             .id();
-        if let (Some(banner), Some(layout)) =
-            (art.army_flags.get(&kingdom), art.banner_layout.clone())
-        {
+        for i in 0..crate::sim::army::ARMY_SQUADS {
             commands.spawn((
-                ChildOf(army),
+                ChildOf(fig),
+                SquadFig(i),
+                Sprite::from_atlas_image(
+                    image.clone(),
+                    TextureAtlas {
+                        layout: layout.clone(),
+                        index: 0,
+                    },
+                ),
+                anchor(a.origin, [0, 0, a.frame[0], a.frame[1]]),
+                Transform::from_scale(Vec3::splat(SQUAD_SCALE)),
+                Visibility::Hidden,
+            ));
+        }
+        if let Some(k) = x.kingdom
+            && !x.camp
+            && let (Some(banner), Some(layout)) =
+                (art.army_flags.get(&k), art.banner_layout.clone())
+        {
+            let f = &strat.defs.flags.army;
+            commands.spawn((
+                ChildOf(fig),
                 Sprite::from_atlas_image(banner.clone(), TextureAtlas { layout, index: 0 }),
                 anchor(f.origin, [0, 0, f.frame[0], f.frame[1]]),
                 FrameAnim {
                     frames: f.frames as usize,
                     fps: FLAG_FPS,
-                    phase: kingdom as f32 * 0.13,
+                    phase: k as f32 * 0.13,
                 },
                 // знамя над всадником, чуть сзади
                 Transform::from_xyz(10.0, 14.0, -0.00001),
             ));
         }
     }
-    commands.init_resource::<SelectedArmy>();
-    info!(
-        "армии: игрок {} у столицы, дозор: {}",
-        setup.kingdoms[player].name.ru,
-        neighbour.map_or("—".into(), |n| setup.kingdoms[n].name.ru.clone())
-    );
+    // позиция, кадр, строй отрядов
+    let t_now = time.elapsed_secs();
+    for (e, mut f, mut tf, mut sprite, children) in &mut figs {
+        let Some(x) = want.iter().find(|x| x.id == f.id && x.camp == f.camp) else {
+            continue;
+        };
+        let d = x.pos - f.pos;
+        f.pos = if d.length() > SNAP {
+            x.pos
+        } else {
+            f.pos + d * (dt * 10.0).min(1.0)
+        };
+        if let Some(dir) = x.dir {
+            f.dir = dir;
+        }
+        f.squads = x.squads;
+        let (rows, fps, row0) = if x.walking {
+            (a.walk_rows, WALK_FPS, 0)
+        } else {
+            (a.idle_rows, IDLE_FPS, a.walk_rows)
+        };
+        let frame = ((t_now * fps) as u32 + e.to_bits() as u32) % rows.max(1);
+        let index = ((row0 + frame) * a.dirs + f.dir as u32) as usize;
+        if let Some(atlas) = sprite.texture_atlas.as_mut() {
+            atlas.index = index;
+        }
+        let sel = !f.camp && selected.0 == Some(f.id);
+        sprite.color = if x.battle {
+            Color::srgb(1.35, 0.75, 0.7)
+        } else if x.sea {
+            Color::srgb(0.75, 0.85, 1.3)
+        } else if sel {
+            Color::srgb(1.25, 1.2, 1.0)
+        } else if f.camp {
+            Color::srgb(0.8, 0.8, 0.8)
+        } else {
+            Color::WHITE
+        };
+        tf.translation = strat_local(f.pos).extend(Z_OBJECT + depth(f.pos) * Z_DEPTH + 0.0002);
+        // строй: по три в ряд позади (против направления похода)
+        let fwd = dir_vec(f.dir);
+        let side = Vec2::new(-fwd.y, fwd.x);
+        for c in children
+            .map(|c| c.iter().collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
+            let Ok((sq, mut st, mut ss, mut vis)) = squad_figs.get_mut(c) else {
+                continue;
+            };
+            if sq.0 >= x.squads {
+                vis.set_if_neq(Visibility::Hidden);
+                continue;
+            }
+            vis.set_if_neq(Visibility::Inherited);
+            let (row, col) = ((sq.0 / 3) as f32 + 1.0, (sq.0 % 3) as f32 - 1.0);
+            let off = -fwd * row * 22.0 + side * col * 18.0;
+            // локальные оси фигуры: y вверх; глубина — ниже на экране ближе
+            st.translation =
+                Vec3::new(off.x, -off.y, (depth(f.pos + off) - depth(f.pos)) * Z_DEPTH);
+            let frame = ((t_now * fps) as u32 + sq.0 as u32 * 3) % rows.max(1);
+            if let Some(atlas) = ss.texture_atlas.as_mut() {
+                atlas.index = ((row0 + frame) * a.dirs + f.dir as u32) as usize;
+            }
+            ss.color = sprite.color;
+        }
+    }
+    // путь выбранной армии — точки у замков
+    let path: Vec<[i64; 2]> = selected
+        .0
+        .and_then(|id| w.armies.get(id))
+        .map(|x| x.path.iter().map(|h| h.pt).collect())
+        .unwrap_or_default();
+    if *last_path != path || (path.is_empty() && !dots.is_empty()) {
+        for d in &dots {
+            commands.entity(d).despawn();
+        }
+        for (i, &pt) in path.iter().enumerate() {
+            let s = strat_of(pt);
+            let last = i + 1 == path.len();
+            commands.spawn((
+                ChildOf(root),
+                PathDot,
+                Sprite::from_color(
+                    if last {
+                        Color::srgba(0.95, 0.75, 0.2, 0.95)
+                    } else {
+                        Color::srgba(0.95, 0.9, 0.7, 0.8)
+                    },
+                    Vec2::splat(if last { 22.0 } else { 14.0 }),
+                ),
+                Transform::from_translation(strat_local(s).extend(Z_OBJECT + depth(s) * Z_DEPTH)),
+            ));
+        }
+        *last_path = path;
+    }
 }
 
-/// Выбор армии ЛКМ и поход ПКМ (без сдвига мыши) по провинции под курсором.
+/// Единичный вектор стороны листа (0 — вниз, по часовой… как `dir8`).
+fn dir_vec(dir: u8) -> Vec2 {
+    // dir8 и обратно: перебираем 8 направлений и берём то, что даёт ту же сторону
+    (0..16)
+        .map(|i| {
+            let a = i as f32 * std::f32::consts::TAU / 16.0;
+            Vec2::new(a.cos(), a.sin())
+        })
+        .find(|v| dir8(*v) == dir)
+        .unwrap_or(Vec2::Y)
+}
+
+/// Выбор армии ЛКМ и приказы ПКМ (без сдвига мыши) по карте.
 #[allow(clippy::too_many_arguments)]
 pub fn army_input(
     pointer: Res<UiPointer>,
@@ -226,15 +540,17 @@ pub fn army_input(
     cam: Res<MapCam>,
     session: Option<Res<Session>>,
     strat: Option<Res<StratWorld>>,
-    data: Option<Res<GameData>>,
-    pm: Option<Res<Politmap>>,
-    selected: Option<ResMut<SelectedArmy>>,
+    tables: Option<Res<SimTablesRes>>,
+    world: Option<ResMut<SimWorldRes>>,
+    mut selected: ResMut<SelectedArmy>,
+    mut ui: ResMut<ArmyUi>,
+    mut open: ResMut<OpenWindows>,
     mut taken: ResMut<ClickTaken>,
-    mut armies: Query<(Entity, &mut Army)>,
+    figs: Query<&Army>,
     mut press: Local<[Option<(Vec2, f32)>; 2]>,
 ) {
-    let (Some(session), Some(strat), Some(data), Some(pm), Some(mut selected)) =
-        (session, strat, data, pm, selected)
+    let (Some(session), Some(strat), Some(tables), Some(mut world)) =
+        (session, strat, tables, world)
     else {
         return;
     };
@@ -253,128 +569,103 @@ pub fn army_input(
             *moved = moved.max((v - *start).length());
         }
     }
+    // фигура под курсором: стоит над точкой армии — проверяем область чуть выше неё
+    let pick = |s: Vec2| -> Option<&Army> {
+        figs.iter()
+            .filter(|a| (a.pos - Vec2::new(0.0, 18.0) - s).length() < PICK_RADIUS)
+            .min_by(|a, b| (a.pos - s).length().total_cmp(&(b.pos - s).length()))
+    };
     if buttons.just_released(MouseButton::Left)
         && let Some((v, moved)) = press[0].take()
         && moved < CLICK_SLOP
     {
         let s = cam.0.virtual_to_map(v);
-        // фигура стоит над точкой армии: проверяем область чуть выше неё
-        let hit = armies
-            .iter()
-            .filter(|(_, a)| (a.pos - Vec2::new(0.0, 18.0) - s).length() < PICK_RADIUS)
-            .min_by(|a, b| (a.1.pos - s).length().total_cmp(&(b.1.pos - s).length()))
-            .map(|(e, _)| e);
-        if let Some(e) = hit {
-            selected.0 = Some(e);
-            taken.0 = true;
+        match pick(s) {
+            Some(f) if !f.camp => {
+                if selected.0 != Some(f.id) {
+                    ui.pending = None;
+                    ui.squad = None;
+                    ui.msg.clear();
+                }
+                selected.0 = Some(f.id);
+                open.open(WinKind::Army);
+                taken.0 = true;
+            }
+            _ if selected.0.is_some() => {
+                // щелчок мимо — снять выбор (провинцию выбирает карта)
+                selected.0 = None;
+                ui.pending = None;
+                open.close(WinKind::Army);
+                open.close(WinKind::Recruit);
+            }
+            _ => {}
         }
     }
     if buttons.just_released(MouseButton::Right)
         && let Some((v, moved)) = press[1].take()
         && moved < CLICK_SLOP
-        && let Some(e) = selected.0
-        && let Ok((_, mut army)) = armies.get_mut(e)
-        && let Some(target) = strat.province_at(cam.0.virtual_to_map(v))
+        && let Some(id) = selected.0
     {
-        order_march(&mut army, target, &data, &pm);
-    }
-}
-
-/// Поход в провинцию: по соседям от замка к замку (нет пути по суше — напрямую).
-pub fn order_march(army: &mut Army, target: ProvinceId, data: &GameData, pm: &Politmap) {
-    let from = army
-        .stops
-        .get(army.stops.len().saturating_sub(1))
-        .copied()
-        .unwrap_or(army.province);
-    let hops = land_path(&pm.adjacency, army.province, target)
-        .or_else(|| land_path(&pm.adjacency, from, target))
-        .unwrap_or_else(|| vec![target]);
-    let mut path = vec![army.pos];
-    let mut stops = Vec::new();
-    for p in hops {
-        if let Some(pt) = camp_point(data, p) {
-            path.push(pt);
-            stops.push(p);
+        let w = world.bypass_change_detection();
+        if w.armies
+            .get(id)
+            .is_none_or(|a| a.owner.is_none() || a.owner != w.player)
+        {
+            return;
         }
+        let s = cam.0.virtual_to_map(v);
+        let other = pick(s).filter(|f| !f.camp && f.id != id).map(|f| f.id);
+        let prov: Option<ProvinceId> = strat.province_at(s);
+        let order = ui.pending.take().unwrap_or(Order::March);
+        let target = match (order, other, prov) {
+            (Order::March, _, Some(p)) => Some(Target::Province(p)),
+            (_, Some(o), _) => Some(Target::Army(o)),
+            (Order::Attack, None, Some(p)) => Some(Target::Town(p)),
+            (Order::Siege, None, Some(p)) => Some(Target::Siege(p)),
+            _ => None,
+        };
+        let Some(target) = target else {
+            ui.msg = "Там некуда идти.".into();
+            return;
+        };
+        let order = if matches!(target, Target::Army(_)) {
+            Order::Attack
+        } else {
+            order
+        };
+        ui.msg = match world.order_army(&tables, id, order, Some(target)) {
+            Ok(()) => format!("{}: в путь.", order_ru(order)),
+            Err(e) => err_text(&e),
+        };
     }
-    army.path = path;
-    army.stops = stops;
-    army.travelled = 0.0;
 }
 
-/// Движение по пути, направление и кадр анимации; дозорные армии сами берут следующую цель.
-#[allow(clippy::type_complexity)]
-pub fn move_armies(
-    time: Res<Time>,
-    data: Option<Res<GameData>>,
-    pm: Option<Res<Politmap>>,
-    strat: Option<Res<StratWorld>>,
-    selected: Option<Res<SelectedArmy>>,
-    mut armies: Query<(Entity, &mut Army, &mut Transform, &mut Sprite)>,
+/// Армия выбранной провинции стоит по-прежнему? Снять выбор с исчезнувшей армии.
+pub fn drop_lost_selection(
+    world: Option<Res<SimWorldRes>>,
+    mut selected: ResMut<SelectedArmy>,
+    mut open: ResMut<OpenWindows>,
 ) {
-    let (Some(data), Some(pm), Some(strat)) = (data, pm, strat) else {
+    let (Some(world), Some(id)) = (world, selected.0) else {
         return;
     };
-    let dt = time.delta_secs();
-    let a = &strat.defs.army;
-    for (e, mut army, mut t, mut sprite) in &mut armies {
-        let walking = army.path.len() >= 2;
-        if walking {
-            army.travelled += SPEED * dt;
-            let total = path_len(&army.path);
-            let travelled = army.travelled;
-            let (pos, dir) = lerp_path(&army.path, travelled);
-            army.pos = pos;
-            if dir.length_squared() > 0.0 {
-                army.dir = dir8(dir);
-            }
-            // пройденные замки — армия «в провинции»
-            let mut acc = 0.0;
-            for (i, w) in army.path.clone().windows(2).enumerate() {
-                acc += (w[1] - w[0]).length();
-                if travelled >= acc {
-                    army.province = army.stops[i];
-                }
-            }
-            if travelled >= total {
-                army.path.clear();
-                army.stops.clear();
-                army.anim = 0.0;
-            }
-        } else if !army.patrol.is_empty() {
-            // дозор: постоять у замка и идти к следующей провинции круга
-            army.anim += dt;
-            if army.anim > 3.0 {
-                let i = army
-                    .patrol
-                    .iter()
-                    .position(|&p| p == army.province)
-                    .unwrap_or(0);
-                let next = army.patrol[(i + 1) % army.patrol.len()];
-                order_march(&mut army, next, &data, &pm);
-            }
-        }
-        if walking {
-            army.anim += dt;
-        }
-        let (rows, fps, row0) = if army.path.len() >= 2 {
-            (a.walk_rows, WALK_FPS, 0)
-        } else {
-            (a.idle_rows, IDLE_FPS, a.walk_rows)
-        };
-        let frame = ((time.elapsed_secs() * fps) as u32 + e.to_bits() as u32) % rows.max(1);
-        if let Some(atlas) = sprite.texture_atlas.as_mut() {
-            atlas.index = ((row0 + frame) * a.dirs + army.dir as u32) as usize;
-        }
-        // выбранная армия чуть светлее
-        let sel = selected.as_ref().is_some_and(|s| s.0 == Some(e));
-        sprite.color = if sel {
-            Color::srgb(1.25, 1.2, 1.0)
-        } else {
-            Color::WHITE
-        };
-        t.translation = strat_local(army.pos).extend(Z_OBJECT + depth(army.pos) * Z_DEPTH + 0.0002);
+    if world.armies.get(id).is_none() {
+        selected.0 = None;
+        open.close(WinKind::Army);
+        open.close(WinKind::Recruit);
+    }
+}
+
+/// Состояние армии по-русски.
+pub fn state_ru(s: &ArmyState, at_sea: bool) -> &'static str {
+    match s {
+        _ if at_sea => "В море",
+        ArmyState::Idle => "Стоит",
+        ArmyState::Marching => "В походе",
+        ArmyState::Camping { .. } => "Лагерем",
+        ArmyState::Fortified { .. } => "Укрепилась",
+        ArmyState::BuildingShip { .. } => "Строит корабль",
+        ArmyState::InBattle(_) => "В бою",
     }
 }
 
@@ -383,14 +674,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bfs_over_neighbours() {
-        // 1 — 2 — 3, 4 отдельно
-        let mut adj = vec![Vec::new(); 5];
-        adj[1] = vec![2];
-        adj[2] = vec![1, 3];
-        adj[3] = vec![2];
-        assert_eq!(land_path(&adj, 1, 3), Some(vec![2, 3]));
-        assert_eq!(land_path(&adj, 1, 1), Some(vec![]));
-        assert_eq!(land_path(&adj, 1, 4), None);
+    fn dir_vec_round_trips() {
+        for d in 0..8u8 {
+            let v = dir_vec(d);
+            assert_eq!(dir8(v), d, "сторона {d}");
+        }
+    }
+
+    #[test]
+    fn strat_of_scales_world() {
+        let s = strat_of([1600 * MPX, 1600 * MPX]);
+        assert_eq!(s, Vec2::new(1600.0, 900.0));
     }
 }
