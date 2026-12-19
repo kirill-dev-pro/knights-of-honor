@@ -5,6 +5,7 @@ pub mod army;
 pub mod assets;
 pub mod campaign;
 pub mod court;
+pub mod events;
 pub mod family;
 pub mod front;
 pub mod hud;
@@ -36,10 +37,12 @@ impl Plugin for KohPlugin {
             .add_plugins((sim::SimPlugin, town::TownPlugin))
             // двор (Q9)
             .add_plugins(court::CourtPlugin)
+            // королевская семья: окно F5, претензии, вести (Q10)
+            .add_plugins(family::FamilyPlugin)
             // товары, редкости и преимущества державы (Q8)
             .add_plugins(advantages::AdvantagesPlugin)
-            // семья: таланты, наследование, браки, претензии (Q10)
-            .add_plugins(family::FamilyPlugin)
+            // события: планировщик, свитки, журнал (Q20)
+            .add_plugins(events::EventsPlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())

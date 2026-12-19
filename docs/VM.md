@@ -252,3 +252,14 @@ vmpal exec "$VM" --timeout 24h --cwd 'C:\koh\vanilla' -- cmd.exe /c "set __COMPA
   `vmpal exec "$VM" --admin -- powershell.exe -Command "Add-Content C:\ProgramData\ssh\administrators_authorized_keys '<содержимое ~/.ssh/id_rsa.pub>'"`.
   Чужой ключ оставлен. VM общая: перед ssh проверять, что ключ на месте.
 - **PowerShell по ssh.** `-File` с хвостовым `;` и пути с пробелами (`Black Sea Studios`) в одной строке ssh ломаются на кавычках. Проще положить `.ps1` в `C:\koh` (через `scp`) и запускать его.
+
+### Грабли запуска GUI-игр в госте (peer-оркестратор Dorfromantik, 2026-12-19)
+
+- **GUI-игра, запущенная через `vmpal_exec`, умирает вместе с деревом процессов примерно через 3 с**
+  (job management: cmd-обёртка умирает вместе с игрой, exitcode не пишется). `Start-Process` по ssh
+  выживает, но попадает в headless-сессию (hwnd=0) и виснет на переключении разрешения.
+- **Рабочий путь: `schtasks /create` + `/run`** — запуск в интерактивную сессию, дерево выживает.
+  Так у Dorfromantik; для KoH пока обходился `vmpal_exec` с `__COMPAT_LAYER=16BITCOLOR` — если
+  поймаем ghost-kill, переходить на schtasks.
+- Восстановление фокуса после чужой сессии: AppActivate по имени окна; конвенция `Z:\Agent\notes.md`
+  — дописывать секцию в конец (у dorft-оркестратора она есть: пути установки, реестр, schtasks-таска).

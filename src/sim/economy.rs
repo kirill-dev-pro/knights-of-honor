@@ -49,6 +49,7 @@ pub struct SimConfig {
     pub clergy_base_piety: i64,
     /// Провинция престола православной церкви (Константинополь = `Thrace`): её владелец получает
     /// `OrthodoxHQTotalIncPerc` % базы подчинённых церквей (флаг `ORTHODOX_HQ`).
+    /// В сохранение не пишется: в ремейке одно значение (`Thrace`), при загрузке — оно же.
     #[serde(skip, default = "super::save::orthodox_hq")]
     pub orthodox_hq_province: &'static str,
     /// Ручной подъём уровня города (Q5b, флаг `TOWN_UPGRADE_TIME`). В 1.05 его нет — город растёт сам

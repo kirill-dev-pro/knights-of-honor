@@ -20,10 +20,17 @@
 //! * [`power`] — Сила державы −5…+5;
 //! * [`economy`] — выход провинции и книга баланса;
 //! * [`world`] — [`world::SimWorld`]: состояние кампании, такт, действия;
+//! * [`events`], [`events_quests`], [`events_unite`], [`events_rel`], [`events_text`] — события Q20: планировщик,
+//!   13 квестов, 16 unite, минимальные отношения (`docs/EVENTS.md`).
 
 pub mod clock;
 pub mod court;
 pub mod economy;
+pub mod events;
+pub mod events_quests;
+pub mod events_rel;
+pub mod events_text;
+pub mod events_unite;
 pub mod family;
 pub mod family_world;
 pub mod features;
@@ -49,6 +56,7 @@ pub use tables::{SimSources, SimTables};
 pub use world::{ActionError, SimEvent, SimWorld};
 
 #[cfg(test)]
+mod events_tests;
 #[cfg(test)]
 mod family_tests;
 #[cfg(test)]

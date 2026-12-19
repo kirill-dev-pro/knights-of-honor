@@ -248,6 +248,11 @@ pub fn apply_requests(
     mut open: ResMut<OpenWindows>,
     mut front: ResMut<Front>,
     time: Res<Time<Real>>,
+    // события Q20 (Agent K): планировщик едет в `SaveGame.extras`
+    mut events: (
+        Option<Res<super::events::EventEngineRes>>,
+        Option<ResMut<super::events::EventsLoad>>,
+    ),
 ) {
     if requests.0.is_empty() {
         return;
@@ -305,6 +310,9 @@ pub fn apply_requests(
                     "view".into(),
                     serde_json::to_value(&view).expect("вид сериализуется"),
                 );
+                if let Some(e) = &events.0 {
+                    save.extras.insert(super::events::SAVE_KEY.into(), e.save_value());
+                }
                 let msg = match storage::save(&save, &data) {
                     Ok(slot) => {
                         info!("сохранено в {slot}: {}", save.meta.name);
@@ -341,6 +349,9 @@ pub fn apply_requests(
                         campaign.battle_pause = save.meta.battle_pause;
                         campaign.generation += 1;
                         campaign.pending_view = view;
+                        if let Some(l) = events.1.as_mut() {
+                            l.0 = Some(save.extras.get(super::events::SAVE_KEY).cloned().unwrap_or_default());
+                        }
                         open.0.clear();
                         front.close();
                         if let Some(log) = log.as_mut() {
