@@ -202,7 +202,7 @@ impl SimWorld {
         let mut due = 0;
         for _ in 0..steps {
             w.steps += 1;
-            if r.attrition && w.steps % r.attrition_every.max(1) as u64 == 0 {
+            if r.attrition && w.steps.is_multiple_of(r.attrition_every.max(1) as u64) {
                 due += 1;
             }
         }
