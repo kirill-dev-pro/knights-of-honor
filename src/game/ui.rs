@@ -62,6 +62,8 @@ pub enum WinKind {
     Recruit,
     /// Y / начало выборов: выборы императора (Q19, `elections.rs`).
     Election,
+    /// C: церковь — вера державы, провинции, папа/патриарх, джихад (Q12, `religion.rs`).
+    Religion,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,7 +74,7 @@ enum Slot {
 }
 
 impl WinKind {
-    pub const ALL: [WinKind; 17] = [
+    pub const ALL: [WinKind; 18] = [
         WinKind::Province,
         WinKind::Economy,
         WinKind::Overview,
@@ -90,6 +92,7 @@ impl WinKind {
         WinKind::Army,
         WinKind::Recruit,
         WinKind::Election,
+        WinKind::Religion,
     ];
 
     /// Ключ фона `ui/windows/<key>.png` и раскладки `ui/screens/<key>.in2`.
@@ -104,7 +107,8 @@ impl WinKind {
             | WinKind::Court
             | WinKind::Diplomacy
             | WinKind::Rumors
-            | WinKind::Election => "court",
+            | WinKind::Election
+            | WinKind::Religion => "court",
             WinKind::Menu => "menu",
             WinKind::Town => "buildings",
             WinKind::Legend => "legend",
@@ -296,7 +300,7 @@ pub fn spawn_ui(
     // окна (двор рисует `court::CourtPlugin` — свой фон и `UiWindow`)
     for (i, kind) in WinKind::ALL.into_iter().enumerate() {
         // свои фоны и `UiWindow`: двор — `court.rs`, аудиенция и слухи — `diplomacy.rs`,
-        // армия и найм — `army_ui.rs`, выборы — `elections.rs`
+        // армия и найм — `army_ui.rs`, выборы — `elections.rs`, церковь — `religion.rs`
         if matches!(
             kind,
             WinKind::Court
@@ -305,6 +309,7 @@ pub fn spawn_ui(
                 | WinKind::Army
                 | WinKind::Recruit
                 | WinKind::Election
+                | WinKind::Religion
         ) {
             continue;
         }

@@ -16,6 +16,7 @@ pub mod hud;
 pub mod load;
 pub mod map;
 pub mod polit;
+pub mod religion;
 pub mod screen;
 pub mod sim;
 pub mod start;
@@ -45,6 +46,8 @@ impl Plugin for KohPlugin {
             .add_plugins(diplomacy::DiplomacyPlugin)
             // выборы императора: окно Y, заявка на титул из окна семьи, строка императора (Q19)
             .add_plugins(elections::ElectionsPlugin)
+            // вера: окно «Церковь» (C), религиозный вид Num4 (Q12)
+            .add_plugins(religion::ReligionPlugin)
             // королевская семья: окно F5, претензии, вести (Q10)
             .add_plugins(family::FamilyPlugin)
             // товары, редкости и преимущества державы (Q8)

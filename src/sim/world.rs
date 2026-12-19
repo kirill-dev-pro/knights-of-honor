@@ -169,6 +169,8 @@ pub enum SimEvent {
     Family(super::family::FamilyEvent),
     /// Армии (Q14): поход, бой, голод, наёмники, корабли.
     Army(super::army::ArmyEvent),
+    /// Вера (Q12): обращения, отлучения, папа, походы, автокефалия, джихад.
+    Religion(super::religion::ReligionEvent),
 }
 
 /// Почему действие не выполнено.
@@ -241,6 +243,9 @@ pub struct SimWorld {
     /// Выборы императора Q19: титул, текущие и последние выборы ([`super::elections`]).
     #[serde(default)]
     pub elections: super::elections::Elections,
+    /// Вера Q12: обращения, счета отлучения, папа, походы, патриархи, джихады ([`super::religion`]).
+    #[serde(default)]
+    pub religion: super::religion::Religion,
     /// Не сохраняется: события такта забирает UI (`take_events`).
     #[serde(skip)]
     pub events: Vec<SimEvent>,
@@ -354,6 +359,7 @@ impl SimWorld {
             armies: Default::default(),
             army_map: Default::default(),
             elections: Default::default(),
+            religion: Default::default(),
             events: Vec::new(),
         };
         w.init_garrisons(t, world);
@@ -673,6 +679,10 @@ impl SimWorld {
             pb.religion_pct = rm.piety_pct;
             pb.religion = pb.base() * rm.piety_pct / 100;
             pb.total = pb.base() + pb.religion;
+            // Q12: у язычников благочестия нет, в джихаде приход останавливается
+            if self.piety_stopped(k) {
+                pb.total = 0;
+            }
             let books = books_raw[k] + books_raw[k] * rm.books_pct / 100;
 
             let kd = &mut self.kingdoms[k];
@@ -883,6 +893,8 @@ impl SimWorld {
         self.diplomacy_tick(t);
         // Q19: срок выборов по рейтингу Силы, ожидание игрока
         self.elections_tick(t);
+        // Q12: обращения, соборы, отлучение, папа, походы, патриархи, джихад
+        self.religion_tick(t);
         if self.events.len() > EVENTS_CAP {
             self.events.drain(..self.events.len() - EVENTS_CAP / 2);
         }
@@ -1198,6 +1210,7 @@ impl SimWorld {
         self.wars.insert(pair(a, b));
         self.trade_agreements.remove(&pair(a, b));
         self.diplomacy_on_war(t, a, b);
+        self.religion_on_war(a, b);
         self.kingdoms[a].routes.retain(|r| r.partner != b);
         self.kingdoms[b].routes.retain(|r| r.partner != a);
         self.refresh(t);
@@ -1206,6 +1219,7 @@ impl SimWorld {
     pub fn make_peace(&mut self, t: &SimTables, a: usize, b: usize) {
         if self.wars.remove(&pair(a, b)) {
             self.diplomacy_on_peace(t, a, b);
+            self.religion_on_peace(a, b);
         }
         self.refresh(t);
     }
@@ -1329,6 +1343,7 @@ impl SimWorld {
         if let Some(o) = old {
             self.diplomacy_on_capture(t, new_owner, o);
         }
+        self.religion_on_capture(t, id, new_owner, old);
         self.refresh(t);
         Ok(())
     }

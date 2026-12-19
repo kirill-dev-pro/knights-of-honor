@@ -574,6 +574,6 @@ pub fn fill(
         // армию и найм рисует `super::army_ui` (Q14)
         WinKind::Army | WinKind::Recruit => {}
         WinKind::Menu | WinKind::Legend | WinKind::LegendReligion => {}
-        WinKind::Diplomacy | WinKind::Rumors | WinKind::Election => {}
+        WinKind::Diplomacy | WinKind::Rumors | WinKind::Election | WinKind::Religion => {}
     }
 }

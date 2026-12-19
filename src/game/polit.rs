@@ -150,7 +150,9 @@ pub fn update_polit_layer(
     let fresh = layer.is_added();
     // фильтры Q11 красят по живым отношениям — пересчёт и при каждом шаге мира
     let dipl = matches!(session.filter, PolitFilter::Relation | PolitFilter::Stance);
-    let world_moved = dipl && world.as_ref().is_some_and(|w| w.is_changed());
+    // Q12: религиозный вид красится по живой вере — тоже на каждом шаге мира
+    let live = dipl || session.filter == PolitFilter::Religion;
+    let world_moved = live && world.as_ref().is_some_and(|w| w.is_changed());
     if fresh || hovered.is_changed() || session.is_changed() || world_moved {
         let setup = data.world.period(session.period);
         let visible = session
@@ -167,11 +169,15 @@ pub fn update_polit_layer(
             visible.as_deref(),
         );
         if session.filter == PolitFilter::Religion {
-            polit_lut::recolor_religion(&mut bytes, setup, |id| {
-                data.world
-                    .province(id as ProvinceId)
-                    .and_then(|p| p.religion.clone())
-            });
+            match world.as_ref() {
+                // Q12: живая вера — состояние державы (отлучение, автокефалия) и вера жителей
+                Some(w) => super::religion::recolor_lut(&mut bytes, w),
+                None => polit_lut::recolor_religion(&mut bytes, setup, |id| {
+                    data.world
+                        .province(id as ProvinceId)
+                        .and_then(|p| p.religion.clone())
+                }),
+            }
         }
         if let (true, Some(w)) = (dipl, world.as_ref()) {
             super::diplomacy::recolor_lut(&mut bytes, w, session.filter);
