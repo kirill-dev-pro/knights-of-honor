@@ -1,5 +1,6 @@
 //! Bevy-слой: плагин ремейка, камера, карта, политический слой, HUD, окна.
 
+pub mod advantages;
 pub mod army;
 pub mod assets;
 pub mod campaign;
@@ -34,6 +35,8 @@ impl Plugin for KohPlugin {
             .add_plugins((sim::SimPlugin, town::TownPlugin))
             // двор (Q9)
             .add_plugins(court::CourtPlugin)
+            // товары, редкости и преимущества державы (Q8)
+            .add_plugins(advantages::AdvantagesPlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())

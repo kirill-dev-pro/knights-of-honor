@@ -117,6 +117,25 @@ pub enum SimEvent {
         kingdom: usize,
         good: GoodId,
     },
+    /// Q8: ввоз прекращён — провинция с адмиралтейством потеряна (`SimWorld::prune_imports`).
+    ImportLost {
+        kingdom: usize,
+        good: GoodId,
+        province: ProvinceId,
+    },
+    /// Q8: преимущество получено / утрачено (пересчёт товаров в `refresh`).
+    AdvantageGained {
+        kingdom: usize,
+        advantage: Advantage,
+    },
+    AdvantageLost {
+        kingdom: usize,
+        advantage: Advantage,
+    },
+    /// Q8: у державы все десять преимуществ — предложение малой победы (`Texts/newsf/advantagescomplete`).
+    MinorVictory {
+        kingdom: usize,
+    },
     RebelsRose {
         province: ProvinceId,
         kingdom: usize,
@@ -317,6 +336,8 @@ impl SimWorld {
             events: Vec::new(),
         };
         w.refresh(t);
+        // Q8: стартовые преимущества — не «получены», события начального пересчёта не нужны
+        w.events.clear();
         w
     }
 
@@ -456,6 +477,8 @@ impl SimWorld {
     /// Пересчитать товары, выход провинций, настроение и книги баланса (без изменения казны).
     pub fn refresh(&mut self, t: &SimTables) {
         let nk = self.kingdoms.len();
+        // Q8: ввоз без своего адмиралтейства прекращается сразу (`goods::prune_imports`)
+        self.prune_imports(t);
         // 1. товары: свои → по путям → заморские; преимущества
         let mut produced = vec![GoodSet::default(); nk];
         for p in &self.provinces {
@@ -482,8 +505,11 @@ impl SimWorld {
                     goods.insert(i.good);
                 }
             }
+            let before = self.kingdoms[k].advantages;
             self.kingdoms[k].goods = goods;
             self.kingdoms[k].advantages = advantages_for(t, goods);
+            // Q8: получено / утрачено / все десять
+            self.advantage_events(k, before, self.kingdoms[k].advantages);
         }
 
         // 2–3. провинции: выход, настроение, риск
@@ -749,7 +775,12 @@ impl SimWorld {
             kd.mood.advance(h, dt, at_war[k]);
             for i in &mut kd.imports {
                 if i.remaining_ms > 0 {
-                    i.remaining_ms = i.remaining_ms.saturating_sub(dt);
+                    // Q8: от срока прихода `due_ms` (до Q8 — вычитанием такта)
+                    i.remaining_ms = if i.due_ms > 0 {
+                        i.due_ms.saturating_sub(now)
+                    } else {
+                        i.remaining_ms.saturating_sub(dt)
+                    };
                     if i.remaining_ms == 0 {
                         events.push(SimEvent::ImportArrived {
                             kingdom: k,
@@ -808,7 +839,17 @@ impl SimWorld {
             }
         }
 
+        // Q8: достроенная постройка-производитель меняет товары и преимущества сразу, а не тактом позже
+        let built = events.iter().any(|e| {
+            matches!(
+                e,
+                SimEvent::BuildingDone { .. } | SimEvent::ImportArrived { .. }
+            )
+        });
         self.events.extend(events);
+        if built {
+            self.refresh(t);
+        }
         if self.events.len() > EVENTS_CAP {
             self.events.drain(..self.events.len() - EVENTS_CAP / 2);
         }
@@ -1179,7 +1220,8 @@ impl SimWorld {
         if !gdef.exotic {
             return Err(ActionError::NotExotic);
         }
-        if !self.province(id).unwrap().town.has_id(t, "admiralty") {
+        // Q8: и улучшение — береговая охрана (в Q5 `has_id` её не видел)
+        if !self.has_admiralty(t, id) {
             return Err(ActionError::NeedAdmiralty);
         }
         let kd = &self.kingdoms[k];
@@ -1197,6 +1239,7 @@ impl SimWorld {
             good,
             province: id as u16,
             remaining_ms: gdef.import_ms,
+            due_ms: self.clock.game_ms + gdef.import_ms,
         });
         self.refresh(t);
         Ok(cost)

@@ -1023,6 +1023,13 @@ fn draw_buildings(pen: &mut Pen, cx: &Cx, ui: &TownUi) {
                 if !cx.own {
                     tip.lines.truncate(2);
                 }
+                // Q8: щелчок по адмиралтейству (береговой охране) открывает импорт — `advantages::adv_clicks`
+                if cx.own && super::advantages::model::is_import_building(t, building) {
+                    tip.lines.push(Line::Plain(
+                        "Щелчок — импорт редких товаров.".into(),
+                        Ink::Good,
+                    ));
+                }
                 pen.hot(ic, None, Some(tip));
                 // кнопка улучшения на слоте предшественника
                 if let Some(up) = upgrade.filter(|_| cx.own) {
