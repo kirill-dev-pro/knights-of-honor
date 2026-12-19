@@ -31,6 +31,13 @@ pub enum Screen {
     Load,
     Prefs,
     Credits,
+    /// Концовки и окна партии (Q22, `endgame.rs`): картина концовки, счёт партии, окна «Сохранить игру» и
+    /// «Сохраненные игры» поверх карты, подтверждение отставки.
+    End,
+    Score,
+    Save,
+    LoadDlg,
+    Retire,
 }
 
 /// Какой экран открыт; `None` — партия.
@@ -415,6 +422,9 @@ fn build_screen(
         Screen::Select => {
             // содержимое — `start::build_select`
         }
+        Screen::End | Screen::Score | Screen::Save | Screen::LoadDlg | Screen::Retire => {
+            // содержимое — `endgame::build_end_screens`
+        }
     }
 }
 
@@ -539,9 +549,11 @@ fn spawn_prefs(
                 ),
             ));
             // переключатели «Графики» (Q26) — щелчок по кружку и по подписи
+            // и интервал автосохранения (Q22)
             if super::atmosphere::AtmoSettings::default()
                 .get(&c.name)
                 .is_some()
+                || super::endgame::AutosavePrefs::radio_minutes(&c.name).is_some()
             {
                 commands.spawn((
                     ChildOf(root),
@@ -624,9 +636,10 @@ fn menu_input(
     mut items: Query<(&MenuItem, Option<&mut BitmapText>)>,
     mut exit: MessageWriter<AppExit>,
     mut atmo: ResMut<super::atmosphere::AtmoSettings>,
+    mut autosave: ResMut<super::endgame::AutosavePrefs>,
 ) {
     let Some(screen) = front.screen else { return };
-    if screen == Screen::Select {
+    if super::endgame::own_screen(screen) || screen == Screen::Select {
         return;
     }
     let mut chosen = None;
@@ -662,7 +675,11 @@ fn menu_input(
         }
         Some(Action::Load(slot)) => requests.0.push(Request::Load(slot)),
         Some(Action::Toggle(name)) => {
-            atmo.toggle(&name);
+            if let Some(m) = super::endgame::AutosavePrefs::radio_minutes(&name) {
+                autosave.set(m);
+            } else {
+                atmo.toggle(&name);
+            }
         }
         Some(Action::Exit) => {
             // в браузере выйти некуда — вкладку закрывает игрок

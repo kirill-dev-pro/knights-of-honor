@@ -99,8 +99,15 @@ pub enum Request {
         battle_pause: bool,
     },
     Save,
+    /// Окно «Сохранить игру» (Q22): название игрока; `slot` — переписать это сохранение.
+    SaveAs {
+        name: String,
+        slot: Option<String>,
+    },
+    /// Автосохранение (Q22): свой слот [`storage::AUTOSAVE_SLOT`], переписывается.
+    Autosave,
     Load(String),
-    /// «Отставка»: в главное меню.
+    /// В главное меню (после счёта партии — Q22).
     ToMenu,
 }
 
@@ -114,6 +121,9 @@ pub struct SaveEntry {
     pub meta: crate::sim::save::SaveMeta,
     /// Держава и эпоха по-русски — для списка.
     pub title: String,
+    /// Когда сохранено: местное время, секунды от 1970 (колонка «Дата» окна сохранений, Q22; 0 — старое).
+    #[serde(default)]
+    pub saved_at: i64,
 }
 
 /// Вид карты в сохранении (`extras["view"]`).
@@ -185,13 +195,13 @@ pub fn armies_due(c: Option<Res<Campaign>>, mut last: Local<u32>) -> bool {
     }
 }
 
-/// Кнопки Esc-меню (`menu.in2`): «Сохранить игру», «Восстановить игру», «Отставка», «Настройки».
+/// Кнопки Esc-меню (`menu.in2`): «Сохранить игру», «Восстановить игру», «Отставка», «Настройки». Сохранение,
+/// загрузка и отставка (с подтверждением) — окна Q22 (`endgame.rs`).
 pub fn menu_clicks(
     buttons: Res<ButtonInput<MouseButton>>,
     pointer: Res<super::ui::UiPointer>,
     data: Option<Res<GameData>>,
     mut open: ResMut<OpenWindows>,
-    mut requests: ResMut<Requests>,
     mut front: ResMut<Front>,
     wins: Query<&super::ui::UiWindow>,
 ) {
@@ -213,14 +223,14 @@ pub fn menu_clicks(
             .is_some_and(|c| c.rect.offset(w.rect.x, w.rect.y).contains(v.x, v.y))
     };
     if hit("save") {
-        requests.0.push(Request::Save);
         open.close(WinKind::Menu);
+        front.open(Screen::Save);
     } else if hit("load") {
         open.close(WinKind::Menu);
-        front.open(Screen::Load);
+        front.open(Screen::LoadDlg);
     } else if hit("retire") {
         open.close(WinKind::Menu);
-        requests.0.push(Request::ToMenu);
+        front.open(Screen::Retire);
     } else if hit("prefs") {
         open.close(WinKind::Menu);
         front.open(Screen::Prefs);
@@ -297,8 +307,20 @@ pub fn apply_requests(
                     log.events.clear();
                 }
             }
-            Request::Save => {
-                let mut save = SaveGame::capture(&world.0, &save_name(&data, &world.0), campaign.battle_pause);
+            r @ (Request::Save | Request::SaveAs { .. } | Request::Autosave) => {
+                let (name, slot, auto) = match r {
+                    Request::SaveAs { name, slot } => (name, slot, false),
+                    Request::Autosave => (
+                        format!("Автосохранение: {}", save_name(&data, &world.0)),
+                        Some(storage::AUTOSAVE_SLOT.to_owned()),
+                        true,
+                    ),
+                    _ => (save_name(&data, &world.0), None, false),
+                };
+                if auto {
+                    world.0.mark_autosaved();
+                }
+                let mut save = SaveGame::capture(&world.0, &name, campaign.battle_pause);
                 let view = ViewState {
                     political: session.political,
                     selected: session.selected,
@@ -313,7 +335,11 @@ pub fn apply_requests(
                 if let Some(e) = &events.0 {
                     save.extras.insert(super::events::SAVE_KEY.into(), e.save_value());
                 }
-                let msg = match storage::save(&save, &data) {
+                let msg = match storage::save_to(&save, &data, slot.as_deref()) {
+                    Ok(slot) if auto => {
+                        info!("автосохранение в {slot}: {}", save.meta.name);
+                        save.meta.name.clone()
+                    }
                     Ok(slot) => {
                         info!("сохранено в {slot}: {}", save.meta.name);
                         format!("{} — {}", data.ru("menu_dlg_new;game_save"), save.meta.name)
@@ -342,6 +368,8 @@ pub fn apply_requests(
                         let mut w = save.world;
                         w.refresh(&tables);
                         w.clock.paused = false;
+                        // автосохранение (Q22) отсчитывает интервал от загрузки
+                        w.mark_autosaved();
                         world.0 = w;
                         *session = fresh_session(save.meta.period, save.meta.player);
                         campaign.started = true;
@@ -370,8 +398,8 @@ pub fn apply_requests(
             }
         }
     }
-    // за меню мир стоит
-    world.0.clock.paused = front.visible();
+    // за меню мир стоит; оконченная партия (Q22) — тоже
+    world.0.clock.paused = front.visible() || world.0.game_over().is_some();
 }
 
 fn fresh_session(period: Period, player: Option<usize>) -> Session {
@@ -386,7 +414,7 @@ fn fresh_session(period: Period, player: Option<usize>) -> Session {
 }
 
 /// «Англия, Средневековье — такт 12».
-fn save_name(data: &GameData, w: &SimWorld) -> String {
+pub fn save_name(data: &GameData, w: &SimWorld) -> String {
     let setup = data.world.period(w.period);
     let who = w
         .player
@@ -400,7 +428,7 @@ fn save_name(data: &GameData, w: &SimWorld) -> String {
     format!("{who}, {era} — такт {}", w.ticks_done)
 }
 
-fn toast(commands: &mut Commands, text: String) {
+pub fn toast(commands: &mut Commands, text: String) {
     commands.spawn((
         Toast(Timer::from_seconds(4.0, TimerMode::Once)),
         BitmapText::new(text, "mon_cor_14")
@@ -711,15 +739,29 @@ pub mod storage {
         get(slot)
     }
 
+    /// Слот автосохранения (Q22): один, переписывается.
+    pub const AUTOSAVE_SLOT: &str = "koh.save.auto";
+
     /// Пишет новое сохранение, возвращает слот.
     pub fn save(save: &SaveGame, data: &GameData) -> Result<String, String> {
+        save_to(save, data, None)
+    }
+
+    /// Пишет сохранение в `slot` (переписать; запись оглавления встаёт в конец — новейшей) или в новый слот.
+    pub fn save_to(save: &SaveGame, data: &GameData, slot: Option<&str>) -> Result<String, String> {
         let mut index = list();
-        let n = index
-            .iter()
-            .filter_map(|e| e.slot.strip_prefix(SAVE_PREFIX)?.parse::<u64>().ok())
-            .max()
-            .map_or(1, |m| m + 1);
-        let slot = format!("{SAVE_PREFIX}{n}");
+        let slot = match slot {
+            Some(s) => s.to_owned(),
+            None => {
+                let n = index
+                    .iter()
+                    .filter_map(|e| e.slot.strip_prefix(SAVE_PREFIX)?.parse::<u64>().ok())
+                    .max()
+                    .map_or(1, |m| m + 1);
+                format!("{SAVE_PREFIX}{n}")
+            }
+        };
+        index.retain(|e| e.slot != slot);
         set(&slot, &save.to_json())?;
         let setup = data.world.period(save.meta.period);
         let title = save
@@ -731,12 +773,45 @@ pub mod storage {
             slot: slot.clone(),
             meta: save.meta.clone(),
             title,
+            saved_at: now_local_secs(),
         });
         while index.len() > SAVE_KEEP {
             remove(&index.remove(0).slot);
         }
         set(SAVE_INDEX, &serde_json::to_string(&index).map_err(|e| e.to_string())?)?;
         Ok(slot)
+    }
+
+    /// Удаляет сохранение (кнопка «удалить» окна сохранений, Q22).
+    pub fn delete(slot: &str) -> Result<(), String> {
+        let mut index = list();
+        index.retain(|e| e.slot != slot);
+        remove(slot);
+        set(SAVE_INDEX, &serde_json::to_string(&index).map_err(|e| e.to_string())?)
+    }
+
+    /// Строка хранилища вне сохранений (настройки — `koh.prefs`, Q22).
+    pub fn get_raw(key: &str) -> Option<String> {
+        get(key)
+    }
+
+    pub fn set_raw(key: &str, value: &str) -> Result<(), String> {
+        set(key, value)
+    }
+
+    /// Местное время, секунды от 1970.
+    #[cfg(target_arch = "wasm32")]
+    pub fn now_local_secs() -> i64 {
+        let d = js_sys::Date::new_0();
+        (d.get_time() / 1000.0) as i64 - (d.get_timezone_offset() * 60.0) as i64
+    }
+
+    /// Время UTC (на нативе часовой пояс без зависимостей не узнать).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn now_local_secs() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
     }
 }
 

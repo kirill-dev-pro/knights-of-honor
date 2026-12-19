@@ -128,7 +128,8 @@ pub struct ImportUi {
     cancelled: Vec<GoodId>,
 }
 
-/// Малая победа (все десять преимуществ). `accepted` — флаг для экрана итогов (Q22).
+/// Малая победа (все десять преимуществ). `accepted` — флаг концовки: `endgame::watch_ending` (Q22)
+/// заканчивает партию и сбрасывает его.
 #[derive(Resource, Default, Debug)]
 pub struct MinorVictory {
     /// Диалог «Малая победа» на экране.
@@ -543,10 +544,8 @@ fn adv_clicks(
         if d.accept.contains(v.x, v.y) {
             victory.dialog = false;
             victory.accepted = true;
-            toasts.push(
-                "Малая победа принята. Итоги правления — с экраном победы (Q22).".into(),
-                true,
-            );
+            // концовку ставит `endgame::watch_ending` (Q22): картина, затем счёт партии
+            toasts.push("Малая победа принята.".into(), true);
         } else if d.decline.contains(v.x, v.y) {
             victory.dialog = false;
         }
