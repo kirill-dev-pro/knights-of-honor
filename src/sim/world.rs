@@ -229,6 +229,9 @@ pub struct SimWorld {
     /// Дипломатия Q11: отношения, договоры и сроки, правители, слухи ([`super::diplomacy`]).
     #[serde(default)]
     pub diplomacy: super::diplomacy::Diplomacy,
+    /// Выборы императора Q19: титул, текущие и последние выборы ([`super::elections`]).
+    #[serde(default)]
+    pub elections: super::elections::Elections,
     /// Не сохраняется: события такта забирает UI (`take_events`).
     #[serde(skip)]
     pub events: Vec<SimEvent>,
@@ -339,6 +342,7 @@ impl SimWorld {
             wars: BTreeSet::new(),
             trade_agreements: BTreeSet::new(),
             diplomacy: Default::default(),
+            elections: Default::default(),
             events: Vec::new(),
         };
         w.refresh(t);
@@ -858,6 +862,8 @@ impl SimWorld {
         }
         // Q11: сроки договоров, короли, рейтинг Силы, ходы ИИ
         self.diplomacy_tick(t);
+        // Q19: срок выборов по рейтингу Силы, ожидание игрока
+        self.elections_tick(t);
         if self.events.len() > EVENTS_CAP {
             self.events.drain(..self.events.len() - EVENTS_CAP / 2);
         }

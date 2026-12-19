@@ -56,6 +56,8 @@ pub enum WinKind {
     Diplomacy,
     /// Shift+F7: слухи (Q11, `diplomacy.rs`).
     Rumors,
+    /// Y / начало выборов: выборы императора (Q19, `elections.rs`).
+    Election,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,7 +68,7 @@ enum Slot {
 }
 
 impl WinKind {
-    pub const ALL: [WinKind; 14] = [
+    pub const ALL: [WinKind; 15] = [
         WinKind::Province,
         WinKind::Economy,
         WinKind::Overview,
@@ -81,6 +83,7 @@ impl WinKind {
         WinKind::LegendReligion,
         WinKind::Diplomacy,
         WinKind::Rumors,
+        WinKind::Election,
     ];
 
     /// Ключ фона `ui/windows/<key>.png` и раскладки `ui/screens/<key>.in2`.
@@ -91,7 +94,11 @@ impl WinKind {
             WinKind::Dynasty => "royal_family",
             WinKind::Advantages => "advantages",
             WinKind::Ranking => "ranking",
-            WinKind::Library | WinKind::Court | WinKind::Diplomacy | WinKind::Rumors => "court",
+            WinKind::Library
+            | WinKind::Court
+            | WinKind::Diplomacy
+            | WinKind::Rumors
+            | WinKind::Election => "court",
             WinKind::Menu => "menu",
             WinKind::Town => "buildings",
             WinKind::Legend => "legend",
@@ -280,7 +287,10 @@ pub fn spawn_ui(
     };
     // окна (двор рисует `court::CourtPlugin` — свой фон и `UiWindow`)
     for (i, kind) in WinKind::ALL.into_iter().enumerate() {
-        if matches!(kind, WinKind::Court | WinKind::Diplomacy | WinKind::Rumors) {
+        if matches!(
+            kind,
+            WinKind::Court | WinKind::Diplomacy | WinKind::Rumors | WinKind::Election
+        ) {
             continue;
         }
         let Some(layout) = data.layout(kind.asset()) else {
