@@ -16,10 +16,11 @@ use bevy::sprite::Anchor;
 use crate::data::bft::BftFont;
 
 /// Шрифты, которые лежат в `web/assets/fonts/` (ключ = имя файла без `.bft`).
-pub const FONT_KEYS: [&str; 8] = [
+pub const FONT_KEYS: [&str; 9] = [
     "old_eng_14",
     "old_eng_18",
     "mon_cor_14",
+    "mon_cor_16",
     "mon_cor_18",
     "tooltips",
     "arial_10",
@@ -56,14 +57,45 @@ pub fn resolve_font(logical: &str) -> &'static str {
             "arial_10"
         }
         _ if size >= 17 => "mon_cor_18",
+        _ if size == 16 => "mon_cor_16",
         _ => "mon_cor_14",
     }
 }
 
 pub struct LoadedFont {
     pub font: BftFont,
-    pub atlas: Handle<Image>,
+    /// Атлас для тёмного текста и для светлого (см. [`gamma_alpha`]).
+    pub atlas_dark: Handle<Image>,
+    pub atlas_light: Handle<Image>,
     pub rects: BTreeMap<char, [u32; 4]>,
+}
+
+impl LoadedFont {
+    /// Атлас под цвет надписи: тёмный текст — с утолщённым покрытием, светлый — с утончённым.
+    pub fn atlas_for(&self, color: Color) -> Handle<Image> {
+        let c = color.to_srgba();
+        let lum = 0.299 * c.red + 0.587 * c.green + 0.114 * c.blue;
+        if lum < 0.5 {
+            self.atlas_dark.clone()
+        } else {
+            self.atlas_light.clone()
+        }
+    }
+}
+
+/// Покрытие глифа под смешивание Bevy. Оригинал смешивает в гамма-пространстве (sRGB-байты), Bevy —
+/// в линейном (цель sRGB), и тонкие сглаженные штрихи чёрного текста там бледнеют: заголовок Mistral
+/// на металлической плашке выходил серым (хвост Q3 «бледные заголовки»). При гамме 2.2 смешивание
+/// в линейном пространстве даёт тот же результат, что и в гамма-пространстве, для чёрного текста при
+/// α' = 1 − (1 − α)^2.2 и для белого при α' = α^2.2 — на любом фоне; цветной текст — по яркости.
+pub fn gamma_alpha(a: u8, dark: bool) -> u8 {
+    let a = a as f32 / 255.0;
+    let v = if dark {
+        1.0 - (1.0 - a).powf(2.2)
+    } else {
+        a.powf(2.2)
+    };
+    (v * 255.0).round() as u8
 }
 
 #[derive(Resource, Default)]
@@ -92,23 +124,32 @@ impl Fonts {
         for &(key, bytes) in raw {
             let font = BftFont::parse(bytes).map_err(|e| format!("fonts/{key}.bft: {e}"))?;
             let a = font.build_atlas(512);
-            let mut img = Image::new(
-                Extent3d {
-                    width: a.width,
-                    height: a.height,
-                    depth_or_array_layers: 1,
-                },
-                TextureDimension::D2,
-                a.rgba,
-                TextureFormat::Rgba8UnormSrgb,
-                RenderAssetUsages::RENDER_WORLD,
-            );
-            img.sampler = ImageSampler::nearest();
+            let mut atlas = |dark: bool| {
+                let mut rgba = a.rgba.clone();
+                for px in rgba.as_chunks_mut::<4>().0 {
+                    px[3] = gamma_alpha(px[3], dark);
+                }
+                let mut img = Image::new(
+                    Extent3d {
+                        width: a.width,
+                        height: a.height,
+                        depth_or_array_layers: 1,
+                    },
+                    TextureDimension::D2,
+                    rgba,
+                    TextureFormat::Rgba8UnormSrgb,
+                    RenderAssetUsages::RENDER_WORLD,
+                );
+                img.sampler = ImageSampler::nearest();
+                images.add(img)
+            };
+            let (atlas_dark, atlas_light) = (atlas(true), atlas(false));
             out.insert(
                 key,
                 LoadedFont {
                     font,
-                    atlas: images.add(img),
+                    atlas_dark,
+                    atlas_light,
                     rects: a.rects,
                 },
             );
@@ -228,7 +269,7 @@ pub fn layout_bitmap_text(
                         ChildOf(e),
                         GlyphSprite,
                         Sprite {
-                            image: f.atlas.clone(),
+                            image: f.atlas_for(color),
                             rect: Some(rect),
                             color,
                             ..default()
@@ -247,12 +288,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gamma_alpha_matches_srgb_blending() {
+        // чёрный текст α = 0,5 на сером 150: в гамма-пространстве — 75; в линейном с α' — столько же
+        let lin = |v: f32| (v / 255.0).powf(2.2);
+        let a = gamma_alpha(128, true) as f32 / 255.0;
+        let got = (lin(150.0) * (1.0 - a)).powf(1.0 / 2.2) * 255.0;
+        assert!((got - 150.0 * (1.0 - 128.0 / 255.0)).abs() < 1.5, "{got}");
+        assert_eq!((gamma_alpha(0, true), gamma_alpha(255, true)), (0, 255));
+        assert_eq!((gamma_alpha(0, false), gamma_alpha(255, false)), (0, 255));
+        assert!(gamma_alpha(128, false) < 128 && gamma_alpha(128, true) > 128);
+    }
+
+    #[test]
     fn logical_fonts_resolve_to_shipped_files() {
         assert_eq!(resolve_font("old_eng_14"), "old_eng_14");
         assert_eq!(resolve_font("old_eng_22"), "old_eng_18");
         assert_eq!(resolve_font("knights_kingdom"), "old_eng_14");
         assert_eq!(resolve_font("toolbar"), "tooltips");
         assert_eq!(resolve_font("mon_cor_20"), "mon_cor_18");
+        assert_eq!(resolve_font("mon_cor_16"), "mon_cor_16");
         assert_eq!(resolve_font("mon_cor_13b"), "mon_cor_14");
         assert_eq!(resolve_font("msg_body"), "mon_cor_14");
         assert_eq!(resolve_font("arial_12"), "arial_10");

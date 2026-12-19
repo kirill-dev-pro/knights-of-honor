@@ -353,3 +353,150 @@ fn bft_fonts_have_cyrillic() {
         assert!(atlas.height.is_power_of_two() && atlas.rects.contains_key(&'Ж'));
     }
 }
+
+// ---- Q3b: сетки стратегической карты (`web/assets/maps/world/*.dt`, байт в байт `Maps/Europe/map/`)
+
+fn grids() -> crate::data::worldmap::WorldGrids {
+    use crate::data::worldmap::{WORLD_FILES, WorldGrids};
+    let bytes: Vec<Vec<u8>> = WORLD_FILES
+        .iter()
+        .map(|f| asset(&format!("maps/world/{f}.dt")))
+        .collect();
+    WorldGrids::from_files(std::array::from_fn(|i| bytes[i].as_slice())).expect("сетки мира")
+}
+
+#[test]
+fn realms_dt_matches_province_table() {
+    let g = grids();
+    let w = world();
+    let hist = g.realms.histogram();
+    // клетка замка — в своей провинции, число клеток = surface из realms.ini — у всех 168
+    for p in &w.provinces {
+        assert_eq!(
+            g.realms
+                .province(p.castle_pt[0] as i64, p.castle_pt[1] as i64),
+            Some(p.id),
+            "{}",
+            p.key
+        );
+        assert_eq!(hist[p.id as usize], p.surface, "{}", p.key);
+    }
+    // 48 морей
+    let seas = (crate::data::worldmap::SEA_BASE as usize..256)
+        .filter(|&c| hist[c] > 0)
+        .count();
+    assert_eq!(seas, 48);
+}
+
+#[test]
+fn world_grids_counts() {
+    let g = grids();
+    // числа из разбора Q3b (prepare_assets.py, numpy)
+    assert_eq!(g.trees.filled_blocks, 2223);
+    assert_eq!(g.trees.count_nonzero(), 628_346);
+    assert_eq!(g.roads.filled_blocks, 1382);
+    assert_eq!(g.roads.count_nonzero(), 78_358);
+    assert_eq!((g.shores.side, g.shores.count_nonzero()), (448, 8598));
+    assert_eq!(g.rivers.count_nonzero(), 2479);
+    // все номера текстур в вершинах описаны в strat.json, тайлы — в атласе
+    let defs = crate::data::strat::StratDefs::from_json(&asset("data/strat.json")).unwrap();
+    let known = defs.terrain_indices();
+    let mut used = [false; 256];
+    for &v in &g.textures.data {
+        used[v as usize] = true;
+    }
+    for (i, _) in used.iter().enumerate().filter(|(_, u)| **u) {
+        assert!(known.contains(&(i as u8)), "нет текстуры idx {i}");
+    }
+    for (grid, prefix) in [
+        (&g.roads, "road"),
+        (&g.shores, "shore"),
+        (&g.rivers, "river"),
+    ] {
+        let mut seen = [false; 256];
+        for &v in &grid.data {
+            seen[v as usize] = true;
+        }
+        for v in (1..256).filter(|&v| seen[v]) {
+            assert!(
+                defs.sprites.contains_key(&format!("{prefix}_{v}")),
+                "нет тайла {prefix}_{v}"
+            );
+        }
+    }
+    // освещение: ровная земля ≈ 240
+    let flat = g
+        .light
+        .data
+        .iter()
+        .filter(|&&v| (236..=244).contains(&v))
+        .count();
+    assert!(flat > g.light.data.len() / 2);
+    // зоны лежат в своих провинциях (допуск — соседняя клетка у границы)
+    let mut off = 0;
+    for z in &defs.zone_list {
+        let p = g.realms.province_at_world(z.1 as f32, z.2 as f32);
+        if p != Some(z.3) {
+            off += 1;
+        }
+    }
+    assert!(
+        off * 50 < defs.zone_list.len(),
+        "зон не в своей провинции: {off}"
+    );
+}
+
+#[test]
+fn strat_defs_cover_towns_and_zones() {
+    let defs = crate::data::strat::StratDefs::from_json(&asset("data/strat.json")).unwrap();
+    for c in 1..=3 {
+        for lv in 0..12 {
+            assert!(defs.town(c, lv).is_some(), "castle_{c}_{lv}");
+        }
+    }
+    for z in &defs.zone_list {
+        assert!(defs.zone("euro", &z.0, 0).is_some(), "{}", z.0);
+    }
+    for era in ["800", "1000", "1200"] {
+        assert_eq!(defs.devlevels[era].castle_levels.len(), 4);
+    }
+    for k in 1..=5 {
+        for v in 0..5 {
+            assert!(defs.tree_sprite(k, v).is_some());
+        }
+    }
+    assert!(defs.objects.len() > 14_000);
+    assert_eq!(defs.army.dirs, 8);
+}
+
+#[test]
+fn declension_covers_provinces_and_kingdoms() {
+    let d = crate::data::declension::Declension::from_json(&asset("data/declension.json")).unwrap();
+    let w = world();
+    for p in &w.provinces {
+        assert!(
+            d.form(&p.key, "prep").is_some(),
+            "нет падежей области {}",
+            p.key
+        );
+    }
+    for period in Period::ALL {
+        for k in &w.period(period).kingdoms {
+            assert!(
+                d.form(&k.key, "gen").is_some(),
+                "нет падежей государства {}",
+                k.key
+            );
+        }
+    }
+    let england = w
+        .period(Period::High)
+        .kingdoms
+        .iter()
+        .find(|k| k.key == "England")
+        .unwrap();
+    assert_eq!(
+        d.expand("Придворные рыцари <KINGDOM:gen>", Some(&england.key), None),
+        "Придворные рыцари Англии"
+    );
+}

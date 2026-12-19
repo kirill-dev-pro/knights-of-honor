@@ -11,6 +11,9 @@ pub mod letterbox;
 pub mod map_view;
 pub mod minimap;
 pub mod polit_lut;
+pub mod raster;
+pub mod strat;
+pub mod strat_tex;
 
 pub use letterbox::{BASE_H, BASE_W, Letterbox};
 pub use map_view::MapView;

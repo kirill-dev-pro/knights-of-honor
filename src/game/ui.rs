@@ -8,9 +8,8 @@ use bevy::sprite::Anchor;
 use bevy::window::PrimaryWindow;
 
 use super::hud::{HUD_GOLD, HudMask, Z_HUD_TEXT};
-use super::load::{GameData, Session};
+use super::load::{GameData, PolitFilter, Session};
 use super::map::MapCam;
-use super::polit::castle_px;
 use super::screen::{ScreenFit, cursor_virtual};
 use super::text::{Align, BitmapText, Fonts};
 use super::windows;
@@ -51,6 +50,8 @@ pub enum WinKind {
     Court,
     /// Num7: легенда политического вида.
     Legend,
+    /// Num4: легенда фильтра «Религии».
+    LegendReligion,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,7 +62,7 @@ enum Slot {
 }
 
 impl WinKind {
-    pub const ALL: [WinKind; 11] = [
+    pub const ALL: [WinKind; 12] = [
         WinKind::Province,
         WinKind::Economy,
         WinKind::Overview,
@@ -73,6 +74,7 @@ impl WinKind {
         WinKind::Town,
         WinKind::Court,
         WinKind::Legend,
+        WinKind::LegendReligion,
     ];
 
     /// Ключ фона `ui/windows/<key>.png` и раскладки `ui/screens/<key>.in2`.
@@ -87,6 +89,7 @@ impl WinKind {
             WinKind::Menu => "menu",
             WinKind::Town => "buildings",
             WinKind::Legend => "legend",
+            WinKind::LegendReligion => "legend_religion",
         }
     }
 
@@ -102,7 +105,7 @@ impl WinKind {
 
     fn slot(self) -> Slot {
         match self {
-            WinKind::Province | WinKind::Legend => Slot::Right,
+            WinKind::Province | WinKind::Legend | WinKind::LegendReligion => Slot::Right,
             WinKind::Town => Slot::Left,
             _ => Slot::Center,
         }
@@ -301,13 +304,15 @@ pub fn spawn_ui(
         if matches!(kind, WinKind::Library | WinKind::Court) {
             skip.push("goto"); // «Где?» свитка сообщения — к двору и библиотеке не относится
         }
-        let align = if kind == WinKind::Legend {
+        let align = if matches!(kind, WinKind::Legend | WinKind::LegendReligion) {
             Align::Left
         } else {
             Align::Center
         };
         let default_color = match kind {
-            WinKind::Dynasty | WinKind::Menu | WinKind::Legend => Color::srgb_u8(230, 220, 190),
+            WinKind::Dynasty | WinKind::Menu | WinKind::Legend | WinKind::LegendReligion => {
+                Color::srgb_u8(230, 220, 190)
+            }
             _ => Color::BLACK,
         };
         spawn_layout_labels(
@@ -502,10 +507,41 @@ pub fn hotkeys(
         (KeyCode::F8, WinKind::Overview),
         (KeyCode::F9, WinKind::Ranking),
         (KeyCode::KeyK, WinKind::Court),
-        (KeyCode::Numpad7, WinKind::Legend),
     ] {
         if keys.just_pressed(key) {
             open.toggle(kind);
+        }
+    }
+    // фильтры политического вида: цифровой блок повторяет сетку кнопок politmapbtnswnd.in2;
+    // нажатие включает политический вид, повторное — у фильтра с легендой — прячет легенду
+    for (key, filter) in [
+        (KeyCode::Numpad7, PolitFilter::Vassals),
+        (KeyCode::Numpad8, PolitFilter::Relation),
+        (KeyCode::Numpad9, PolitFilter::Stance),
+        (KeyCode::Numpad4, PolitFilter::Religion),
+        (KeyCode::Numpad5, PolitFilter::RevoltRisk),
+        (KeyCode::Numpad6, PolitFilter::Assets),
+        (KeyCode::Numpad1, PolitFilter::Units),
+        (KeyCode::Numpad2, PolitFilter::Buildings),
+    ] {
+        if !keys.just_pressed(key) {
+            continue;
+        }
+        let legend = match filter {
+            PolitFilter::Vassals => Some(WinKind::Legend),
+            PolitFilter::Religion => Some(WinKind::LegendReligion),
+            _ => None,
+        };
+        let same = session.political && session.filter == filter;
+        session.political = true;
+        session.filter = filter;
+        match legend {
+            Some(l) if same => open.toggle(l),
+            Some(l) => open.open(l),
+            None => {
+                open.close(WinKind::Legend);
+                open.close(WinKind::LegendReligion);
+            }
         }
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -538,7 +574,8 @@ pub fn hotkeys(
         session.selected = Some(cap);
         open.open(WinKind::Province);
         // столица — посередине свободной части экрана слева от панели провинции
-        cam.0.center_on(castle_px(&pm, p.castle_pt));
+        cam.0
+            .center_on(super::map::province_point(p, session.political, &pm));
         cam.0
             .drag(Vec2::new(super::map::FREE_AREA_CENTER - 512.0, 0.0));
     }
@@ -668,9 +705,15 @@ pub fn refresh_windows(
         }
     }
     let title = if session.political {
-        data.ru("main_game_toolbar;pol_map")
+        match session.filter {
+            PolitFilter::Vassals => data.ru("main_game_toolbar;pol_map"),
+            f => data.ru(f.title_key()),
+        }
     } else {
-        String::new()
+        // стратегический вид: как в оригинале (скриншоты 22, 39, 75) — «Придворные рыцари Англии»
+        let setup = session.setup(&data.world);
+        let player = session.player.map(|i| setup.kingdoms[i].key.as_str());
+        data.ru_for("top_toolbar;view_knights", player, None)
     };
     for mut t in &mut view_title {
         if t.text != title {

@@ -1,11 +1,13 @@
 //! Bevy-слой: плагин ремейка, камера, карта, политический слой, HUD, окна.
 
+pub mod army;
 pub mod assets;
 pub mod hud;
 pub mod load;
 pub mod map;
 pub mod polit;
 pub mod screen;
+pub mod strat;
 pub mod text;
 pub mod ui;
 pub mod windows;
@@ -23,6 +25,8 @@ impl Plugin for KohPlugin {
         app.init_asset::<assets::RawBytes>()
             .init_asset_loader::<assets::RawBytesLoader>()
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())
+            .add_plugins(Material2dPlugin::<strat::GroundMaterial>::default())
+            .add_plugins(Material2dPlugin::<strat::TreesMaterial>::default())
             // поля вокруг экрана 1024×768 и море за краем карты — тёмный сланец интерфейса
             .insert_resource(ClearColor(Color::srgb_u8(0x1c, 0x1d, 0x1a)))
             .insert_resource(screen::ScreenFit(Letterbox::fit(UVec2::new(1024, 768))))
@@ -35,6 +39,7 @@ impl Plugin for KohPlugin {
                     map::spawn_map,
                     hud::spawn_hud,
                     load::start_loading,
+                    strat::start_strat_loading,
                 ),
             )
             .add_systems(
@@ -45,10 +50,14 @@ impl Plugin for KohPlugin {
                     load::finish_loading,
                     (polit::spawn_polit_layer, polit::spawn_markers, ui::spawn_ui)
                         .run_if(resource_added::<load::GameData>),
+                    strat::strat_loading,
+                    army::spawn_armies.run_if(resource_added::<strat::StratWorld>),
                     ui::update_pointer,
                     ui::hotkeys,
                     ui::ui_clicks,
+                    strat::sync_view,
                     hud::minimap_input,
+                    army::army_input,
                     map::map_input,
                     map::apply_map_view,
                     map::hover_province,
@@ -68,6 +77,17 @@ impl Plugin for KohPlugin {
                     text::layout_bitmap_text,
                 )
                     .chain()
+                    .after(map::hover_province),
+            )
+            .add_systems(
+                Update,
+                (
+                    strat::update_strat_layer,
+                    hud::hide_hint,
+                    strat::animate_frames,
+                    strat::drift_clouds,
+                    army::move_armies,
+                )
                     .after(map::hover_province),
             );
     }

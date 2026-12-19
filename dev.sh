@@ -16,7 +16,9 @@ if ! rustup target list --installed | grep -qx wasm32-unknown-unknown; then
 fi
 for f in maps/politmap_base.png maps/realms.bmp maps/minimap_mini.png ui/hud_frame.png data/provinces.json \
          data/kingdoms_provinces.json data/heraldry.json data/kings.json data/ui_texts.json \
-         fonts/old_eng_14.bft ui/shields_small.png ui/windows/province.png ui/screens/main_world.in2; do
+         fonts/old_eng_14.bft ui/shields_small.png ui/windows/province.png ui/screens/main_world.in2 \
+         data/declension.json data/strat.json maps/world/textures.dt maps/world/light.dt strat/objects.png \
+         shaders/strat_ground.wgsl; do
   [[ -f "web/assets/$f" ]] || { echo "нет web/assets/$f — соберите: python3 web/prepare_assets.py" >&2; exit 1; }
 done
 

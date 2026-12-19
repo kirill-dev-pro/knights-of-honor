@@ -99,6 +99,7 @@ pub fn spawn_hud(mut commands: Commands, assets: Res<AssetServer>) {
         Transform::from_translation(virtual_to_world(Vec2::new(14.0, 96.0)).extend(Z_HUD_TEXT)),
     ));
     commands.spawn((
+        HintLine(Timer::from_seconds(HINT_SECS, TimerMode::Once)),
         BitmapText::new(
             "ЛКМ — провинция · перетаскивание — сдвиг · колесо, +/− — масштаб · F1 — клавиши",
             "arial_10",
@@ -107,6 +108,21 @@ pub fn spawn_hud(mut commands: Commands, assets: Res<AssetServer>) {
         .shadow(Color::BLACK),
         Transform::from_translation(virtual_to_world(Vec2::new(14.0, 694.0)).extend(Z_HUD_TEXT)),
     ));
+}
+
+/// Подсказка по управлению внизу слева. Там у оригинала лента сообщений поверх карты; постоянная
+/// строка налезала на подписи карты (хвост Q3), поэтому она видна только первые [`HINT_SECS`] с.
+#[derive(Component)]
+pub struct HintLine(Timer);
+
+const HINT_SECS: f32 = 20.0;
+
+pub fn hide_hint(time: Res<Time>, mut commands: Commands, mut q: Query<(Entity, &mut HintLine)>) {
+    for (e, mut hint) in &mut q {
+        if hint.0.tick(time.delta()).is_finished() {
+            commands.entity(e).despawn();
+        }
+    }
 }
 
 /// Когда картинка рамки загрузилась — строим маску по её альфе.
@@ -155,9 +171,8 @@ pub fn minimap_input(
     if buttons.just_pressed(MouseButton::Left) {
         *held = inside.is_some();
     }
-    if !buttons.pressed(MouseButton::Left) {
-        *held = false;
-    }
+    // нажатие и отпускание могут прийти в одном кадре (быстрый щелчок при низкой частоте кадров):
+    // переход по самому нажатию, потом — пока кнопка держится
     if *held
         && let Some(m) = pointer
             .cursor
@@ -165,6 +180,9 @@ pub fn minimap_input(
     {
         let map_size = cam.0.map_size;
         cam.0.center_on(minimap_to_map(m, map_size));
+    }
+    if !buttons.pressed(MouseButton::Left) {
+        *held = false;
     }
 }
 
@@ -222,12 +240,18 @@ pub fn update_info_line(
                 .unwrap_or_default();
             format!("{} ({}){owner}", p.name.ru, p.name.en)
         }
-        None => format!(
-            "Европа: {} провинций, {} государств · {}",
-            w.provinces.len(),
-            setup.landed().count(),
-            setup.label.ru
-        ),
+        None => match session.filter.pending_task().filter(|_| session.political) {
+            Some(task) => format!(
+                "Фильтр «{}»: раскраски пока нет — нужны данные {task}",
+                data.ru(session.filter.title_key())
+            ),
+            None => format!(
+                "Европа: {} провинций, {} государств · {}",
+                w.provinces.len(),
+                setup.landed().count(),
+                setup.label.ru
+            ),
+        },
     };
     if q.text != text {
         q.text = text;

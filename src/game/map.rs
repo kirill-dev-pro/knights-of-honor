@@ -1,13 +1,16 @@
-//! Просмотрщик политической карты Европы: подложка, пан/зум, провинция под курсором, выбор кликом.
-//! Раскраска по владельцам — шейдер в [`super::polit`].
+//! Камера карты (общая для политического и стратегического видов): пан/зум, провинция под курсором,
+//! выбор кликом. Раскраска политкарты — шейдер в [`super::polit`], стратегическая карта — [`super::strat`].
 
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 
 use super::hud::Z_MAP;
 use super::load::{Politmap, Session};
+use super::strat::{StratRoot, StratWorld};
 use super::ui::{OpenWindows, UiPointer, WinKind};
 use crate::data::politmap::ProvinceId;
+use crate::data::world::ProvinceInfo;
+use crate::view::strat::{castle_world, world_to_strat};
 use crate::view::{BASE_H, BASE_W, MapView, virtual_to_world};
 
 /// Размер политкарты (`realms.bmp`, `base.bmp`): 1400×1400.
@@ -30,6 +33,35 @@ pub struct MapCam(pub MapView);
 #[derive(Resource, Default, PartialEq)]
 pub struct Hovered(pub Option<ProvinceId>);
 
+/// Клик уже обработан (выбрана армия) — карта его не трогает.
+#[derive(Resource, Default)]
+pub struct ClickTaken(pub bool);
+
+/// Провинция в точке виртуального экрана для текущего вида (политкарта или стратегическая).
+pub fn province_under(
+    v: Vec2,
+    cam: &MapView,
+    political: bool,
+    pm: &Politmap,
+    strat: Option<&StratWorld>,
+) -> Option<ProvinceId> {
+    let m = cam.virtual_to_map(v);
+    if political {
+        pm.map.province_at_f32(m.x, m.y)
+    } else {
+        strat.and_then(|s| s.province_at(m))
+    }
+}
+
+/// Точка замка провинции в координатах карты текущего вида.
+pub fn province_point(p: &ProvinceInfo, political: bool, pm: &Politmap) -> Vec2 {
+    if political {
+        super::polit::castle_px(pm, p.castle_pt)
+    } else {
+        world_to_strat(castle_world(p.castle_pt))
+    }
+}
+
 pub fn spawn_map(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn((
         MapRoot,
@@ -42,6 +74,7 @@ pub fn spawn_map(mut commands: Commands, assets: Res<AssetServer>) {
     ));
     commands.insert_resource(MapCam(MapView::new(Vec2::splat(POLITMAP_SIZE))));
     commands.init_resource::<Hovered>();
+    commands.init_resource::<ClickTaken>();
 }
 
 /// Перетаскивание (любая кнопка мыши), колесо (зум к курсору), стрелки/WASD, `+`/`-`.
@@ -54,8 +87,10 @@ pub fn map_input(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     pm: Option<Res<Politmap>>,
+    strat: Option<Res<StratWorld>>,
     session: Option<ResMut<Session>>,
     mut windows: ResMut<OpenWindows>,
+    mut taken: ResMut<ClickTaken>,
     mut drag: Local<Option<Vec2>>,
     mut press: Local<Option<(Vec2, f32)>>,
     mut cam: ResMut<MapCam>,
@@ -86,9 +121,9 @@ pub fn map_input(
         if let (Some((_, moved)), Some(v), Some(pm), Some(mut session)) =
             (press.take(), cursor, pm, session)
             && moved < CLICK_SLOP
+            && !std::mem::take(&mut taken.0)
         {
-            let m = cam.0.virtual_to_map(v);
-            let id = pm.map.province_at_f32(m.x, m.y);
+            let id = province_under(v, &cam.0, session.political, &pm, strat.as_deref());
             if session.selected != id {
                 session.selected = id;
             }
@@ -143,29 +178,44 @@ pub fn map_input(
     }
 }
 
-/// Переносит состояние камеры карты в Transform карты.
-pub fn apply_map_view(cam: Res<MapCam>, mut root: Single<&mut Transform, With<MapRoot>>) {
-    if !cam.is_changed() {
+type ViewRootItem = (&'static mut Transform, Has<StratRoot>);
+type ViewRootFilter = Or<(With<MapRoot>, With<StratRoot>)>;
+
+/// Переносит состояние камеры карты в Transform корня активного вида (политкарта или стратегическая).
+pub fn apply_map_view(
+    cam: Res<MapCam>,
+    session: Option<Res<Session>>,
+    mut roots: Query<ViewRootItem, ViewRootFilter>,
+) {
+    let political = session.as_ref().is_none_or(|s| s.political);
+    if !cam.is_changed() && !session.is_some_and(|s| s.is_changed()) {
         return;
     }
     let v = cam.0;
     let center_on_screen = v.map_to_virtual(v.map_size / 2.0);
-    root.translation = virtual_to_world(center_on_screen).extend(Z_MAP);
-    root.scale = Vec3::new(v.zoom, v.zoom, 1.0);
+    for (mut t, is_strat) in &mut roots {
+        if is_strat == political {
+            continue;
+        }
+        t.translation = virtual_to_world(center_on_screen).extend(Z_MAP);
+        t.scale = Vec3::new(v.zoom, v.zoom, 1.0);
+    }
 }
 
-/// Провинция под курсором (декодер пикселя → id); пока мышь над интерфейсом — никакой.
+/// Провинция под курсором в текущем виде; пока мышь над интерфейсом — никакой.
 pub fn hover_province(
     pointer: Res<UiPointer>,
     cam: Res<MapCam>,
     pm: Option<Res<Politmap>>,
+    strat: Option<Res<StratWorld>>,
+    session: Option<Res<Session>>,
     mut hovered: ResMut<Hovered>,
 ) {
     let Some(pm) = pm else { return };
+    let political = session.is_none_or(|s| s.political);
     let id = pointer
         .cursor
         .filter(|_| !pointer.over_ui)
-        .map(|v| cam.0.virtual_to_map(v))
-        .and_then(|m| pm.map.province_at_f32(m.x, m.y));
+        .and_then(|v| province_under(v, &cam.0, political, &pm, strat.as_deref()));
     hovered.set_if_neq(Hovered(id));
 }

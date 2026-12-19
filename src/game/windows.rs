@@ -9,12 +9,14 @@ use bevy::sprite::Anchor;
 use super::load::{GameData, Session};
 use super::text::{Align, BitmapText, Fonts};
 use super::ui::WinKind;
-use crate::data::world::{AtlasGrid, Kingdom, Person, ProvinceInfo};
+use crate::data::world::{AtlasGrid, Kingdom, Person, PersonSkill, ProvinceInfo};
 
 const INK: Color = Color::srgb(59.0 / 255.0, 54.0 / 255.0, 24.0 / 255.0);
 const DIM: Color = Color::srgb(0.35, 0.31, 0.22);
 const LIGHT: Color = Color::srgb(230.0 / 255.0, 220.0 / 255.0, 190.0 / 255.0);
 const STONE_DIM: Color = Color::srgb(0.70, 0.70, 0.70);
+/// `textdisabled = 230,230,200` строк навыков в Royal_family.in2.
+const SKILL: Color = Color::srgb(230.0 / 255.0, 230.0 / 255.0, 200.0 / 255.0);
 
 struct Pen<'a, 'w, 's> {
     c: &'a mut Commands<'w, 's>,
@@ -124,6 +126,16 @@ impl Pen<'_, '_, '_> {
     }
 }
 
+/// RU-имя зоны промысла (`rural_areas` в realms.ini): в текстах игры их нет.
+fn resource_zone_ru(zone: &str) -> String {
+    match zone {
+        "forest" => "Лес".into(),
+        "quarry" => "Каменоломня".into(),
+        "foundry" => "Литейная".into(),
+        z => z.into(),
+    }
+}
+
 fn climate_ru(c: Option<&str>) -> &'static str {
     match c {
         Some("snow") => "северный (снега)",
@@ -133,25 +145,25 @@ fn climate_ru(c: Option<&str>) -> &'static str {
     }
 }
 
+/// RU-имя навыка: в kings/*.txt навыки без суффикса `_m` словаря (и с другим написанием у двух).
+fn skill_name(s: &PersonSkill, data: &GameData) -> String {
+    let key = match s.skill.as_str() {
+        "logistic" => "logistics",
+        "engineer" => "engineering",
+        k => k,
+    };
+    data.world
+        .names
+        .get("marshal_skills", &format!("{key}_m"))
+        .or_else(|| data.world.names.get("king_skills", key))
+        .map_or(s.skill.clone(), |n| n.ru.clone())
+}
+
 fn person_line(p: &Person, data: &GameData) -> String {
     let skills: Vec<String> = p
         .skills
         .iter()
-        .map(|s| {
-            // в kings/*.txt навыки без суффикса `_m` словаря (и с другим написанием у двух)
-            let key = match s.skill.as_str() {
-                "logistic" => "logistics",
-                "engineer" => "engineering",
-                k => k,
-            };
-            let n = data
-                .world
-                .names
-                .get("marshal_skills", &format!("{key}_m"))
-                .or_else(|| data.world.names.get("king_skills", key))
-                .map_or(s.skill.clone(), |n| n.ru.clone());
-            format!("{n} {}", s.level)
-        })
+        .map(|s| format!("{} {}", skill_name(s, data), s.level))
         .collect();
     if skills.is_empty() {
         p.name.clone()
@@ -285,13 +297,14 @@ pub fn fill(
                 INK,
                 Align::Left,
             );
-            // сельские зоны: деревни — RU-имена с диска (zone_village), остальное — ключ zones.ini
+            // сельские зоны: деревни — RU-имена с диска (zone_village); у леса, каменоломни и литейной
+            // строк в RU 1.05 нет (Texts/ui/Zone titles.txt знает только четыре вида) — свои имена
             let mut villages = Vec::new();
             let mut other = Vec::new();
             for (zone, n) in &p.rural {
                 match w.texts.ru(&format!("zone_village;{zone}")) {
                     Some(ru) => villages.push(format!("{ru} ×{n}")),
-                    None => other.push(format!("{zone} ×{n}")),
+                    None => other.push(format!("{} ×{n}", resource_zone_ru(zone))),
                 }
             }
             if !villages.is_empty() {
@@ -310,7 +323,7 @@ pub fn fill(
                     lx,
                     y,
                     530.0,
-                    format!("Прочие зоны: {}", other.join(", ")),
+                    format!("Промыслы: {}", other.join(", ")),
                     "arial_10",
                     DIM,
                     Align::Left,
@@ -482,9 +495,33 @@ pub fn fill(
                     STONE_DIM,
                     Align::Left,
                 );
-                let skills = person_line(king, data);
-                let skills = skills.split_once(" — ").map_or("", |s| s.1).to_owned();
-                pen.shadowed(240.0, 148.0, 170.0, skills, "arial_10", LIGHT, Align::Left);
+                // [king_skills] 240,148: строки [skill_N] через 15 px, шрифт notices, цвет 230,230,200;
+                // три звезды [star_K] с x 70/83/96 (у длинного имени — сразу за ним), золотые по уровню
+                let star = assets
+                    .load_builder()
+                    .with_settings(|s: &mut ImageLoaderSettings| {
+                        s.sampler = ImageSampler::nearest()
+                    })
+                    .load("ui/star.png");
+                for (i, s) in king.skills.iter().take(5).enumerate() {
+                    let y = 148.0 + 15.0 * i as f32;
+                    let name = skill_name(s, data);
+                    let sx = 70f32.max(fonts.measure("notices", &name).ceil() + 4.0);
+                    pen.text(240.0, y, 170.0, name, "notices", SKILL, Align::Left);
+                    for k in 0..3u32 {
+                        let frame = if k < s.level { 12.0 } else { 0.0 };
+                        pen.c.spawn((
+                            ChildOf(parent),
+                            Sprite {
+                                image: star.clone(),
+                                rect: Some(Rect::new(0.0, frame, 13.0, frame + 12.0)),
+                                ..default()
+                            },
+                            Anchor::TOP_LEFT,
+                            Transform::from_xyz(240.0 + sx + 13.0 * k as f32, -(y + 2.0), 0.1),
+                        ));
+                    }
+                }
             } else {
                 pen.shadowed(
                     240.0,
@@ -671,8 +708,11 @@ pub fn fill(
             );
         }
         WinKind::Court => {
-            let title = data.ru("top_toolbar;view_knights");
-            let title = title.split('<').next().unwrap_or("").trim().to_owned();
+            let title = data.ru_for(
+                "top_toolbar;view_knights",
+                player.map(|k| k.key.as_str()),
+                None,
+            );
             pen.text(
                 33.0,
                 44.0,
@@ -797,6 +837,6 @@ pub fn fill(
                 Align::Center,
             );
         }
-        WinKind::Menu | WinKind::Legend => {}
+        WinKind::Menu | WinKind::Legend | WinKind::LegendReligion => {}
     }
 }

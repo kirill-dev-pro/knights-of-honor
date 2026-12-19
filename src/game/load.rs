@@ -9,12 +9,13 @@ use bevy::prelude::*;
 
 use super::assets::RawBytes;
 use super::text::{FONT_KEYS, Fonts};
+use crate::data::declension::Declension;
 use crate::data::politmap::{PoliticalMap, ProvinceId};
 use crate::data::screens::WindowLayout;
 use crate::data::world::{Period, PeriodSetup, WorldData, WorldSources};
 
 /// `web/assets/data/*.json`.
-pub const DATA_FILES: [&str; 7] = [
+pub const DATA_FILES: [&str; 8] = [
     "kingdoms_provinces",
     "names_en_ru",
     "buildings",
@@ -22,6 +23,7 @@ pub const DATA_FILES: [&str; 7] = [
     "heraldry",
     "kings",
     "ui_texts",
+    "declension",
 ];
 
 /// `web/assets/ui/screens/*.in2` (копии `Defs/Screens/**` под короткими именами, см. prepare_assets.py).
@@ -58,6 +60,8 @@ pub struct Politmap {
 pub struct GameData {
     pub world: WorldData,
     pub layouts: HashMap<String, WindowLayout>,
+    /// Падежи названий для `<KINGDOM:gen>` и т. п.
+    pub declension: Declension,
 }
 
 impl GameData {
@@ -72,6 +76,11 @@ impl GameData {
             .ru(reference)
             .unwrap_or_else(|| reference.to_owned())
     }
+
+    /// RU-строка с подстановкой `<KINGDOM:падеж>` (государство игрока) и `<REALM:падеж>`.
+    pub fn ru_for(&self, reference: &str, kingdom: Option<&str>, realm: Option<&str>) -> String {
+        self.declension.expand(&self.ru(reference), kingdom, realm)
+    }
 }
 
 /// Партия: эпоха, за кого играем, что выбрано, режимы вида.
@@ -85,6 +94,52 @@ pub struct Session {
     pub political: bool,
     /// Заглушка тумана войны (G): видны свои земли, вассалы, сюзерен и их соседи.
     pub fog: bool,
+    /// Фильтр политического вида (цифровой блок).
+    pub filter: PolitFilter,
+}
+
+/// Фильтры политического вида — кнопки `politmapbtnswnd.in2`, их сетка 3×3 повторяет цифровой блок:
+/// 7 государства, 8 отношения, 9 дип. отношения / 4 религии, 5 риск мятежа, 6 товары /
+/// 1 отряды, 2 постройки, 3 выход из политического вида.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PolitFilter {
+    #[default]
+    Vassals,
+    Relation,
+    Stance,
+    Religion,
+    RevoltRisk,
+    Assets,
+    Units,
+    Buildings,
+}
+
+impl PolitFilter {
+    /// Строка заголовка легенды (`politicallegend;*_title`).
+    pub fn title_key(self) -> &'static str {
+        match self {
+            PolitFilter::Vassals => "politicallegend;vassals_title",
+            PolitFilter::Relation => "politicallegend;relations_title",
+            PolitFilter::Stance => "politicallegend;stance_title",
+            PolitFilter::Religion => "politicallegend;religion_title",
+            PolitFilter::RevoltRisk => "politicallegend;rebellion_title",
+            PolitFilter::Assets => "politicallegend;assets_title",
+            PolitFilter::Units => "politicallegend;units_title",
+            PolitFilter::Buildings => "politicallegend;buildings_title",
+        }
+    }
+
+    /// Задача очереди, которая даст данные для раскраски; `None` — фильтр уже работает.
+    pub fn pending_task(self) -> Option<&'static str> {
+        match self {
+            PolitFilter::Vassals | PolitFilter::Religion => None,
+            PolitFilter::Relation | PolitFilter::Stance => Some("Q11"),
+            PolitFilter::RevoltRisk => Some("Q18"),
+            PolitFilter::Assets => Some("Q7/Q8"),
+            PolitFilter::Units => Some("Q14"),
+            PolitFilter::Buildings => Some("Q6"),
+        }
+    }
 }
 
 impl Session {
@@ -165,6 +220,7 @@ pub fn finish_loading(
                 selected: None,
                 political: true,
                 fog: false,
+                filter: PolitFilter::default(),
             });
             commands.insert_resource(pm);
             commands.insert_resource(data);
@@ -215,7 +271,11 @@ fn build(
     let fonts = Fonts::build(&font_bytes, images)?;
     Ok((
         Politmap { map, adjacency },
-        GameData { world, layouts },
+        GameData {
+            world,
+            layouts,
+            declension: Declension::from_json(json("declension")?)?,
+        },
         fonts,
     ))
 }

@@ -1,0 +1,1035 @@
+//! Стратегическая карта (Q3b): мир 28 672 px в виде сверху под углом, как в оригинале.
+//!
+//! * **земля** — один квад с шейдером `shaders/strat_ground.wgsl`: сетки мира (`maps/world/*.dt`)
+//!   лежат в GPU целиком (≈ 20 МБ), текстуры земли — массивом с мипами; потоковой подгрузки нет;
+//! * **деревья** — второй квад, `shaders/strat_trees.wgsl` (дерево в каждой клетке wtrees.dt);
+//! * пятна, горы, озёра, зоны, города, флаги, облака, подписи, армии — спрайты Bevy в атласах
+//!   `strat/*.png` (собирает `web/prepare_assets.py`), дети [`StratRoot`].
+//!
+//! Переключение с политкартой — F10 / кнопка `polit_map` ([`sync_view`]): у каждого вида своя камера,
+//! центр переносится в ту же точку Европы. Форматы и координаты — `docs/ENGINE.md`, «Стратегическая карта».
+
+use std::collections::HashMap;
+
+use bevy::asset::{LoadState, RenderAssetUsages};
+use bevy::image::{
+    ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
+};
+use bevy::prelude::*;
+use bevy::render::render_resource::{
+    AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat, TextureViewDescriptor,
+    TextureViewDimension,
+};
+use bevy::shader::ShaderRef;
+use bevy::sprite::Anchor;
+use bevy::sprite_render::{AlphaMode2d, Material2d, MeshMaterial2d};
+
+use super::assets::RawBytes;
+use super::hud::Z_MAP;
+use super::load::{GameData, Session};
+use super::map::{Hovered, MapCam, MapRoot, POLITMAP_SIZE};
+use super::polit::MapMarker;
+use super::screen::ScreenFit;
+use super::text::{Align, BitmapText};
+use crate::data::strat::StratDefs;
+use crate::data::worldmap::{CELLS, VERTS, WORLD_FILES, WorldGrids};
+use crate::view::MapView;
+use crate::view::raster::{Rgba, ramps_from};
+use crate::view::strat::{
+    DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM, STRAT_SIZE, castle_culture, castle_world, depth, mip_lod,
+    polit_to_strat, strat_local, strat_to_polit, town_level, world_to_strat, zone_culture,
+    zone_level,
+};
+use crate::view::strat_tex::{
+    self, ArrayTex, TILE_MIPS, cell_texture, coarse_texture, kingdom_flag, kingdom_lut,
+    terrain_arrays, tile_atlas, tree_sheets, vertex_texture,
+};
+
+/// Слои внутри [`StratRoot`] (локальный z).
+const Z_GROUND: f32 = 0.0;
+const Z_PATCH: f32 = 0.1;
+const Z_TREES: f32 = 0.2;
+/// Объекты, зоны, города, армии: `Z_OBJECT + depth × Z_DEPTH` — ниже на экране рисуется поверх.
+pub const Z_OBJECT: f32 = 0.3;
+pub const Z_DEPTH: f32 = 0.4;
+const Z_CLOUD_SHADOW: f32 = 0.85;
+const Z_CLOUD: f32 = 0.9;
+const Z_LABEL: f32 = 0.95;
+/// Подписи провинций видны начиная с этого зума.
+const LABEL_MIN_ZOOM: f32 = 0.3;
+/// Кремовые подписи с тёмной тенью (скриншоты 22, 78 оригинала).
+const LABEL_COLOR: Color = Color::srgb(0.96, 0.93, 0.80);
+const LABEL_SHADOW: Color = Color::srgba(0.05, 0.04, 0.02, 0.9);
+/// Облака: сколько вокруг вида, скорость ветра (страт-px/с).
+const CLOUDS: usize = 14;
+const WIND: Vec2 = Vec2::new(14.0, 4.0);
+/// Флаги: кадров и кадров в секунду (`animtime = 66` мс).
+pub const FLAG_FPS: f32 = 15.0;
+
+// ---------------------------------------------------------------- материалы
+
+/// Земля: `shaders/strat_ground.wgsl`.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct GroundMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    pub vgrid: Handle<Image>,
+    #[texture(2)]
+    #[sampler(3)]
+    pub cgrid: Handle<Image>,
+    #[texture(4)]
+    #[sampler(5)]
+    pub sgrid: Handle<Image>,
+    #[texture(6, dimension = "2d_array")]
+    #[sampler(7)]
+    pub terrain: Handle<Image>,
+    #[texture(8, dimension = "2d_array")]
+    #[sampler(9)]
+    pub water: Handle<Image>,
+    #[texture(10)]
+    #[sampler(11)]
+    pub tiles: Handle<Image>,
+    #[texture(12)]
+    #[sampler(13)]
+    pub lut: Handle<Image>,
+    #[uniform(14)]
+    pub params: GroundParams,
+}
+
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
+pub struct GroundParams {
+    /// x: время, y: мип, z: полуширина полосы границы (доля клетки), w: границы государств.
+    pub a: Vec4,
+    /// x: провинция под курсором (−1), y: выбранная, z: мип тайлов.
+    pub b: Vec4,
+}
+
+impl Material2d for GroundMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/strat_ground.wgsl".into()
+    }
+}
+
+/// Деревья: `shaders/strat_trees.wgsl`.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct TreesMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    pub cgrid: Handle<Image>,
+    #[texture(2, dimension = "2d_array")]
+    #[sampler(3)]
+    pub sheets: Handle<Image>,
+    #[uniform(4)]
+    pub params: TreeParams,
+}
+
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
+pub struct TreeParams {
+    /// x: мип листов.
+    pub a: Vec4,
+    /// Точки привязки наборов 1…5.
+    pub origins: [Vec4; 6],
+}
+
+impl Material2d for TreesMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/strat_trees.wgsl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
+    }
+}
+
+// ---------------------------------------------------------------- ресурсы и компоненты
+
+/// Корень стратегической карты: локальные координаты — [`strat_local`], масштаб — зум камеры.
+#[derive(Component)]
+pub struct StratRoot;
+
+/// Сетки мира и описание ассетов (на CPU: выбор провинции, пути армий).
+#[derive(Resource)]
+pub struct StratWorld {
+    pub grids: WorldGrids,
+    pub defs: StratDefs,
+}
+
+impl StratWorld {
+    /// Провинция в точке стратегической карты (страт-px).
+    pub fn province_at(&self, s: Vec2) -> Option<crate::data::politmap::ProvinceId> {
+        let w = crate::view::strat::strat_to_world(s);
+        self.grids.realms.province_at_world(w.x, w.y)
+    }
+}
+
+#[derive(Resource)]
+pub struct StratLayer {
+    pub ground: Handle<GroundMaterial>,
+    pub trees: Handle<TreesMaterial>,
+    pub lut: Handle<Image>,
+}
+
+/// Перекрашенные в цвета государств картинки (флаги замков, знамёна армий, фигуры армий).
+#[derive(Resource, Default)]
+pub struct KingdomArt {
+    pub castle_flags: HashMap<usize, Handle<Image>>,
+    pub army_flags: HashMap<usize, Handle<Image>>,
+    pub armies: HashMap<usize, Handle<Image>>,
+    pub flag_layout: Option<Handle<TextureAtlasLayout>>,
+    pub banner_layout: Option<Handle<TextureAtlasLayout>>,
+    pub army_layout: Option<Handle<TextureAtlasLayout>>,
+    /// Лист армии (RGBA и карта W) и рампы `colorization` — на CPU для перекраски новых армий.
+    pub army_sheets: Option<(Rgba, Rgba)>,
+    pub ramps: Vec<Vec<[u8; 3]>>,
+}
+
+/// Камеры двух видов: активная лежит в [`MapCam`], вторая ждёт здесь.
+#[derive(Resource)]
+pub struct ViewCams {
+    pub polit: MapView,
+    pub strat: MapView,
+    /// Стратегический вид ещё не показывали: центр — на столице игрока, а не перенос с политкарты.
+    pub fresh_strat: bool,
+    /// Политкарта, какой её открыли с стратегической: если её не двигали, возвращаемся туда же, где были
+    /// (центр политкарты на мелком зуме зажат и не хранит точку).
+    pub polit_opened: Option<MapView>,
+}
+
+/// Анимация по кадрам атласа (флаги).
+#[derive(Component)]
+pub struct FrameAnim {
+    pub frames: usize,
+    pub fps: f32,
+    pub phase: f32,
+}
+
+#[derive(Component)]
+pub struct Cloud {
+    vel: Vec2,
+    /// Точка облака (тени) в страт-px.
+    pos: Vec2,
+}
+
+/// Загрузка в два шага: сетки и `strat.json`, затем картинки по списку из json.
+#[derive(Resource)]
+pub struct StratPending {
+    raw: Vec<(String, Handle<RawBytes>)>,
+    images: Vec<(String, Handle<Image>)>,
+    defs: Option<StratDefs>,
+}
+
+/// Картинки только для CPU (собираются в массивы текстур / перекрашиваются).
+const CPU_IMAGES: [&str; 5] = [
+    "strat/army.png",
+    "strat/army_w.png",
+    "strat/flags.png",
+    "strat/flags_w.png",
+    "strat/colorization.png",
+];
+
+pub fn start_strat_loading(mut commands: Commands, assets: Res<AssetServer>) {
+    let mut raw: Vec<(String, Handle<RawBytes>)> = WORLD_FILES
+        .iter()
+        .map(|f| {
+            let p = format!("maps/world/{f}.dt");
+            (p.clone(), assets.load(p))
+        })
+        .collect();
+    raw.push(("data/strat.json".into(), assets.load("data/strat.json")));
+    commands.insert_resource(StratPending {
+        raw,
+        images: Vec::new(),
+        defs: None,
+    });
+}
+
+fn load_image(assets: &AssetServer, path: &str, cpu_only: bool) -> Handle<Image> {
+    let usage = if cpu_only {
+        RenderAssetUsages::MAIN_WORLD
+    } else {
+        RenderAssetUsages::default()
+    };
+    assets
+        .load_builder()
+        .with_settings(move |s: &mut ImageLoaderSettings| s.asset_usage = usage)
+        .load(path.to_owned())
+}
+
+fn rgba(images: &Assets<Image>, h: &Handle<Image>) -> Option<Rgba> {
+    let img = images.get(h)?;
+    let data = img.data.clone()?;
+    Rgba::from_raw(img.width(), img.height(), data).ok()
+}
+
+/// Ждёт файлы стратегической карты и [`GameData`], собирает текстуры и расставляет всё на карте.
+#[allow(clippy::too_many_arguments)]
+pub fn strat_loading(
+    mut commands: Commands,
+    pending: Option<ResMut<StratPending>>,
+    assets: Res<AssetServer>,
+    raw: Res<Assets<RawBytes>>,
+    data: Option<Res<GameData>>,
+    session: Option<ResMut<Session>>,
+    cam: Res<MapCam>,
+    mut images: ResMut<Assets<Image>>,
+    mut layouts: ResMut<Assets<TextureAtlasLayout>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut ground_mats: ResMut<Assets<GroundMaterial>>,
+    mut tree_mats: ResMut<Assets<TreesMaterial>>,
+) {
+    let Some(mut pending) = pending else { return };
+    for (name, state) in pending
+        .raw
+        .iter()
+        .map(|(n, h)| (n, assets.get_load_state(h)))
+        .chain(
+            pending
+                .images
+                .iter()
+                .map(|(n, h)| (n, assets.get_load_state(h))),
+        )
+    {
+        if let Some(LoadState::Failed(err)) = state {
+            error!("стратегическая карта: не загрузился {name}: {err}");
+            commands.remove_resource::<StratPending>();
+            return;
+        }
+    }
+    if pending.defs.is_none() {
+        let Some(json) = pending
+            .raw
+            .iter()
+            .find(|(n, _)| n.ends_with(".json"))
+            .and_then(|(_, h)| raw.get(h))
+        else {
+            return;
+        };
+        match StratDefs::from_json(&json.0) {
+            Ok(defs) => {
+                let mut list: Vec<(String, bool)> = defs
+                    .terrain
+                    .values()
+                    .map(|t| (t.file.clone(), true))
+                    .collect();
+                list.push((defs.objects_atlas.clone(), false));
+                list.push((defs.towns_atlas.clone(), false));
+                list.push((defs.zones_atlas.clone(), false));
+                list.push((defs.clouds_atlas.clone(), false));
+                list.extend(CPU_IMAGES.iter().map(|p| (p.to_string(), true)));
+                pending.images = list
+                    .into_iter()
+                    .map(|(p, cpu)| {
+                        let h = load_image(&assets, &p, cpu);
+                        (p, h)
+                    })
+                    .collect();
+                pending.defs = Some(defs);
+            }
+            Err(e) => {
+                error!("{e}");
+                commands.remove_resource::<StratPending>();
+            }
+        }
+        return;
+    }
+    let (Some(data), Some(mut session)) = (data, session) else {
+        return;
+    };
+    if pending.raw.iter().any(|(_, h)| raw.get(h).is_none())
+        || pending.images.iter().any(|(_, h)| images.get(h).is_none())
+    {
+        return;
+    }
+    let started = bevy::platform::time::Instant::now();
+    let files: Vec<&[u8]> = WORLD_FILES
+        .iter()
+        .map(|f| {
+            let p = format!("maps/world/{f}.dt");
+            let h = &pending.raw.iter().find(|(n, _)| *n == p).unwrap().1;
+            raw.get(h).unwrap().0.as_slice()
+        })
+        .collect();
+    let grids = match WorldGrids::from_files(std::array::from_fn(|i| files[i])) {
+        Ok(g) => g,
+        Err(e) => {
+            error!("стратегическая карта: {e}");
+            commands.remove_resource::<StratPending>();
+            return;
+        }
+    };
+    let defs = pending.defs.take().unwrap();
+    let img = |path: &str| -> Option<Rgba> {
+        let h = &pending.images.iter().find(|(n, _)| n == path)?.1;
+        rgba(&images, h)
+    };
+    let handle = |path: &str| -> Handle<Image> {
+        pending
+            .images
+            .iter()
+            .find(|(n, _)| n == path)
+            .map(|(_, h)| h.clone())
+            .unwrap_or_default()
+    };
+    let built = (|| -> Result<_, String> {
+        let (terrain, water, layer_of) = terrain_arrays(&defs, |p| img(p))?;
+        let objects = img(&defs.objects_atlas).ok_or("нет атласа объектов")?;
+        let tiles = tile_atlas(&defs, &objects);
+        let (trees, origins) = tree_sheets(&defs, &objects)?;
+        let ramps = ramps_from(&img("strat/colorization.png").ok_or("нет рамп")?);
+        let army = (
+            img("strat/army.png").ok_or("нет армии")?,
+            img("strat/army_w.png").ok_or("нет армии (W)")?,
+        );
+        let flags = (
+            img("strat/flags.png").ok_or("нет флагов")?,
+            img("strat/flags_w.png").ok_or("нет флагов (W)")?,
+        );
+        Ok((
+            terrain, water, layer_of, tiles, trees, origins, ramps, army, flags,
+        ))
+    })();
+    let (terrain, water, layer_of, tiles, trees, origins, ramps, army_rgba, flags_rgba) =
+        match built {
+            Ok(b) => b,
+            Err(e) => {
+                error!("стратегическая карта: {e}");
+                commands.remove_resource::<StratPending>();
+                return;
+            }
+        };
+
+    // --- текстуры в GPU
+    let grid = |w: usize, data: Vec<u8>, format: TextureFormat| {
+        let mut i = Image::new(
+            Extent3d {
+                width: w as u32,
+                height: w as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            data,
+            format,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        i.sampler = ImageSampler::nearest();
+        i
+    };
+    let vgrid = images.add(grid(
+        VERTS,
+        vertex_texture(&grids, &layer_of),
+        TextureFormat::Rg8Unorm,
+    ));
+    let cgrid = images.add(grid(CELLS, cell_texture(&grids), TextureFormat::Rgba8Unorm));
+    let sgrid = images.add(grid(
+        grids.shores.side,
+        coarse_texture(&grids),
+        TextureFormat::Rg8Unorm,
+    ));
+    let terrain = images.add(array_image(terrain, ImageAddressMode::Repeat));
+    let water = images.add(array_image(water, ImageAddressMode::Repeat));
+    let tiles = images.add(array_image(tiles, ImageAddressMode::ClampToEdge));
+    let sheets = images.add(array_image(trees, ImageAddressMode::ClampToEdge));
+    let setup = data.world.period(session.period);
+    let mut lut = Image::new(
+        Extent3d {
+            width: 256,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        kingdom_lut(setup),
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    lut.sampler = ImageSampler::nearest();
+    let lut = images.add(lut);
+    let ground = ground_mats.add(GroundMaterial {
+        vgrid,
+        cgrid: cgrid.clone(),
+        sgrid,
+        terrain,
+        water,
+        tiles,
+        lut: lut.clone(),
+        params: GroundParams {
+            a: Vec4::new(0.0, 0.0, 0.15, 1.0),
+            b: Vec4::new(-1.0, -1.0, 0.0, 0.0),
+        },
+    });
+    let mut o = [Vec4::ZERO; 6];
+    for (k, v) in origins.iter().enumerate() {
+        o[k] = Vec4::new(v[0], v[1], 0.0, 0.0);
+    }
+    let trees_mat = tree_mats.add(TreesMaterial {
+        cgrid,
+        sheets,
+        params: TreeParams {
+            a: Vec4::ZERO,
+            origins: o,
+        },
+    });
+
+    // --- корень, земля, деревья
+    let root = commands
+        .spawn((
+            StratRoot,
+            Transform::from_xyz(0.0, 0.0, Z_MAP),
+            Visibility::Hidden,
+        ))
+        .id();
+    let quad = meshes.add(Rectangle::new(STRAT_SIZE.x, STRAT_SIZE.y));
+    commands.spawn((
+        ChildOf(root),
+        Mesh2d(quad.clone()),
+        MeshMaterial2d(ground.clone()),
+        Transform::from_xyz(0.0, 0.0, Z_GROUND),
+    ));
+    commands.spawn((
+        ChildOf(root),
+        Mesh2d(quad),
+        MeshMaterial2d(trees_mat.clone()),
+        Transform::from_xyz(0.0, 0.0, Z_TREES),
+    ));
+
+    // --- пятна и объекты (горы, озёра, водопады)
+    let objects_img = handle(&defs.objects_atlas);
+    for &[n, x, y, patch] in &defs.objects {
+        let Some(s) = defs
+            .object_names
+            .get(n as usize)
+            .and_then(|k| defs.sprites.get(k))
+        else {
+            continue;
+        };
+        let at = world_to_strat(Vec2::new(x as f32, y as f32));
+        let z = if patch != 0 {
+            Z_PATCH + depth(at) * 0.05
+        } else {
+            Z_OBJECT + depth(at) * Z_DEPTH
+        };
+        commands.spawn((
+            ChildOf(root),
+            atlas_sprite(&objects_img, s.rect),
+            anchor(s.origin, s.rect),
+            Transform::from_translation(strat_local(at).extend(z)),
+        ));
+    }
+
+    // --- зоны: деревни, фермы, монастыри, гавани, лес, каменоломни, литейные
+    let era = session.period.key();
+    let dev = defs.devlevels.get(era).cloned();
+    let zones_img = handle(&defs.zones_atlas);
+    let religion_of = |pid: u8| -> String {
+        let p = data.world.province(pid);
+        p.and_then(|p| p.religion.clone())
+            .or_else(|| setup.owner_of(pid).map(|k| k.religion.clone()))
+            .unwrap_or_else(|| "catholic".into())
+    };
+    for (i, z) in defs.zone_list.iter().enumerate() {
+        let level = dev.as_ref().map_or(0, |d| zone_level(i as u32, d));
+        let Some((_, s)) = defs.zone(zone_culture(&religion_of(z.3)), &z.0, level) else {
+            continue;
+        };
+        let at = world_to_strat(Vec2::new(z.1 as f32, z.2 as f32));
+        commands.spawn((
+            ChildOf(root),
+            atlas_sprite(&zones_img, s.rect),
+            anchor(s.origin, s.rect),
+            Transform::from_translation(strat_local(at).extend(Z_OBJECT + depth(at) * Z_DEPTH)),
+        ));
+    }
+
+    // --- перекраска флагов и армий в цвета государств
+    let mut art = KingdomArt::default();
+    let fl = &defs.flags;
+    let castle_row = (
+        fl.castle.y,
+        fl.castle.frame[0],
+        fl.castle.frame[1] * fl.castle.frames,
+        fl.castle.count,
+    );
+    let army_row = (
+        fl.army.y,
+        fl.army.frame[0],
+        fl.army.frame[1] * fl.army.frames,
+        fl.army.count,
+    );
+    for (ki, k) in setup.kingdoms.iter().enumerate() {
+        if k.provinces.is_empty() {
+            continue;
+        }
+        let castle = kingdom_flag(
+            &flags_rgba.0,
+            &flags_rgba.1,
+            castle_row,
+            &ramps,
+            k.color1,
+            k.color2,
+            k.ornament,
+        );
+        let banner = kingdom_flag(
+            &flags_rgba.0,
+            &flags_rgba.1,
+            army_row,
+            &ramps,
+            k.color1,
+            k.color2,
+            k.ornament,
+        );
+        art.castle_flags
+            .insert(ki, images.add(sprite_image(castle)));
+        art.army_flags.insert(ki, images.add(sprite_image(banner)));
+    }
+    let flag_layout = layouts.add(TextureAtlasLayout::from_grid(
+        UVec2::new(fl.castle.frame[0], fl.castle.frame[1]),
+        1,
+        fl.castle.frames,
+        None,
+        None,
+    ));
+    art.flag_layout = Some(flag_layout.clone());
+    art.banner_layout = Some(layouts.add(TextureAtlasLayout::from_grid(
+        UVec2::new(fl.army.frame[0], fl.army.frame[1]),
+        1,
+        fl.army.frames,
+        None,
+        None,
+    )));
+    let a = &defs.army;
+    art.army_layout = Some(layouts.add(TextureAtlasLayout::from_grid(
+        UVec2::new(a.frame[0], a.frame[1]),
+        a.dirs,
+        a.walk_rows + a.idle_rows,
+        None,
+        None,
+    )));
+
+    // --- города, флаги на башнях, подписи
+    let towns_img = handle(&defs.towns_atlas);
+    for p in &data.world.provinces {
+        let at = world_to_strat(castle_world(p.castle_pt));
+        let culture = castle_culture(&religion_of(p.id));
+        let level = dev.as_ref().map_or(0, |d| town_level(p.id as u32, d));
+        let Some(t) = defs.town(culture, level) else {
+            continue;
+        };
+        let z = Z_OBJECT + depth(at) * Z_DEPTH;
+        commands.spawn((
+            ChildOf(root),
+            atlas_sprite(&towns_img, t.rect),
+            anchor(t.origin, t.rect),
+            Transform::from_translation(strat_local(at).extend(z)),
+        ));
+        if let Some(ki) = setup.owner_index(p.id)
+            && let Some(img) = art.castle_flags.get(&ki)
+        {
+            for (fi, f) in t.flags.iter().enumerate() {
+                let fat = at + Vec2::new(f[0] as f32, f[1] as f32);
+                commands.spawn((
+                    ChildOf(root),
+                    Sprite::from_atlas_image(
+                        img.clone(),
+                        TextureAtlas {
+                            layout: flag_layout.clone(),
+                            index: 0,
+                        },
+                    ),
+                    anchor(
+                        fl.castle.origin,
+                        [0, 0, fl.castle.frame[0], fl.castle.frame[1]],
+                    ),
+                    FrameAnim {
+                        frames: fl.castle.frames as usize,
+                        fps: FLAG_FPS,
+                        phase: (p.id as f32 * 0.37 + fi as f32 * 0.21).fract(),
+                    },
+                    Transform::from_translation(strat_local(fat).extend(z + 0.0001)),
+                ));
+            }
+        }
+        let title = at + Vec2::new(t.title[0] as f32, t.title[1] as f32);
+        commands.spawn((
+            ChildOf(root),
+            MapMarker {
+                min_zoom: LABEL_MIN_ZOOM,
+            },
+            BitmapText::new(p.name.ru.clone(), "tooltips")
+                .color(LABEL_COLOR)
+                .shadow(LABEL_SHADOW)
+                .align(Align::Center),
+            Transform::from_translation(strat_local(title).extend(Z_LABEL)),
+        ));
+    }
+
+    // --- облака вокруг стартового вида
+    let clouds_img = handle(&defs.clouds_atlas);
+    let player_cap = session
+        .player
+        .and_then(|i| setup.kingdoms[i].capital)
+        .and_then(|c| data.world.province(c))
+        .map(|p| world_to_strat(castle_world(p.castle_pt)))
+        .unwrap_or(STRAT_SIZE / 2.0);
+    for i in 0..CLOUDS {
+        let kind = if i % 2 == 0 { "cloud1" } else { "cloud2" };
+        let pos = player_cap
+            + Vec2::new(
+                (crate::view::strat::percent_hash(i as u32, 11) as f32 - 50.0) * 40.0,
+                (crate::view::strat::percent_hash(i as u32, 12) as f32 - 50.0) * 30.0,
+            );
+        spawn_cloud(&mut commands, root, &defs, &clouds_img, kind, pos, i);
+    }
+
+    // --- камера стратегического вида: столица игрока, 1:1
+    let mut strat = MapView::new(STRAT_SIZE);
+    strat.min_zoom = MIN_ZOOM;
+    strat.max_zoom = MAX_ZOOM;
+    strat.zoom = DEFAULT_ZOOM;
+    strat.center_on(player_cap);
+    commands.insert_resource(ViewCams {
+        polit: cam.0,
+        strat,
+        fresh_strat: true,
+        polit_opened: None,
+    });
+    // оригинал стартует со стратегической карты
+    session.political = false;
+
+    info!(
+        "стратегическая карта готова: мир {}×{} клеток, текстур земли {}, объектов {}, зон {}, городов {} ({} мс)",
+        CELLS,
+        CELLS,
+        defs.terrain.len(),
+        defs.objects.len(),
+        defs.zone_list.len(),
+        data.world.provinces.len(),
+        started.elapsed().as_millis()
+    );
+    art.army_sheets = Some(army_rgba);
+    art.ramps = ramps;
+    commands.insert_resource(art);
+    commands.insert_resource(StratLayer {
+        ground,
+        trees: trees_mat,
+        lut,
+    });
+    commands.insert_resource(StratWorld { grids, defs });
+    commands.remove_resource::<StratPending>();
+}
+
+fn spawn_cloud(
+    commands: &mut Commands,
+    root: Entity,
+    defs: &StratDefs,
+    img: &Handle<Image>,
+    kind: &str,
+    pos: Vec2,
+    seed: usize,
+) {
+    let speed = 0.8 + (seed % 5) as f32 * 0.1;
+    let cloud = commands
+        .spawn((
+            ChildOf(root),
+            Cloud {
+                vel: WIND * speed,
+                pos,
+            },
+            Transform::from_translation(strat_local(pos).extend(0.0)),
+            Visibility::Inherited,
+        ))
+        .id();
+    for (part, z) in [("shadow", Z_CLOUD_SHADOW), ("cloud", Z_CLOUD)] {
+        let Some(c) = defs.clouds.get(&format!("{kind}_{part}")) else {
+            continue;
+        };
+        let alpha = if part == "shadow" { 0.55 } else { 0.92 };
+        let mut sprite = atlas_sprite(img, c.rect);
+        sprite.color = Color::srgba(1.0, 1.0, 1.0, alpha);
+        commands.spawn((
+            ChildOf(cloud),
+            sprite,
+            anchor(c.origin, c.rect),
+            // y экрана вниз, y Bevy вверх
+            Transform::from_xyz(c.offset[0] as f32, -(c.offset[1] as f32), z),
+        ));
+    }
+}
+
+/// Спрайт из атласа по прямоугольнику `[x, y, w, h]`.
+pub fn atlas_sprite(img: &Handle<Image>, r: [u32; 4]) -> Sprite {
+    Sprite {
+        image: img.clone(),
+        rect: Some(Rect::new(
+            r[0] as f32,
+            r[1] as f32,
+            (r[0] + r[2]) as f32,
+            (r[1] + r[3]) as f32,
+        )),
+        ..default()
+    }
+}
+
+/// Точка привязки `origin` (px картинки, y вниз) → якорь Bevy (−0.5…0.5, y вверх).
+pub fn anchor(origin: [i32; 2], r: [u32; 4]) -> Anchor {
+    Anchor(Vec2::new(
+        origin[0] as f32 / r[2].max(1) as f32 - 0.5,
+        0.5 - origin[1] as f32 / r[3].max(1) as f32,
+    ))
+}
+
+/// Картинка спрайта (перекрашенный лист) в GPU.
+pub fn sprite_image(r: Rgba) -> Image {
+    Image::new(
+        Extent3d {
+            width: r.w,
+            height: r.h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        r.data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+/// Массив текстур с мипами (или одна текстура с мипами при `layers = 1`).
+fn array_image(t: ArrayTex, address: ImageAddressMode) -> Image {
+    let array = t.layers > 1;
+    let mut img = Image::new_uninit(
+        Extent3d {
+            width: t.w,
+            height: t.h,
+            depth_or_array_layers: t.layers,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm, // сырые sRGB-байты: шейдер считает в sRGB, как оригинал
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.texture_descriptor.mip_level_count = t.mips;
+    img.data = Some(t.data);
+    if array {
+        img.texture_view_descriptor = Some(TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..default()
+        });
+    }
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: address,
+        address_mode_v: address,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    img
+}
+
+// ---------------------------------------------------------------- переключение видов
+
+/// F10 / кнопка `polit_map`: прячет один корень, показывает другой и меняет камеру,
+/// сохраняя точку Европы в центре экрана.
+pub fn sync_view(
+    session: Option<Res<Session>>,
+    cams: Option<ResMut<ViewCams>>,
+    mut cam: ResMut<MapCam>,
+    mut shown: Local<Option<bool>>,
+    mut polit_root: Query<&mut Visibility, (With<MapRoot>, Without<StratRoot>)>,
+    mut strat_root: Query<&mut Visibility, (With<StratRoot>, Without<MapRoot>)>,
+) {
+    let (Some(session), Some(mut cams)) = (session, cams) else {
+        return;
+    };
+    let political = session.political;
+    let prev = shown.unwrap_or(true); // до готовности стратегической карты показана политкарта
+    if shown.is_some() && prev == political {
+        return;
+    }
+    if prev != political {
+        if political {
+            cams.strat = cam.0;
+            let mut v = cams.polit;
+            v.center_on(strat_to_polit(cams.strat.center, POLITMAP_SIZE));
+            cams.polit_opened = Some(v);
+            cam.0 = v;
+        } else {
+            cams.polit = cam.0;
+            let mut v = cams.strat;
+            let untouched = cams.polit_opened.take() == Some(cam.0);
+            if !cams.fresh_strat && !untouched {
+                v.center_on(polit_to_strat(cams.polit.center, POLITMAP_SIZE));
+            }
+            cams.fresh_strat = false;
+            cam.0 = v;
+        }
+    }
+    for mut v in &mut polit_root {
+        *v = if political {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+    for mut v in &mut strat_root {
+        *v = if political {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+    }
+    *shown = Some(political);
+}
+
+// ---------------------------------------------------------------- кадр
+
+/// Параметры шейдеров: время (анимация воды — 10 кадров/с), мип по зуму, подсветка провинций, LUT владельцев.
+#[allow(clippy::too_many_arguments)]
+pub fn update_strat_layer(
+    layer: Option<Res<StratLayer>>,
+    data: Option<Res<GameData>>,
+    session: Option<Res<Session>>,
+    hovered: Res<Hovered>,
+    cam: Res<MapCam>,
+    fit: Res<ScreenFit>,
+    time: Res<Time>,
+    mut images: ResMut<Assets<Image>>,
+    mut ground: ResMut<Assets<GroundMaterial>>,
+    mut trees: ResMut<Assets<TreesMaterial>>,
+) {
+    let (Some(layer), Some(data), Some(session)) = (layer, data, session) else {
+        return;
+    };
+    if session.political {
+        return;
+    }
+    if session.is_changed()
+        && !layer.is_added()
+        && let Some(mut lut) = images.get_mut(&layer.lut)
+    {
+        lut.data = Some(kingdom_lut(data.world.period(session.period)));
+    }
+    let zoom = cam.0.zoom;
+    let lod = mip_lod(zoom, fit.0.scale);
+    let band = (2.2 / (12.5 * zoom)).clamp(0.05, 0.45);
+    let code = |p: Option<u8>| p.map_or(-1.0, |v| v as f32);
+    // время квантуется кадрами воды (20 в секунду): материал пересобирается не чаще
+    let t = (time.elapsed_secs() * 20.0).floor() / 20.0;
+    let params = GroundParams {
+        a: Vec4::new(t, lod, band, 1.0),
+        b: Vec4::new(
+            code(hovered.0),
+            code(session.selected),
+            lod.min((TILE_MIPS - 1) as f32),
+            0.0,
+        ),
+    };
+    if ground
+        .get(&layer.ground)
+        .is_some_and(|m| m.params != params)
+        && let Some(mut m) = ground.get_mut(&layer.ground)
+    {
+        m.params = params;
+    }
+    let tree_lod = lod.min((strat_tex::TREE_MIPS - 1) as f32);
+    if trees
+        .get(&layer.trees)
+        .is_some_and(|m| m.params.a.x != tree_lod)
+        && let Some(mut m) = trees.get_mut(&layer.trees)
+    {
+        m.params.a.x = tree_lod;
+    }
+}
+
+/// Кадры флагов.
+pub fn animate_frames(time: Res<Time>, mut q: Query<(&FrameAnim, &mut Sprite)>) {
+    let t = time.elapsed_secs();
+    for (a, mut s) in &mut q {
+        let i = ((t * a.fps + a.phase * a.frames as f32) as usize) % a.frames.max(1);
+        if let Some(atlas) = s.texture_atlas.as_mut()
+            && atlas.index != i
+        {
+            atlas.index = i;
+        }
+    }
+}
+
+/// Облака плывут по ветру; ушедшее далеко за край вида возвращается с наветренной стороны.
+pub fn drift_clouds(
+    time: Res<Time>,
+    cam: Res<MapCam>,
+    session: Option<Res<Session>>,
+    mut q: Query<(&mut Cloud, &mut Transform)>,
+) {
+    if session.is_none_or(|s| s.political) {
+        return;
+    }
+    let dt = time.delta_secs();
+    let (min, max) = cam.0.visible_rect();
+    let size = max - min;
+    let margin = size * 0.5 + Vec2::splat(400.0);
+    let (lo, hi) = (min - margin, max + margin);
+    for (mut c, mut t) in &mut q {
+        let v = c.vel;
+        c.pos += v * dt;
+        let span = hi - lo;
+        // за пределами окрестности вида — перенос на другую сторону (по каждой оси)
+        for axis in 0..2 {
+            if c.pos[axis] > hi[axis] {
+                c.pos[axis] -= span[axis];
+            } else if c.pos[axis] < lo[axis] {
+                c.pos[axis] += span[axis];
+            }
+        }
+        t.translation = strat_local(c.pos).extend(0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Шейдеры разбираются naga и переводятся в GLSL ES 3.00 (WebGL2) — как это сделает wgpu в браузере.
+    fn compile(name: &str) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("web/assets/shaders")
+            .join(name);
+        let src = std::fs::read_to_string(path).unwrap();
+        let module = naga::front::wgsl::parse_str(&src)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let mut out = String::new();
+        let options = naga::back::glsl::Options {
+            version: naga::back::glsl::Version::Embedded {
+                version: 300,
+                is_webgl: true,
+            },
+            ..Default::default()
+        };
+        let pipeline = naga::back::glsl::PipelineOptions {
+            shader_stage: naga::ShaderStage::Fragment,
+            entry_point: "fragment".into(),
+            multiview: None,
+        };
+        let mut w = naga::back::glsl::Writer::new(
+            &mut out,
+            &module,
+            &info,
+            &options,
+            &pipeline,
+            naga::proc::BoundsCheckPolicies::default(),
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        w.write().unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(out.contains("void main()"));
+    }
+
+    #[test]
+    fn ground_shader_compiles_for_webgl2() {
+        compile("strat_ground.wgsl");
+    }
+
+    #[test]
+    fn trees_shader_compiles_for_webgl2() {
+        compile("strat_trees.wgsl");
+    }
+}

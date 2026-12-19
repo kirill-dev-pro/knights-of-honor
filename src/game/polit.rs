@@ -12,9 +12,10 @@ use bevy::shader::ShaderRef;
 use bevy::sprite::Anchor;
 use bevy::sprite_render::{Material2d, MeshMaterial2d};
 
-use super::load::{GameData, Politmap, Session};
+use super::load::{GameData, PolitFilter, Politmap, Session};
 use super::map::{Hovered, MapCam, MapRoot, POLITMAP_SIZE};
 use super::text::BitmapText;
+use crate::data::politmap::ProvinceId;
 use crate::view::polit_lut::{self, Highlight, LUT_ROWS, LUT_W};
 
 /// Материал политкарты (`web/assets/shaders/politmap.wgsl`).
@@ -151,7 +152,7 @@ pub fn update_polit_layer(
             .player
             .filter(|_| session.fog)
             .map(|p| polit_lut::fog_visibility(setup, p, &pm.adjacency));
-        let bytes = polit_lut::build(
+        let mut bytes = polit_lut::build(
             setup,
             Highlight {
                 hovered: hovered.0,
@@ -160,6 +161,13 @@ pub fn update_polit_layer(
             },
             visible.as_deref(),
         );
+        if session.filter == PolitFilter::Religion {
+            polit_lut::recolor_religion(&mut bytes, setup, |id| {
+                data.world
+                    .province(id as ProvinceId)
+                    .and_then(|p| p.religion.clone())
+            });
+        }
         if let Some(mut img) = images.get_mut(&layer.lut) {
             img.data = Some(bytes);
         }

@@ -62,6 +62,46 @@ pub fn build(setup: &PeriodSetup, hl: Highlight, visible: Option<&[bool]>) -> Ve
     lut
 }
 
+/// Цвет веры для фильтра «Религии» (Num4) — байты LUT, как `polit_color` государств (шейдер умножает
+/// подложку на `mix(1, цвет, 0.45) × 1.08`). Католики и мусульмане подобраны по скриншоту оригинала
+/// 56 (Франция ≈ 112,105,187, Мавритания ≈ 123,167,86 при подложке ≈ 203,189,138; синий у католиков
+/// упирается в предел формулы — выходит ≈ 121,112,149). Остальных на скриншотах нет: оттенки — по
+/// образцам легенды `politmaplegendreligion` (розовый, бурый, бежевый), не сверены.
+pub fn religion_rgb(religion: &str) -> [u8; 3] {
+    match religion {
+        "catholic" => [0, 0, 255],
+        "catholic_ex" => [150, 110, 160],
+        "orthodox" => [255, 0, 200],
+        "orthodox_ind" => [230, 90, 90],
+        "muslim" => [5, 153, 15],
+        _ => [255, 200, 140], // pagan
+    }
+}
+
+/// Фильтр «Религии»: строка 0 — цвет веры владельца, строка 1 — штриховка цветом веры провинции,
+/// если она отлична от веры владельца (`realms_religion.ini`; в легенде — «Религия провинции отлична
+/// от государственной»). Строки 2–3 (наведение, границы государств) не трогаются.
+pub fn recolor_religion(
+    lut: &mut [u8],
+    setup: &PeriodSetup,
+    province_religion: impl Fn(usize) -> Option<String>,
+) {
+    for (id, owner) in setup.owner.iter().enumerate().take(LUT_W) {
+        let Some(ki) = *owner else { continue };
+        let own = &setup.kingdoms[ki].religion;
+        let [r, g, b] = religion_rgb(own);
+        px(lut, 0, id).copy_from_slice(&[r, g, b, 255]);
+        let hatch = province_religion(id).filter(|p| p != own);
+        px(lut, 1, id).copy_from_slice(&match hatch {
+            Some(p) => {
+                let [r, g, b] = religion_rgb(&p);
+                [r, g, b, 255]
+            }
+            None => [0, 0, 0, 0],
+        });
+    }
+}
+
 /// Видимость для заглушки тумана войны: земли государства игрока, его вассалов и сюзерена
 /// плюс сухопутные соседи всего этого. `adjacency` — из [`crate::data::politmap::PoliticalMap::adjacency`].
 pub fn fog_visibility(
@@ -137,6 +177,27 @@ mod tests {
 
     fn at(lut: &[u8], row: usize, id: usize) -> [u8; 4] {
         lut[(row * LUT_W + id) * 4..][..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn religion_filter_recolors_and_hatches_foreign_faith() {
+        let mut s = setup();
+        s.kingdoms[2].religion = "muslim".into();
+        let mut lut = build(&s, Highlight::default(), None);
+        // провинция 2 государства A (католики) — православная: штриховка; 5 — мусульманская держава
+        recolor_religion(&mut lut, &s, |id| (id == 2).then(|| "orthodox".to_string()));
+        let at = |row: usize, id: usize| px(&mut lut.clone(), row, id).to_vec();
+        let [r, g, b] = religion_rgb("catholic");
+        assert_eq!(at(0, 1), vec![r, g, b, 255]);
+        assert_eq!(at(1, 1), vec![0, 0, 0, 0]);
+        let [r, g, b] = religion_rgb("orthodox");
+        assert_eq!(at(1, 2), vec![r, g, b, 255]);
+        let [r, g, b] = religion_rgb("muslim");
+        assert_eq!(at(0, 5), vec![r, g, b, 255]);
+        // вассал B больше не штрихуется цветом сюзерена — только вера
+        assert_eq!(at(1, 3)[3], 0);
+        // границы государств (строка 3) остаются
+        assert_eq!(at(3, 5)[1], 3);
     }
 
     #[test]
