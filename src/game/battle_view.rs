@@ -1469,8 +1469,8 @@ fn icon_of<'a>(
     })
 }
 
-/// Сторона боя игрока.
-fn side_of_player(w: &crate::sim::SimWorld, bid: BattleId) -> Option<Side> {
+/// Сторона боя игрока (и для курсоров Q25).
+pub fn side_of_player(w: &crate::sim::SimWorld, bid: BattleId) -> Option<Side> {
     let k = w.player?;
     let b = w.armies.battles.get(&bid)?;
     let mine = |ids: &[crate::sim::army::ArmyId]| {

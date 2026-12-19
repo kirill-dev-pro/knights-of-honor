@@ -655,6 +655,9 @@ pub fn hotkeys(
     }
 }
 
+/// Наибольшая ширина строки подсказки, px.
+const TIP_MAX_W: f32 = 420.0;
+
 /// Подсветка кнопок панели (R — наведение, S — окно открыто) и подсказка над кнопкой.
 #[allow(clippy::too_many_arguments)]
 pub fn hud_buttons_hover(
@@ -668,6 +671,7 @@ pub fn hud_buttons_hover(
     mut tip_text: Query<&mut BitmapText>,
     mut tip_back: Query<&mut Sprite, (With<TooltipBack>, Without<HudButton>)>,
     wins: Query<&UiWindow>,
+    hot: Option<Res<super::tablets::HudHotspots>>,
 ) {
     // кнопка под открытым окном (панель армии лежит поверх нижней панели) не подсвечивается;
     // под боевой сценой кнопки скрыты (Q16)
@@ -713,18 +717,31 @@ pub fn hud_buttons_hover(
             hovered = Some((b.tooltip.clone(), b.rect));
         }
     }
+    // таблички верхней панели и кнопки миникарты (Q25, `tablets.rs`)
+    if hovered.is_none() {
+        hovered = hot.and_then(|h| h.tip.clone());
+    }
     let (t, vis, children) = &mut *tip;
     match hovered {
         Some((text, rect)) => {
-            let width = fonts
-                .as_ref()
-                .map_or(100.0, |f| f.measure("knights_kingdom", &text));
-            let height = fonts.as_ref().map_or(16.0, |f| f.height("knights_kingdom"));
+            // длинные подсказки (описания `ui_help`) — в несколько строк до 420 px
+            let text = fonts.as_ref().map_or(text.clone(), |f| {
+                f.get("knights_kingdom")
+                    .map_or(text.clone(), |lf| lf.font.wrap(&text, TIP_MAX_W).join("\n"))
+            });
+            let width = fonts.as_ref().map_or(100.0, |f| {
+                text.lines()
+                    .map(|l| f.measure("knights_kingdom", l))
+                    .fold(0.0, f32::max)
+            });
+            let lines = text.lines().count().max(1) as f32;
+            let height = fonts.as_ref().map_or(16.0, |f| f.height("knights_kingdom")) * lines;
             let x = (rect.x as f32).clamp(6.0, 1024.0 - width - 10.0);
             let y = if rect.y > 400 {
                 rect.y as f32 - height - 8.0
             } else {
-                rect.y as f32 + 4.0
+                // под местом (таблички верхней панели), а не поверх него
+                rect.y as f32 + rect.h as f32 + 4.0
             };
             t.translation = virtual_to_world(Vec2::new(x, y)).extend(Z_TOOLTIP);
             vis.set_if_neq(Visibility::Inherited);
@@ -799,6 +816,56 @@ pub fn refresh_windows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Нижняя панель (`main_world.in2`): Esc-меню, 6 кнопок F1, F5–F9 (руководство с. 17) и F10;
+    /// каждая открывает своё окно, все внутри полосы 0…789 нижней рамки.
+    #[test]
+    fn bottom_panel_six_f_buttons() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/web/assets/ui/screens/main_world.in2");
+        let text = crate::data::defs::decode_text(&std::fs::read(path).unwrap());
+        let main = WindowLayout::parse(&text).unwrap();
+        let named: Vec<&str> = main
+            .controls
+            .iter()
+            .filter(|c| c.tooltip.is_some())
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(
+            named,
+            [
+                "menu",
+                "help",
+                "dynasty",
+                "economy",
+                "advantages",
+                "realms",
+                "ranking",
+                "polit_map"
+            ]
+        );
+        let f: Vec<(&str, Option<WinKind>)> = named
+            .iter()
+            .filter(|n| hotkey(n).starts_with('F') && hotkey(n) != "F10")
+            .map(|n| (hotkey(n), button_action(n)))
+            .collect();
+        assert_eq!(
+            f,
+            [
+                ("F1", Some(WinKind::Library)),
+                ("F5", Some(WinKind::Dynasty)),
+                ("F6", Some(WinKind::Economy)),
+                ("F7", Some(WinKind::Advantages)),
+                ("F8", Some(WinKind::Overview)),
+                ("F9", Some(WinKind::Ranking)),
+            ]
+        );
+        assert_eq!(hotkey("menu"), "Esc");
+        assert_eq!(hotkey("polit_map"), "F10");
+        for c in main.controls.iter().filter(|c| c.tooltip.is_some()) {
+            let r = c.rect.offset(main.rect.x, main.rect.y);
+            assert!(r.x >= 0 && r.x + r.w <= 789 && r.y >= 700 && r.y + r.h <= 769, "{}: {r:?}", c.name);
+        }
+    }
 
     #[test]
     fn window_slots() {

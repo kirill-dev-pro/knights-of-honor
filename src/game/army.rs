@@ -25,8 +25,7 @@ use super::strat::{
     FLAG_FPS, FrameAnim, KingdomArt, StratRoot, StratWorld, Z_DEPTH, Z_OBJECT, anchor, sprite_image,
 };
 use super::ui::{OpenWindows, UiPointer, WinKind};
-use crate::data::politmap::ProvinceId;
-use crate::sim::army::{ArmyId, ArmyState, MPX, Order, Target};
+use crate::sim::army::{ArmyId, ArmyState, MPX, Order};
 use crate::sim::army_world::ArmyError;
 use crate::view::raster::{Rgba, recolor};
 use crate::view::strat::{depth, dir8, strat_local, world_to_strat};
@@ -566,12 +565,13 @@ pub fn army_input(
     mut taken: ResMut<ClickTaken>,
     figs: Query<&Army>,
     mut press: Local<[Option<(Vec2, f32)>; 2]>,
+    (data, zones): (Option<Res<GameData>>, Res<super::cursor::ZoneTargets>),
 ) {
     if scene.is_some_and(|s| s.battle.is_some()) {
         return;
     }
-    let (Some(session), Some(strat), Some(tables), Some(mut world)) =
-        (session, strat, tables, world)
+    let (Some(session), Some(strat), Some(tables), Some(mut world), Some(data)) =
+        (session, strat, tables, world, data)
     else {
         return;
     };
@@ -634,25 +634,14 @@ pub fn army_input(
         {
             return;
         }
+        // цель — та же, что показывает курсор (Q25, `cursor::rclick_plan`): враждебная армия — атака,
+        // вражеский замок — осада, деревня враждебной провинции — грабёж, лагерь наёмников — подойти
         let s = cam.0.virtual_to_map(v);
-        let other = pick(s).filter(|f| !f.camp && f.id != id).map(|f| f.id);
-        let prov: Option<ProvinceId> = strat.province_at(s);
-        let order = ui.pending.take().unwrap_or(Order::March);
-        let target = match (order, other, prov) {
-            (Order::March, _, Some(p)) => Some(Target::Province(p)),
-            (_, Some(o), _) => Some(Target::Army(o)),
-            (Order::Attack, None, Some(p)) => Some(Target::Town(p)),
-            (Order::Siege, None, Some(p)) => Some(Target::Siege(p)),
-            _ => None,
-        };
-        let Some(target) = target else {
+        let all: Vec<super::cursor::Fig> = figs.iter().map(|f| (f.id, f.camp, f.pos)).collect();
+        let hover = super::cursor::map_hover(s, id, w, &strat, &data, &all, &zones.0);
+        let Some((order, target, _)) = super::cursor::rclick_plan(ui.pending.take(), &hover) else {
             ui.msg = "Там некуда идти.".into();
             return;
-        };
-        let order = if matches!(target, Target::Army(_)) {
-            Order::Attack
-        } else {
-            order
         };
         ui.msg = match world.order_army(&tables, id, order, Some(target)) {
             Ok(()) => format!("{}: в путь.", order_ru(order)),

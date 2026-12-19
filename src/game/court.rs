@@ -1614,8 +1614,10 @@ fn court_input(
     session: Option<Res<Session>>,
     mut open: ResMut<OpenWindows>,
     mut ui: ResMut<CourtUi>,
+    scene: Option<Res<super::battle_view::Scene>>,
 ) {
-    if !buttons.just_pressed(MouseButton::Left) {
+    // боевой вид закрывает рамку с полоской двора (Q25)
+    if !buttons.just_pressed(MouseButton::Left) || scene.is_some_and(|s| s.battle.is_some()) {
         return;
     }
     let (Some(kt), Some(tables), Some(mut world), Some(session)) = (kt, tables, world, session)
@@ -1824,7 +1826,7 @@ fn prisoner_order(
 }
 
 /// Подсказка над местом или кнопкой двора.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn court_tooltip(
     pointer: Res<UiPointer>,
     hits: Res<CourtHits>,
@@ -1833,12 +1835,14 @@ fn court_tooltip(
     tip: Option<Single<(&mut Transform, &mut Visibility, &Children), With<CourtTip>>>,
     mut texts: Query<&mut BitmapText>,
     mut backs: Query<&mut Sprite, With<CourtTipBack>>,
+    scene: Option<Res<super::battle_view::Scene>>,
 ) {
     let (Some(tip), Some(fonts)) = (tip, fonts) else {
         return;
     };
     let (mut tf, mut vis, children) = tip.into_inner();
-    let found = pointer.cursor.and_then(|v| {
+    let battle = scene.is_some_and(|s| s.battle.is_some());
+    let found = pointer.cursor.filter(|_| !battle).and_then(|v| {
         let in_win = open.is_open(WinKind::Court) && WIN.contains(v.x, v.y);
         let list = if in_win {
             &hits.win

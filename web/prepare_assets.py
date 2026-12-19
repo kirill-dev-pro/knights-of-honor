@@ -317,9 +317,10 @@ def build_windows():
     canvas = Image.new('RGBA', (1024, 768), (0, 0, 0, 0))
     pw = os.path.join(scr, 'PlayWnd')
     for f in ('top_toolbar.in2', 'main_world.in2', 'square_minimap.in2'):
-        im, _ = comp.render_file(os.path.join(pw, f), full_screen=True)
-        if im is not None:
-            canvas.alpha_composite(im)
+        # указатель Силы державы рисует HUD сам (Q25, `prepare_hud_assets.py`) — в раму не запекается
+        tree = koh_rle.parse_tree(koh_rle.read_text(os.path.join(pw, f)))
+        win = [c for c in tree['children'] if c['name'].lower() == 'window'][0]
+        comp.draw(canvas, node_filter(win, {'power_pointer'}), 0, 0, 1024, 768, 0, dict(drawn=0, hidden=0))
         refs.update(re.findall(r'^\s*(?:text|tt_text)\s*=\s*([^;\s][^;]*;[^\s;]+)\s*$',
                                koh_rle.read_text(os.path.join(pw, f)), re.M))
     canvas.save(out('ui/hud_frame.png'), optimize=True)

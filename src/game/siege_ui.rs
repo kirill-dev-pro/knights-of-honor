@@ -45,6 +45,23 @@ const GATE_Y: i32 = 256;
 const GATE_H: i32 = 64;
 const MARGIN: i32 = 16;
 
+/// Курсор (виртуальные px) над воротами / над стеной вне ворот — курсоры штурма Q25 (`cursor.rs`).
+pub fn wall_hit(v: Vec2) -> (bool, bool) {
+    let (x, y) = (v.x as i32 - FIELD.x, v.y as i32 - FIELD.y);
+    let wall = (WALL_X - 8..WALL_X + WALL_W + 8).contains(&x) && (MARGIN..FIELD.h - MARGIN).contains(&y);
+    let gate = wall && (GATE_Y..GATE_Y + GATE_H).contains(&y);
+    (gate, wall && !gate)
+}
+
+/// Участок стены под курсором (виртуальные px) разрушен — пролом: курсор «перелезть» вместо лестниц (Q25).
+pub fn segment_down(segments: &[i64], v: Vec2) -> bool {
+    let y = v.y as i32 - FIELD.y;
+    segment_rects(segments.len())
+        .into_iter()
+        .zip(segments)
+        .any(|((y0, h), &hp)| hp <= 0 && (y0..y0 + h).contains(&y))
+}
+
 /// Фиолетовый «взятия власти» (полит-карта и знак над замком).
 pub const AUTHORITY_RGB: [u8; 3] = [150, 50, 200];
 
@@ -911,6 +928,22 @@ mod tests {
         assert!(segment_rects(0).is_empty());
         assert_eq!(tower_ys(4).len(), 4);
         assert_eq!(tower_ys(99).len(), 6);
+    }
+
+    #[test]
+    fn cursor_hits_gate_wall_and_breached_segment() {
+        // виртуальные px: поле сдвинуто на FIELD.y
+        let at = |x: i32, y: i32| Vec2::new((FIELD.x + x) as f32, (FIELD.y + y) as f32);
+        assert_eq!(wall_hit(at(WALL_X + 10, GATE_Y + 20)), (true, false));
+        assert_eq!(wall_hit(at(WALL_X + 10, 100)), (false, true));
+        assert_eq!(wall_hit(at(WALL_X - 100, 100)), (false, false));
+        let mut seg = vec![1000; 6];
+        seg[0] = 0;
+        let (y0, h0) = segment_rects(6)[0];
+        let (y1, _) = segment_rects(6)[1];
+        assert!(segment_down(&seg, at(WALL_X + 10, y0 + h0 / 2)));
+        assert!(!segment_down(&seg, at(WALL_X + 10, y1 + 5)));
+        assert!(!segment_down(&[], at(WALL_X + 10, y0 + 1)));
     }
 
     #[test]

@@ -251,15 +251,6 @@ fn spawn_treasury(mut commands: Commands, data: Res<GameData>) {
     ));
 }
 
-/// Число с разделителем тысяч как в окнах игры не пишется — как есть; сальдо со знаком.
-fn signed(v: i64) -> String {
-    if v >= 0 {
-        format!("+{v}")
-    } else {
-        v.to_string()
-    }
-}
-
 fn update_treasury(
     world: Option<Res<SimWorldRes>>,
     mut texts: Query<(&TreasuryField, &mut BitmapText)>,
@@ -274,7 +265,8 @@ fn update_treasury(
         let s = match f {
             TreasuryField::Piety => kd.treasury.piety.to_string(),
             TreasuryField::Books => kd.treasury.books.to_string(),
-            TreasuryField::Gold => format!("{} ({})", kd.treasury.gold, signed(kd.balance.total)),
+            // сальдо такта — зелёным/красным следом (Q25, `tablets.rs`)
+            TreasuryField::Gold => kd.treasury.gold.to_string(),
             TreasuryField::Speed => {
                 if world.clock.paused {
                     "пауза (P)".into()
