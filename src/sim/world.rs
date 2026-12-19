@@ -276,6 +276,10 @@ pub struct SimWorld {
     /// Осады и штурм Q17: работы у стен, атрит, вылазки, взятые города ([`super::siege`]).
     #[serde(default)]
     pub sieges: super::siege::Sieges,
+    /// Концовки и счёт Q22: итог партии, статистика `CGameStatistic`, срок автосохранения
+    /// ([`super::endgame`]).
+    #[serde(default)]
+    pub endgame: super::endgame::Endgame,
     /// Не сохраняется: события такта забирает UI (`take_events`).
     #[serde(skip)]
     pub events: Vec<SimEvent>,
@@ -394,6 +398,7 @@ impl SimWorld {
             spies: Default::default(),
             combat: Default::default(),
             sieges: Default::default(),
+            endgame: Default::default(),
             events: Vec::new(),
         };
         w.init_garrisons(t, world);
@@ -791,6 +796,8 @@ impl SimWorld {
             self.tick(t);
         }
         self.ai_armies_to(t, self.clock.game_ms);
+        // Q22: события боёв приходят между тактами и уходят в UI в том же кадре
+        self.endgame_observe(t);
     }
 
     /// Игровое время конца последнего отыгранного такта.
@@ -904,13 +911,17 @@ impl SimWorld {
         self.elections_tick(t);
         // Q12: обращения, соборы, отлучение, папа, походы, патриархи, джихад
         self.religion_tick(t);
+        // Q22: статистика, пробы средних, условия концовок
+        self.endgame_tick(t);
         if self.events.len() > EVENTS_CAP {
             self.events.drain(..self.events.len() - EVENTS_CAP / 2);
+            self.endgame.cursor = self.events.len();
         }
     }
 
     /// Забрать накопленные события.
     pub fn take_events(&mut self) -> Vec<SimEvent> {
+        self.endgame.cursor = 0;
         std::mem::take(&mut self.events)
     }
 

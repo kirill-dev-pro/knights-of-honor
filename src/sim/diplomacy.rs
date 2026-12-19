@@ -860,6 +860,9 @@ pub struct Diplomacy {
     pub ai_turns: u64,
     pub ai_cursor: usize,
     pub rumors: Vec<Rumor>,
+    /// Сколько слухов было за партию (журнал режется до `RUMORS_CAP`; счёт Q22 идёт по номеру).
+    #[serde(default)]
+    pub rumors_total: u64,
     pub offers: Vec<IncomingOffer>,
     /// Короли умерли / взошли (хук `family_event`): обработать на такте.
     pub pending_deaths: Vec<usize>,
@@ -898,6 +901,7 @@ impl Diplomacy {
 
     pub(crate) fn rumor(&mut self, at_ms: u64, kind: RumorKind, a: usize, b: usize) {
         self.rumors.push(Rumor { at_ms, kind, a, b });
+        self.rumors_total += 1;
         if self.rumors.len() > RUMORS_CAP {
             self.rumors.drain(..self.rumors.len() - RUMORS_CAP);
         }

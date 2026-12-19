@@ -3295,6 +3295,7 @@ name = "koh"
 version = "0.0.1"
 dependencies = [
  "bevy",
+ "js-sys",
  "naga",
  "serde",
  "serde_json",

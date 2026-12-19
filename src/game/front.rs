@@ -31,6 +31,13 @@ pub enum Screen {
     Load,
     Prefs,
     Credits,
+    /// Концовки и окна партии (Q22, `endgame.rs`): картина концовки, счёт партии, окна «Сохранить игру» и
+    /// «Сохраненные игры» поверх карты, подтверждение отставки.
+    End,
+    Score,
+    Save,
+    LoadDlg,
+    Retire,
 }
 
 /// Какой экран открыт; `None` — партия.
@@ -425,6 +432,9 @@ fn build_screen(
         Screen::Select => {
             // содержимое — `start::build_select`
         }
+        Screen::End | Screen::Score | Screen::Save | Screen::LoadDlg | Screen::Retire => {
+            // содержимое — `endgame::build_end_screens`
+        }
     }
 }
 
@@ -563,11 +573,13 @@ fn spawn_prefs(
                     0.2,
                 ),
             ));
-            // переключатели «Графики» (Q26) и звука (Q24) — щелчок по кружку и по подписи
+            // переключатели «Графики» (Q26), звука (Q24) и интервал автосохранения (Q22)
+            // — щелчок по кружку и по подписи
             if super::atmosphere::AtmoSettings::default()
                 .get(&c.name)
                 .is_some()
                 || super::sound::is_sound_switch(&c.name)
+                || super::endgame::AutosavePrefs::radio_minutes(&c.name).is_some()
             {
                 commands.spawn((
                     ChildOf(root),
@@ -666,6 +678,7 @@ fn spawn_prefs(
 }
 
 /// Наведение и щелчки по пунктам меню; Esc — назад.
+#[allow(clippy::too_many_arguments)]
 fn menu_input(
     input: Res<FrontInput>,
     mut front: ResMut<Front>,
@@ -674,9 +687,10 @@ fn menu_input(
     mut exit: MessageWriter<AppExit>,
     mut atmo: ResMut<super::atmosphere::AtmoSettings>,
     mut sound: ResMut<super::sound::SoundSettings>,
+    mut autosave: ResMut<super::endgame::AutosavePrefs>,
 ) {
     let Some(screen) = front.screen else { return };
-    if screen == Screen::Select {
+    if super::endgame::own_screen(screen) || screen == Screen::Select {
         return;
     }
     let mut chosen = None;
@@ -714,7 +728,9 @@ fn menu_input(
         }
         Some(Action::Load(slot)) => requests.0.push(Request::Load(slot)),
         Some(Action::Toggle(name)) => {
-            if !super::sound::toggle_pref(&mut sound, &name) {
+            if let Some(m) = super::endgame::AutosavePrefs::radio_minutes(&name) {
+                autosave.set(m);
+            } else if !super::sound::toggle_pref(&mut sound, &name) {
                 atmo.toggle(&name);
             }
         }

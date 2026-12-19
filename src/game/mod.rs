@@ -13,6 +13,7 @@ pub mod campaign;
 pub mod court;
 pub mod diplomacy;
 pub mod elections;
+pub mod endgame;
 pub mod events;
 pub mod family;
 pub mod front;
@@ -79,6 +80,8 @@ impl Plugin for KohPlugin {
             .add_plugins(sound::SoundPlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
+            // концовки, счёт партии, окна сохранения, автосохранение, Shift+Z / Shift+A (Q22)
+            .add_plugins(endgame::EndgamePlugin)
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::GroundMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::TreesMaterial>::default())
