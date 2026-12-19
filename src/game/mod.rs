@@ -7,8 +7,10 @@ pub mod load;
 pub mod map;
 pub mod polit;
 pub mod screen;
+pub mod sim;
 pub mod strat;
 pub mod text;
+pub mod town;
 pub mod ui;
 pub mod windows;
 
@@ -24,6 +26,8 @@ impl Plugin for KohPlugin {
     fn build(&self, app: &mut App) {
         app.init_asset::<assets::RawBytes>()
             .init_asset_loader::<assets::RawBytesLoader>()
+            // экономическое ядро (Q5) и окно города (Q6)
+            .add_plugins((sim::SimPlugin, town::TownPlugin))
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::GroundMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::TreesMaterial>::default())

@@ -4,8 +4,9 @@
 //!   **Q23b: 5,87 с реального времени при ×1**, от сложности не зависит, масштабируется как
 //!   1/скорость — это значение по умолчанию (`TICK_LENGTH` закрыт; точнее ±0,08 с не вывести).
 //!   `difficulty.in2:economy_tick` (60/45/30 с) — такт решений ИИ, не казны.
-//! * Скорость игры (Q23b, вопрос 14): Numpad −/+ — ступени **0,5 / 1 / 2 / 4 / 8**, Numpad * — сброс
-//!   на 1,0. Регулятора в меню нет.
+//! * Скорость игры (Q23b, вопрос 14): Numpad −/+ — ступени **0,5 / 1 / 2 / 4 / 8**. Numpad * (Q23c):
+//!   при 1,0 включает **10,0**, при 10,0 — обратно 1,0, с прочих ступеней — сброс на 1,0. Регулятора в
+//!   меню нет. (Микроправка Q6: переключатель ×10 по `docs/calibration.md`, вопрос 14.)
 //! * Всё целочисленное: время в мс, скорость в процентах — детерминизм между платформами.
 
 /// Замер Q23b: такт казны 5,87 с при ×1 (Сербия 5,88, Уэльс 5,86, Англия 5,86).
@@ -18,13 +19,15 @@ pub const TICK_MS_CALIBRATED_Q23A: u64 = 5_500;
 /// Ступени скорости, % от нормальной (Q23b: 0,5 / 1 / 2 / 4 / 8).
 pub const SPEED_STEPS_PCT: [u32; 5] = [50, 100, 200, 400, 800];
 const NORMAL_STEP: usize = 1;
+/// Q23c: Numpad * при 1,0 — скорость 10,0.
+pub const TURBO_PCT: u32 = 1000;
 
 /// Клавиши скорости на стратегической карте (−, +, *).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeedKey {
     Slower,
     Faster,
-    /// `*` — сброс на ×1,0 (Q23b, кадр `95`).
+    /// `*` — 1,0 ↔ 10,0; с других ступеней — сброс на 1,0 (Q23b кадр `95`, Q23c).
     Normal,
 }
 
@@ -37,6 +40,8 @@ pub struct SimClock {
     /// Номер следующего такта (сколько уже прошло).
     pub ticks: u64,
     speed_step: usize,
+    /// Включена скорость 10,0 (Numpad * при 1,0).
+    turbo: bool,
     pub paused: bool,
     /// Игровое время, накопленное к следующему такту.
     carry_ms: u64,
@@ -56,21 +61,41 @@ impl SimClock {
             tick_ms,
             ticks: 0,
             speed_step: NORMAL_STEP,
+            turbo: false,
             paused: false,
             carry_ms: 0,
         }
     }
 
     pub fn speed_pct(&self) -> u32 {
-        SPEED_STEPS_PCT[self.speed_step]
+        if self.turbo {
+            TURBO_PCT
+        } else {
+            SPEED_STEPS_PCT[self.speed_step]
+        }
     }
 
+    /// С 10,0 «−» ведёт на верхнюю ступень 8,0, «+» ничего не меняет (интерпретация: в Q23c не мерили).
     pub fn press(&mut self, key: SpeedKey) {
-        self.speed_step = match key {
-            SpeedKey::Slower => self.speed_step.saturating_sub(1),
-            SpeedKey::Faster => (self.speed_step + 1).min(SPEED_STEPS_PCT.len() - 1),
-            SpeedKey::Normal => NORMAL_STEP,
-        };
+        let top = SPEED_STEPS_PCT.len() - 1;
+        if self.turbo {
+            self.turbo = false;
+            self.speed_step = match key {
+                SpeedKey::Slower => top,
+                SpeedKey::Faster => {
+                    self.turbo = true;
+                    top
+                }
+                SpeedKey::Normal => NORMAL_STEP,
+            };
+            return;
+        }
+        match key {
+            SpeedKey::Slower => self.speed_step = self.speed_step.saturating_sub(1),
+            SpeedKey::Faster => self.speed_step = (self.speed_step + 1).min(top),
+            SpeedKey::Normal if self.speed_step == NORMAL_STEP => self.turbo = true,
+            SpeedKey::Normal => self.speed_step = NORMAL_STEP,
+        }
     }
 
     /// Прошло `real_ms` реального времени: двигает игровое время с учётом скорости и паузы и
@@ -100,5 +125,27 @@ impl SimClock {
     /// Тактов в игровой минуте (для пересчёта «за такт» → «в минуту»: +50/такт при 5 с = 600/мин).
     pub fn per_minute(&self, per_tick: i64) -> i64 {
         per_tick * 60_000 / self.tick_ms as i64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Q23c: Numpad * — переключатель 1,0 ↔ 10,0, с прочих ступеней — сброс.
+    #[test]
+    fn star_toggles_ten() {
+        let mut c = SimClock::default();
+        c.press(SpeedKey::Normal);
+        assert_eq!(c.speed_pct(), TURBO_PCT);
+        c.press(SpeedKey::Normal);
+        assert_eq!(c.speed_pct(), 100);
+        c.press(SpeedKey::Faster);
+        c.press(SpeedKey::Normal);
+        assert_eq!(c.speed_pct(), 100);
+        c.press(SpeedKey::Normal);
+        c.press(SpeedKey::Slower);
+        assert_eq!(c.speed_pct(), 800);
+        assert_eq!(c.advance_real(5_870), 8);
     }
 }

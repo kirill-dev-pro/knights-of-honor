@@ -67,7 +67,7 @@ let events = world.take_events();            // BuildingDone, ZonesGrown, Import
 | Константа (1.05) | Структура | Формула / смысл |
 |---|---|---|
 | — (**Q23b: 5,87 с при ×1**, от сложности не зависит; PLAN 5 с; Q23a ≈ 5,5 с — артефакт опроса) | `SimConfig::tick_ms` = `TICK_MS_DEFAULT` 5870; `TICK_MS_PLAN`, `TICK_MS_CALIBRATED_Q23A` | все «за такт» ниже — за один такт `tick_ms` игрового времени |
-| — (**Q23b**: Numpad −/+ 0,5 / 1 / 2 / 4 / 8, Numpad * → 1,0) | `SPEED_STEPS_PCT = [50, 100, 200, 400, 800]`, `SpeedKey` | игровое время = реальное × % / 100, такт ∝ 1/скорость |
+| — (**Q23b**: Numpad −/+ 0,5 / 1 / 2 / 4 / 8; **Q23c**: Numpad * при 1,0 → 10,0, при 10,0 → 1,0, с прочих → 1,0) | `SPEED_STEPS_PCT = [50, 100, 200, 400, 800]`, `TURBO_PCT = 1000`, `SpeedKey` | игровое время = реальное × % / 100, такт ∝ 1/скорость |
 | `difficulty.economy_tick` 60/45/30 с | `DifficultyDef::ai_economy_tick` | такт решений ИИ (не казны). Пока не используется |
 
 ### Налоги и население
@@ -246,7 +246,7 @@ let events = world.take_events();            // BuildingDone, ZonesGrown, Import
 | Флаг | Значение | Где |
 |---|---|---|
 | `TICK_LENGTH` | 5,87 с при ×1 (5870 мс), от сложности не зависит | `SimConfig::tick_ms` |
-| `GAME_SPEED` | 0,5 / 1 / 2 / 4 / 8, Numpad * → 1,0 (границы 0,5 и 8 отдельно не перепроверялись) | `clock::SPEED_STEPS_PCT` |
+| `GAME_SPEED` | 0,5 / 1 / 2 / 4 / 8 и 10,0 по Numpad * с 1,0 (Q23c; границы 0,5 и 8 отдельно не перепроверялись) | `clock::SPEED_STEPS_PCT`, `clock::TURBO_PCT` |
 | `WAGES_CUMULATIVE` | лестница = суммарное жалованье класса; король не считается; шпион — своя лестница | `court::wage_for` |
 | `TRADER_WAGES` | торговцы бесплатны | `SimConfig::traders_pay_wages` = false |
 | `VASSAL_TRIBUTE` | ⌊50 % общего дохода вассала⌋ (сторона плательщика) | `SimConfig::vassal_tribute_pct` |

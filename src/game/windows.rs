@@ -764,79 +764,8 @@ pub fn fill(
                 Align::Left,
             );
         }
-        WinKind::Town => {
-            let Some(p) = selected else { return };
-            pen.text(
-                0.0,
-                16.0,
-                250.0,
-                data.ru("buildingsui;wndtxt"),
-                "mon_cor_14",
-                Color::BLACK,
-                Align::Center,
-            );
-            let town = p.town.clone().unwrap_or_else(|| p.name.ru.clone());
-            let mut y = pen.shadowed(
-                12.0,
-                52.0,
-                226.0,
-                format!("{} ({})", town, p.name.ru),
-                "mon_cor_14",
-                LIGHT,
-                Align::Center,
-            );
-            y = pen.shadowed(
-                12.0,
-                y,
-                226.0,
-                format!("Замок: уровень {}", p.castle_level),
-                "arial_10",
-                LIGHT,
-                Align::Center,
-            ) + 6.0;
-            y = pen.shadowed(
-                12.0,
-                y,
-                226.0,
-                data.ru("buildingsui;wndavailtxt"),
-                "arial_10",
-                super::hud::HUD_GOLD,
-                Align::Left,
-            );
-            let avail: Vec<&str> = w
-                .buildings_for_castle_level(p.castle_level)
-                .map(|b| b.name.as_str())
-                .collect();
-            let room = ((452.0 - y) / fonts.height("arial_10")).floor().max(1.0) as usize;
-            let shown = if avail.len() > room {
-                room - 1
-            } else {
-                avail.len()
-            };
-            for name in &avail[..shown] {
-                y = pen.shadowed(18.0, y, 220.0, *name, "arial_10", LIGHT, Align::Left);
-            }
-            if shown < avail.len() {
-                pen.shadowed(
-                    18.0,
-                    y,
-                    220.0,
-                    format!("… и ещё {}", avail.len() - shown),
-                    "arial_10",
-                    STONE_DIM,
-                    Align::Left,
-                );
-            }
-            pen.shadowed(
-                12.0,
-                470.0,
-                226.0,
-                "Строительство — Q6",
-                "arial_10",
-                STONE_DIM,
-                Align::Center,
-            );
-        }
+        // окно города рисует `super::town` (Q6)
+        WinKind::Town => {}
         WinKind::Menu | WinKind::Legend | WinKind::LegendReligion => {}
     }
 }
