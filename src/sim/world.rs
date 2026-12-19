@@ -236,6 +236,9 @@ pub struct SimWorld {
     /// Армии, гарнизоны, лагеря наёмников, бои (Q14, [`super::army`]).
     #[serde(default)]
     pub armies: super::army::ArmyWorld,
+    /// ИИ королевств (Q21, [`super::ai`]): таймеры ходов, миссии армий, счётчики.
+    #[serde(default)]
+    pub ai: super::ai::AiState,
     /// Граф карты для армий — данные карты, не состояние: не сохраняется, ставит Bevy-слой
     /// ([`SimWorld::set_army_map`]).
     #[serde(skip)]
@@ -357,6 +360,7 @@ impl SimWorld {
             trade_agreements: BTreeSet::new(),
             diplomacy: Default::default(),
             armies: Default::default(),
+            ai: Default::default(),
             army_map: Default::default(),
             elections: Default::default(),
             religion: Default::default(),
@@ -739,12 +743,13 @@ impl SimWorld {
     }
 
     fn ticks_with_armies(&mut self, t: &SimTables, n: u64) {
+        // Q21: ходы ИИ встают между шагами армий (`ai_armies_to`)
         for _ in 0..n {
             let end = (self.ticks_done + 1) * self.clock.tick_ms;
-            self.armies_step_to(t, end);
+            self.ai_armies_to(t, end);
             self.tick(t);
         }
-        self.armies_step_to(t, self.clock.game_ms);
+        self.ai_armies_to(t, self.clock.game_ms);
     }
 
     /// Игровое время конца последнего отыгранного такта.

@@ -24,6 +24,9 @@
 //!   договоров, подарки, мир и дань, вассалы, Сила (`KPD*`, `Power*`), правители ИИ (`docs/SIM-DIPLOMACY.md`);
 //! * [`army`], [`army_map`], [`army_world`] — армии Q14: состав, найм, гарнизоны, обоз, приказы, наёмники,
 //!   точки входа боя (`docs/ARMY.md`);
+//! * [`ai`], [`ai_eval`], [`ai_econ`], [`ai_military`] — ИИ королевств Q21: оценка провинций, экономический и
+//!   военный ходы по `difficulty.in2`, найм, стройка по `ai_build.in2`, армии и вторжения, война и мир
+//!   (`docs/SIM-AI.md`);
 //! * [`events`], [`events_quests`], [`events_unite`], [`events_rel`], [`events_text`] — события Q20: планировщик,
 //!   13 квестов, 16 unite, минимальные отношения (`docs/EVENTS.md`);
 //! * [`elections`], [`elections_world`] — выборы императора Q19: плановые (2 кандидата, 5 выборщиков, две
@@ -31,6 +34,10 @@
 //! * [`religion`], [`religion_world`] — вера Q12: обращение, ассимиляция, смена веры, папство и отлучение,
 //!   походы, автокефалия, джихад (`docs/SIM-RELIGION.md`).
 
+pub mod ai;
+pub mod ai_econ;
+pub mod ai_eval;
+pub mod ai_military;
 pub mod army;
 pub mod army_map;
 pub mod army_world;
@@ -73,6 +80,8 @@ pub use knights::{KnightSources, KnightTables};
 pub use tables::{SimSources, SimTables};
 pub use world::{ActionError, SimEvent, SimWorld};
 
+#[cfg(test)]
+mod ai_tests;
 #[cfg(test)]
 mod army_tests;
 #[cfg(test)]

@@ -961,6 +961,9 @@ impl SimWorld {
         if self.at_war(new_owner, old) {
             let d = DiplTables::from_sim(t).rel_capture;
             self.diplomacy.relations.add(new_owner, old, -d);
+            // Q21: взятие города на войне — слух (бегущая строка)
+            let now = self.tick_time_ms();
+            self.diplomacy.rumor(now, RumorKind::Captured, new_owner, old);
         }
         if !self.alive(old) {
             self.diplomacy.relations.forget_pacts(old);

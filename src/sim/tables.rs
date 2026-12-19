@@ -867,6 +867,9 @@ pub struct SimTables {
     /// `[inflation]`: (% потолка, % инфляции), по возрастанию.
     pub inflation_curve: Vec<(i64, i64)>,
     pub difficulty: HashMap<Difficulty, DifficultyDef>,
+    /// Q21: все ключи `difficulty.in2` уровня (45 × 3 = 135) как есть: число → `[n]`, список → `[a, b, …]`
+    /// (`invade_levels`). Типизирует их `ai::AiDifficulty`.
+    pub difficulty_raw: HashMap<Difficulty, BTreeMap<String, Vec<i64>>>,
     /// `globals.in2 [realm] pop_level_0…3`: (мин, макс) стартового населения по цитадели ⌊L/3⌋
     /// (exe 0x663f84: индекс — виртуальная +0x28c замка `FUN_00581960`). Максимум — не отсюда.
     pub pop_levels: [(i64, i64); 4],
@@ -1072,11 +1075,23 @@ impl SimTables {
         // --- сложность ---
         let d = obj(&constants, "difficulty")?;
         let mut difficulty = HashMap::new();
+        let mut difficulty_raw = HashMap::new();
         for lvl in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard] {
             let m = d
                 .get(lvl.key())
                 .and_then(Value::as_object)
                 .ok_or_else(|| TableError(format!("difficulty: нет {}", lvl.key())))?;
+            let raw: BTreeMap<String, Vec<i64>> = m
+                .iter()
+                .filter_map(|(k, v)| {
+                    let n = match v {
+                        Value::Array(a) => a.iter().filter_map(Value::as_i64).collect(),
+                        _ => vec![v.as_i64()?],
+                    };
+                    Some((k.clone(), n))
+                })
+                .collect();
+            difficulty_raw.insert(lvl, raw);
             difficulty.insert(
                 lvl,
                 DifficultyDef {
@@ -1509,6 +1524,7 @@ impl SimTables {
             inflation_caps,
             inflation_curve,
             difficulty,
+            difficulty_raw,
             pop_levels,
             castle_guard_caps,
             buildings,

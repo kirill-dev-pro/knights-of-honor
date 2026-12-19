@@ -28,6 +28,9 @@ pub enum Stream {
     /// Вера: обращения, соборы, отлучение, походы, выборы папы, джихад (Q12).
     /// 12–13 отданы под `Battle` (Q15) и `SpyMissions` (Q13) до их мержа — слоты зарезервированы.
     Religion = 14,
+    /// ИИ королевств: экономические и военные ходы (Q21).
+    /// 12–14 заняты (Armies/Battle/SpyMissions/Religion) — слот 15.
+    Ai = 15,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
