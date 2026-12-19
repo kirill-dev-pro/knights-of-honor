@@ -409,8 +409,8 @@ pub fn segment_rects(n: usize) -> Vec<(i32, i32)> {
 /// Места башен по стене: у ворот, по краям, затем на стыках участков.
 pub fn tower_ys(n: usize) -> Vec<i32> {
     let spots = [
-        GATE_Y - 24,
-        GATE_Y + GATE_H - 24,
+        GATE_Y - 48,
+        GATE_Y + GATE_H,
         MARGIN - 8,
         576 - MARGIN - 40,
         GATE_Y / 2 - 24,
@@ -577,14 +577,15 @@ fn siege_layer(
     // строка работ над полем
     let line = works_line(x, ladders);
     let breach = x.breached() || x.gate_down();
-    d.fill(Color::srgba(0.0, 0.0, 0.0, 0.55), 6, 4, 620, 20, 0.35);
-    d.text(line, if breach { RED } else { LIGHT }, 12, 7, 610.0);
+    // строка работ — внизу поля (сверху — «Выйти» и медальоны HUD)
+    d.fill(Color::srgba(0.0, 0.0, 0.0, 0.55), 6, 550, 640, 20, 0.35);
+    d.text(line, if breach { RED } else { LIGHT }, 12, 553, 630.0);
     if let Some(i) = x.segments.iter().position(|&h| h <= 0) {
         let (y, h) = segment_rects(x.segments.len())[i];
-        d.text("ПРОЛОМ", RED, WALL_X - 70, y + h / 2 - 7, 80.0);
+        d.text("ПРОЛОМ", RED, WALL_X - 76, y + h / 2 - 7, 70.0);
     }
     if x.gate_down() {
-        d.text("ворота", RED, WALL_X - 60, GATE_Y + GATE_H / 2 - 7, 70.0);
+        d.text("ворота выбиты", RED, WALL_X - 150, GATE_Y - 22, 140.0);
     }
 }
 

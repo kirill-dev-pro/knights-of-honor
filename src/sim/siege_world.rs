@@ -493,7 +493,7 @@ impl SimWorld {
                 * r.gate_melee
         });
         let w = self.sieges.works.get_mut(&bid).unwrap();
-        if w.walls != WallLevel::None && !w.open() {
+        if w.walls != WallLevel::None && !w.open() && round >= r.ram_approach_rounds {
             w.gate -= rams + chop;
             if w.gate <= 0 {
                 w.gate = 0;
@@ -748,7 +748,7 @@ impl SimWorld {
     // -----------------------------------------------------------------------------------------
 
     /// Отладочная осада: армия `army` получает отряды и машины (лестницы, таран, катапульта,
-    /// требюше), ближайший чужой город — частокол, каменную стену, угловые башни и гарнизон; война
+    /// требюше), ближайший чужой город — частокол, каменную стену, угловые башни и гарнизон (≥ 4 отрядов); война
     /// объявляется, армия встаёт у замка, живой бой включён — бой «Осада» открыт.
     pub fn debug_siege(&mut self, t: &SimTables, army: ArmyId) -> Result<BattleId, String> {
         let a = self.armies.get(army).ok_or("нет армии")?;
@@ -787,11 +787,11 @@ impl SimWorld {
                 self.provinces[i].town.complete(t, b);
             }
         }
-        // гарнизон не меньше двух отрядов
+        // гарнизон не меньше четырёх отрядов (штурм не кончается за раунд)
         let at = &t.army;
         if let (Some(g), Some(m)) = (self.armies.garrisons.get_mut(i), at.unit("militia")) {
             g.squads.retain(|s| s.men > 0);
-            while g.squads.len() < 2 {
+            while g.squads.len() < 4 {
                 g.squads.push(super::army::Squad::full(at, m));
             }
         }

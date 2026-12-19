@@ -377,17 +377,24 @@ fn catapults_breach_and_ram_breaks_gate() {
         breach.is_some_and(|r| r as i64 <= need + 1),
         "раунд пролома {breach:?}"
     );
-    // таран: 500 за раунд по воротам (1300) → три раунда
+    // таран: 500 за раунд по воротам (1300) → три раунда после подхода (`RAM_APPROACH`)
     let (mut w, _, paris, a) = siege_setup(&["palisade", "stone wall"], &["militia"]);
     add_squads(&mut w, a, &["archer"]);
     add_engines(&mut w, a, &["battering ram"]);
     let id = assault(&mut w, t, paris, a);
-    for _ in 0..60 {
+    let mut gate_round = None;
+    for _ in 0..80 {
         w.advance(t, 100);
+        gate_round = gate_round.or(w.siege_works(id).and_then(|x| x.gate_round));
         if w.siege_works(id).is_none_or(|x| x.gate_down()) {
             break;
         }
     }
+    let approach = w.sieges.rules.ram_approach_rounds;
+    assert!(
+        gate_round.is_some_and(|r| r >= approach),
+        "таран у ворот не раньше раунда {approach}: {gate_round:?}"
+    );
     let ev = siege_events(&mut w);
     assert!(
         ev.iter().any(|e| matches!(e, SiegeEvent::GateDown { .. })),
@@ -733,7 +740,7 @@ fn debug_siege_arms_the_army_and_the_town_and_assault_takes_it() {
         assert_eq!(w.siege_engines_of(t, bid, id), 1, "{id}");
     }
     let g = w.armies.garrison(paris).unwrap();
-    assert!(g.squads.iter().filter(|s| s.men > 0).count() >= 2);
+    assert!(g.squads.iter().filter(|s| s.men > 0).count() >= 4);
     assert!(w.debug_siege(t, a).is_err(), "армия уже в бою");
     // смоук: атрит после 10 с, затем штурм — пролом или ворота и город взят
     run(&mut w, t, 12_000);
@@ -752,4 +759,30 @@ fn debug_siege_arms_the_army_and_the_town_and_assault_takes_it() {
     assert_eq!(w.province(paris).unwrap().owner, Some(k));
     assert!(w.authority_pending(paris));
     assert_eq!(w.sieges.taken.last().unwrap().province, paris);
+}
+
+#[test]
+fn towers_are_rare_in_the_start_world() {
+    // calibration.md: на 1:12 `attritionbonus` есть у 6 провинций из 168 (снимок VM после стройки ИИ);
+    // в стартовых постройках карты — у трёх во всех эпохах: Фракия, Рим, Александрия
+    use crate::data::world::Period;
+    let t = t();
+    for period in [Period::Early, Period::High, Period::Late] {
+        let w = SimWorld::new(
+            super::tests::wd(),
+            t,
+            period,
+            0,
+            super::economy::SimConfig::default(),
+        );
+        let towers: Vec<ProvinceId> = w
+            .provinces
+            .iter()
+            .filter(|p| w.fortification(t, p.id).attrition > 0)
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(towers, vec![44, 78, 145], "{period:?}");
+        // Рим: надвратные 500 + угловые 700 + баллистные 1000
+        assert_eq!(w.fortification(t, 78).attrition, 2200);
+    }
 }

@@ -917,7 +917,24 @@ fn rebuild_panel(
         let rebels = ids
             .iter()
             .any(|a| w.armies.get(*a).is_some_and(|x| x.rebel.is_some()));
-        let (now_men, start_men) = f.map_or((0, 0), |f| (f.side_men(side), f.side_start(side)));
+        // Q17: в гонке осады боя нет — люди армий стороны (и гарнизона у защитника)
+        let (now_men, start_men) = f.map_or_else(
+            || {
+                let mut men: u32 = ids
+                    .iter()
+                    .filter_map(|a| w.armies.get(*a))
+                    .map(|a| a.men())
+                    .sum();
+                if side == Side::Defender && b.garrison {
+                    men += w
+                        .armies
+                        .garrison(b.province)
+                        .map_or(0, |g| g.squads.iter().map(|s| s.men).sum());
+                }
+                (men, men)
+            },
+            |f| (f.side_men(side), f.side_start(side)),
+        );
         let head = format!(
             "{}{}",
             kingdom_name(&data, &session, kingdom, rebels),

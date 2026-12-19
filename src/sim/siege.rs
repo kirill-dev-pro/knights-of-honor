@@ -106,6 +106,9 @@ pub struct SiegeRules {
     pub wall_dmg_mult: i64,
     /// `GATE_MELEE`: отряд ближнего боя без доступа на стену рубит ворота, HP за раунд.
     pub gate_melee: i64,
+    /// `RAM_APPROACH`: раунд штурма, с которого тараны и пехота дошли до ворот (под огнём башен);
+    /// машины бьют стену с первого раунда.
+    pub ram_approach_rounds: u32,
     /// `WALL_ACCESS`: доля ударов ближнего боя через целые стены и ворота, % (бой у ворот).
     pub base_access_pct: i64,
     /// `LADDER_ACCESS`: с лестницами пехота лезет на стены — доля ударов ближнего боя, %.
@@ -138,6 +141,7 @@ impl Default for SiegeRules {
             wall_hp: 1000,
             wall_dmg_mult: 4,
             gate_melee: 20,
+            ram_approach_rounds: 3,
             base_access_pct: 10,
             ladder_access_pct: 50,
             tower_engine_mult: 10,
