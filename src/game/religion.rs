@@ -412,7 +412,8 @@ fn mmss(ms: u64) -> String {
 
 fn state_color(st: ReligionState) -> Color {
     let [r, g, b] = religion_rgb(st);
-    Color::srgb_u8(r.saturating_add(40), g.saturating_add(40), b.saturating_add(40))
+    // яркие цвета карты на тёмной панели — чуть осветлить
+    Color::srgb_u8(r / 2 + 100, g / 2 + 100, b / 2 + 100)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -553,14 +554,18 @@ fn rebuild_window(
             y += 15;
             let score = w.excom_score_of(t, p);
             pa.line(
-                format!(
-                    "Отношение к папе {}, счёт отлучения {} (отлучат при ≤ {}, простят при ≥ {})",
-                    w.pope_relation(p),
-                    score,
-                    rt.cex_threshold,
-                    rt.cex_restore
-                ),
+                format!("Отношение к папе {}, счёт отлучения {score}", w.pope_relation(p)),
                 if score <= rt.cex_threshold { RED } else { TEXT },
+                x0,
+                y,
+            );
+            y += 15;
+            pa.line(
+                format!(
+                    "Отлучат при счёте ≤ {}, простят при ≥ {}",
+                    rt.cex_threshold, rt.cex_restore
+                ),
+                DIM,
                 x0,
                 y,
             );

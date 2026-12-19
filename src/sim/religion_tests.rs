@@ -134,6 +134,14 @@ fn formulas() {
     assert!(burning_icon(ReligionState::CatholicExcommunicated));
     assert!(burning_icon(ReligionState::OrthodoxIndependent));
     assert!(!burning_icon(ReligionState::Catholic));
+    // одна палитра с легендой фильтра «Религии» (Q3)
+    use crate::view::polit_lut::religion_rgb as legend;
+    assert_eq!(religion_rgb(ReligionState::Catholic), legend("catholic"));
+    assert_eq!(religion_rgb(ReligionState::CatholicExcommunicated), legend("catholic_ex"));
+    assert_eq!(religion_rgb(ReligionState::OrthodoxDependent), legend("orthodox"));
+    assert_eq!(religion_rgb(ReligionState::OrthodoxIndependent), legend("orthodox_ind"));
+    assert_eq!(religion_rgb(ReligionState::Muslim), legend("muslim"));
+    assert_eq!(religion_rgb(ReligionState::Pagan), legend("pagan"));
 }
 
 #[test]

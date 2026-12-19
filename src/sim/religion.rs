@@ -525,15 +525,16 @@ impl RelError {
 }
 
 /// Цвет веры на политкарте (разбор §579–588): католики синий, отлучённые серый, зависимые православные
-/// розовый, автокефальные бордовый, мусульмане зелёный, язычники оранжевый.
+/// розовый, автокефальные бордовый, мусульмане зелёный, язычники оранжевый. Палитра — та же, что у
+/// статического фильтра Q3 и его легенды (`view::polit_lut::religion_rgb`).
 pub fn religion_rgb(st: ReligionState) -> [u8; 3] {
     match st {
-        ReligionState::Catholic => [52, 92, 200],
-        ReligionState::CatholicExcommunicated => [128, 128, 132],
-        ReligionState::OrthodoxDependent => [226, 136, 176],
-        ReligionState::OrthodoxIndependent => [128, 24, 48],
-        ReligionState::Muslim => [44, 156, 64],
-        ReligionState::Pagan => [232, 132, 36],
+        ReligionState::Catholic => [0, 0, 255],
+        ReligionState::CatholicExcommunicated => [150, 110, 160],
+        ReligionState::OrthodoxDependent => [255, 0, 200],
+        ReligionState::OrthodoxIndependent => [230, 90, 90],
+        ReligionState::Muslim => [5, 153, 15],
+        ReligionState::Pagan => [255, 200, 140],
     }
 }
 
