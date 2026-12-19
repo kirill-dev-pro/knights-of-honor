@@ -779,6 +779,8 @@ fn war_line() -> (SimWorld, usize, usize, ProvinceId, ProvinceId, u32, u32) {
     let king = w.kingdoms[fr].court.king().unwrap();
     let b = w.create_army(t, kt(), fr, king, paris).unwrap();
     w.armies.rules.auto_resolve_ms = None;
+    // Q21: армия Франции — ИИ; ходы ИИ выключены, чтобы проверять бои по приказам теста
+    w.diplomacy.ai_paused = true;
     (w, k, fr, cap, paris, a, b)
 }
 

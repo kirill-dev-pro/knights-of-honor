@@ -1,6 +1,7 @@
 //! Bevy-слой: плагин ремейка, камера, карта, политический слой, HUD, окна.
 
 pub mod advantages;
+pub mod ai;
 pub mod army;
 pub mod army_map;
 pub mod army_ui;
@@ -50,6 +51,7 @@ impl Plugin for KohPlugin {
             .add_plugins(events::EventsPlugin)
             // армии на карте: граф, фигуры, панель армии и найм (Q14)
             .add_plugins(army_ui::ArmyUiPlugin)
+            .add_plugins(ai::AiPlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())

@@ -25,6 +25,8 @@ pub enum Stream {
     Diplomacy = 10,
     /// Армии: бунтовщики, лагеря наёмников (Q14).
     Armies = 11,
+    /// ИИ королевств: экономические и военные ходы (Q21).
+    Ai = 12,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

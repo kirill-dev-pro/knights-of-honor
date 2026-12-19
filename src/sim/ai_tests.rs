@@ -1,0 +1,558 @@
+//! Тесты ИИ королевств (Q21): таблицы `difficulty.in2` 1.05 и `ai_build.in2`, веса подкрепления и боя,
+//! оценка провинций, расписание ходов по сложности, пауза `ai_paused`, найм и стройка, армии и вторжения,
+//! война и взятие городов, детерминизм и час кампании × 3 эпохи на настоящей карте.
+
+use std::sync::{Arc, OnceLock};
+
+use super::ai::{AiDifficulty, Mission, ai_build};
+use super::army_map::ArmyMap;
+use super::knights::{KnightSources, KnightTables};
+use super::save::SaveGame;
+use super::tables::{Difficulty, Profession};
+use super::tests::{high, kingdom, read, t, wd};
+use super::world::SimWorld;
+use super::{SimConfig, diplomacy::RumorKind};
+use crate::data::politmap::PoliticalMap;
+use crate::data::world::Period;
+
+fn kt() -> Arc<KnightTables> {
+    static K: OnceLock<Arc<KnightTables>> = OnceLock::new();
+    K.get_or_init(|| {
+        let b: Vec<Vec<u8>> = KnightSources::FILES
+            .iter()
+            .map(|f| read(&format!("web/assets/data/{f}")))
+            .collect();
+        Arc::new(
+            KnightTables::from_sources(&KnightSources {
+                skills: &b[0],
+                constants: &b[1],
+                spies: &b[2],
+                court: &b[3],
+            })
+            .expect("KnightTables"),
+        )
+    })
+    .clone()
+}
+
+/// Соседство по политкарте `realms.bmp` (провинции 1…), стоянки у замков — как `army_tests::real_map`.
+fn real_map() -> (ArmyMap, Vec<Vec<u16>>) {
+    static M: OnceLock<(ArmyMap, Vec<Vec<u16>>)> = OnceLock::new();
+    M.get_or_init(|| {
+        let pm = PoliticalMap::from_bmp(&read("web/assets/maps/realms.bmp")).expect("realms.bmp");
+        let adj = pm.adjacency(3);
+        let n = adj.len().max(wd().provinces.len() + 1);
+        let mut camp = vec![None; n];
+        for p in &wd().provinces {
+            camp[p.id as usize] = Some([
+                p.castle_pt[0] as i64 * 16 + 8,
+                p.castle_pt[1] as i64 * 16 + 8 + 178,
+            ]);
+        }
+        let map = ArmyMap::from_points(&adj, &camp);
+        // смежность Q11: индекс = id − 1
+        let dip: Vec<Vec<u16>> = (1..=wd().provinces.len())
+            .map(|p| {
+                adj.get(p)
+                    .map(|v| v.iter().map(|&q| q as u16).collect())
+                    .unwrap_or_default()
+            })
+            .collect();
+        (map, dip)
+    })
+    .clone()
+}
+
+/// Мир эпохи с картой, таблицами двора и смежностью — как в игре.
+fn live(period: Period, seed: u64, difficulty: Difficulty) -> SimWorld {
+    let cfg = SimConfig {
+        difficulty,
+        ..SimConfig::default()
+    };
+    let mut w = SimWorld::new(wd(), t(), period, seed, cfg);
+    w.init_courts(&kt(), wd());
+    let (map, adj) = real_map();
+    w.set_army_map(map);
+    w.set_adjacency(adj);
+    w.set_knight_tables(kt());
+    w
+}
+
+fn run_min(w: &mut SimWorld, min: u64) {
+    let tt = t();
+    let n = min * 60_000 / w.clock.tick_ms;
+    w.run_ticks(tt, n);
+}
+
+// ---------------------------------------------------------------------------------------------
+// таблицы
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn difficulty_1_05_all_135_keys() {
+    let tt = t();
+    let mut keys = 0;
+    for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard] {
+        keys += tt.difficulty_raw[&d].len();
+    }
+    // в шапке файла описан ещё `primary_target_weight`, но ни один уровень его не задаёт: 44 × 3
+    assert_eq!(keys, 132, "44 ключа × 3 уровня");
+    let e = AiDifficulty::of(tt, Difficulty::Easy);
+    let n = AiDifficulty::of(tt, Difficulty::Normal);
+    let h = AiDifficulty::of(tt, Difficulty::Hard);
+    // 1.05 (не демо-числа разбора §«Сложность ИИ»)
+    assert_eq!(
+        [e.economy_tick, n.economy_tick, h.economy_tick],
+        [60_000, 45_000, 30_000]
+    );
+    assert_eq!(
+        [e.military_tick, n.military_tick, h.military_tick],
+        [6000, 5000, 3000]
+    );
+    assert_eq!(
+        [
+            e.min_invade_army_squads,
+            e.min_defend_army_squads,
+            e.min_recall_army_squads
+        ],
+        [6, 4, 5]
+    );
+    assert_eq!(
+        [
+            n.min_invade_army_squads,
+            n.min_defend_army_squads,
+            n.min_recall_army_squads
+        ],
+        [7, 5, 6]
+    );
+    assert_eq!(
+        [
+            h.min_invade_army_squads,
+            h.min_defend_army_squads,
+            h.min_recall_army_squads
+        ],
+        [8, 6, 7]
+    );
+    assert_eq!(
+        [
+            e.max_invade_armies,
+            n.max_invade_armies,
+            h.max_invade_armies
+        ],
+        [10, 20, 50]
+    );
+    assert_eq!(
+        [
+            e.conquer_last_realm,
+            n.conquer_last_realm,
+            h.conquer_last_realm
+        ],
+        [20, 50, 90]
+    );
+    assert_eq!(n.invade_levels, vec![(1, 5), (3, 12), (10, 40)]);
+    assert_eq!(
+        [
+            e.ai_income_modifier,
+            n.ai_income_modifier,
+            h.ai_income_modifier
+        ],
+        [100, 125, 150]
+    );
+    assert_eq!(h.empty_castle_weight, 2000);
+    assert_eq!(h.reinforce_weight_balanced, 600);
+    assert_eq!(n.primary_target_weight, super::ai::PRIMARY_TARGET_DEFAULT);
+    // предел вторжения: 1 провинция — 5, 2–3 — 12, 4–10 — min(40, 20), дальше — 20
+    assert_eq!(
+        [
+            n.invade_cap(1),
+            n.invade_cap(3),
+            n.invade_cap(7),
+            n.invade_cap(30)
+        ],
+        [5, 12, 20, 20]
+    );
+    assert_eq!(
+        [e.invade_cap(2), e.invade_cap(5), e.invade_cap(12)],
+        [5, 8, 10]
+    );
+}
+
+#[test]
+fn reinforce_and_fight_weight_curves() {
+    let n = AiDifficulty::of(t(), Difficulty::Normal);
+    // -100…-85 — 0; -85…-50 — 0…200; -50…0 — 200…400; 0…50 — 400…200; 50…85 — 200…0
+    let w: Vec<i64> = [-100, -85, -60, -50, -25, 0, 25, 50, 70, 85, 100]
+        .iter()
+        .map(|&e| n.reinforce_weight(e))
+        .collect();
+    assert_eq!(w, vec![0, 0, 142, 200, 300, 400, 300, 200, 86, 0, 0]);
+    assert_eq!(AiDifficulty::fight_weight(100, 40), 0);
+    assert_eq!(AiDifficulty::fight_weight(100, 75), 50);
+    assert_eq!(AiDifficulty::fight_weight(100, 100), 100);
+    assert_eq!(AiDifficulty::fight_weight(100, 250), 250);
+}
+
+#[test]
+fn ai_build_lists_name_real_buildings() {
+    let tt = t();
+    for list in ai_build::ARMY
+        .iter()
+        .chain(&ai_build::FORTIFICATIONS)
+        .chain(&ai_build::DEVELOPMENT)
+    {
+        for id in list.iter() {
+            assert!(
+                tt.building(id).is_some(),
+                "ai_build.in2: нет постройки {id}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// оценка
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn realm_value_neighbours_and_harbour_dominate() {
+    let tt = t();
+    let mut w = live(Period::High, 0, Difficulty::Normal);
+    w.run_ticks(tt, 1);
+    let fr = kingdom(&w, "France");
+    // провинция у границы Франции ценнее для Франции, чем далёкая провинция той же величины
+    let near: Vec<_> = w.kingdoms[fr]
+        .provinces
+        .iter()
+        .flat_map(|&p| w.ai_adjacent(p))
+        .filter(|&q| w.province(q).and_then(|x| x.owner) != Some(fr))
+        .collect();
+    assert!(!near.is_empty());
+    let v = w.realm_value(tt, fr, near[0]);
+    assert!(
+        v.neighbours >= super::ai::realm_mod::NEIGHBOURS / 2,
+        "{v:?}"
+    );
+    let far = w
+        .provinces
+        .iter()
+        .map(|p| p.id)
+        .find(|&p| {
+            w.ai_adjacent(p)
+                .iter()
+                .all(|&q| w.province(q).and_then(|x| x.owner) != Some(fr))
+        })
+        .unwrap();
+    assert_eq!(w.realm_value(tt, fr, far).neighbours, 0);
+    // цель войны Франции — у её границ
+    if let Some((p, b, _)) = w.ai_war_target(tt, fr) {
+        assert!(near.contains(&p));
+        assert_ne!(b, fr);
+    }
+}
+
+#[test]
+fn player_threat_grows_with_player_realms() {
+    let tt = t();
+    let mut w = live(Period::High, 0, Difficulty::Hard);
+    let d = w.ai_difficulty(tt);
+    let p = w.player.unwrap();
+    // Hard: 5…10 провинций — 0…100 %
+    w.kingdoms[p].provinces.truncate(4);
+    assert_eq!(w.player_threat_pct(&d), 0);
+    let all: Vec<_> = w.provinces.iter().map(|x| x.id).take(10).collect();
+    w.kingdoms[p].provinces = all;
+    assert_eq!(w.player_threat_pct(&d), 100);
+}
+
+// ---------------------------------------------------------------------------------------------
+// расписание и пауза
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn turns_follow_difficulty_ticks() {
+    for (d, econ, mil) in [
+        (Difficulty::Easy, 60_000u64, 6000u64),
+        (Difficulty::Normal, 45_000, 5000),
+        (Difficulty::Hard, 30_000, 3000),
+    ] {
+        let mut w = live(Period::High, 1, d);
+        run_min(&mut w, 10);
+        let ai = (0..w.kingdoms.len()).filter(|&k| w.is_ai(k)).count() as u64;
+        let s = &w.ai.stats;
+        // 10 минут: первый ход через такт + фаза, дальше — раз в такт
+        let lo = |tick: u64| ai * (600_000 / tick).saturating_sub(2);
+        let hi = |tick: u64| ai * (600_000 / tick);
+        assert!(
+            (lo(econ)..=hi(econ)).contains(&s.econ_turns),
+            "{d:?}: эконом. {} при {ai} ИИ",
+            s.econ_turns
+        );
+        assert!(
+            (lo(mil)..=hi(mil)).contains(&s.mil_turns),
+            "{d:?}: воен. {} при {ai} ИИ",
+            s.mil_turns
+        );
+    }
+}
+
+#[test]
+fn ai_paused_stops_everything() {
+    let tt = t();
+    let mut w = live(Period::High, 2, Difficulty::Hard);
+    w.diplomacy.ai_paused = true;
+    let before_gold: Vec<i64> = w.kingdoms.iter().map(|k| k.treasury.gold).collect();
+    run_min(&mut w, 20);
+    assert_eq!(w.ai.stats.econ_turns + w.ai.stats.mil_turns, 0);
+    assert!(w.armies.armies.values().all(|a| a.owner == w.player));
+    assert!(w.wars.is_empty(), "без ИИ войн не бывает: {:?}", w.wars);
+    assert!(
+        w.provinces
+            .iter()
+            .all(|p| p.town.construction.is_none() || p.owner == w.player)
+    );
+    let _ = before_gold;
+    // сняли паузу — ходы пошли
+    w.diplomacy.ai_paused = false;
+    run_min(&mut w, 3);
+    assert!(w.ai.stats.econ_turns > 0 && w.ai.stats.mil_turns > 0);
+    let _ = tt;
+}
+
+// ---------------------------------------------------------------------------------------------
+// экономика и двор
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ai_builds_hires_and_raises_armies() {
+    let tt = t();
+    let mut w = live(Period::High, 3, Difficulty::Normal);
+    // казна побогаче, чтобы за 15 минут было видно всё
+    for (k, kd) in w.kingdoms.iter_mut().enumerate() {
+        if w.player != Some(k) {
+            kd.treasury.gold += 20_000;
+        }
+    }
+    run_min(&mut w, 15);
+    let s = w.ai.stats.clone();
+    assert!(s.builds > 20, "{s:?}");
+    assert!(s.hires > 20, "{s:?}");
+    assert!(s.armies > 10, "{s:?}");
+    assert!(s.recruits > 20, "{s:?}");
+    // маршалы ИИ ведут армии, у армий — миссии
+    let ai_armies: Vec<_> = w
+        .armies
+        .armies
+        .values()
+        .filter(|a| a.owner.is_some_and(|k| w.is_ai(k)))
+        .collect();
+    assert!(!ai_armies.is_empty());
+    for a in &ai_armies {
+        let k = a.owner.unwrap();
+        assert!(w.ai.mission(k, a.id).is_some(), "армия {} без миссии", a.id);
+    }
+    // двор ИИ: маршалы наняты по плану
+    let fr = kingdom(&w, "France");
+    assert!(w.kingdoms[fr].court.paid_count(Profession::Marshal) >= 1);
+    let _ = tt;
+}
+
+#[test]
+fn ai_hire_opens_spy_infiltration() {
+    // шпион игрока ждёт при дворе ИИ — ИИ нанимает, шпион внедряется (Q9 `infiltrate_on_hire`)
+    let tt = t();
+    let mut w = live(Period::High, 4, Difficulty::Normal);
+    let p = w.player.unwrap();
+    w.kingdoms[p].treasury.gold = 100_000;
+    let spy = w.hire(tt, p, Profession::Spy, 5).unwrap();
+    let target = w.neighbours(p).into_iter().find(|&o| w.is_ai(o)).unwrap();
+    w.infiltrate(p, spy, target).unwrap();
+    w.kingdoms[target].treasury.gold += 30_000;
+    let hires0 = w.kingdoms[target].court.hires;
+    run_min(&mut w, 20);
+    assert!(
+        w.kingdoms[target].court.hires > hires0,
+        "ИИ при дворе цели никого не нанял"
+    );
+    let placed = w.kingdoms[target]
+        .court
+        .knights
+        .values()
+        .any(|kn| kn.spy_of == Some((p, spy)));
+    let queued = w.kingdoms[target]
+        .court
+        .infiltrators
+        .iter()
+        .any(|i| i.knight == spy);
+    // внедрение — с шансом (`INFILTRATE_CHANCE`): шпион либо при дворе под личиной, либо ещё ждёт
+    assert!(placed || queued, "шпион пропал");
+}
+
+// ---------------------------------------------------------------------------------------------
+// война
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ai_wars_invade_and_take_towns() {
+    let mut w = live(Period::High, 5, Difficulty::Hard);
+    for (k, kd) in w.kingdoms.iter_mut().enumerate() {
+        if w.player != Some(k) {
+            kd.treasury.gold += 40_000;
+        }
+    }
+    let owners0: Vec<_> = w.provinces.iter().map(|p| p.owner).collect();
+    run_min(&mut w, 45);
+    let s = w.ai.stats.clone();
+    assert!(s.wars > 0, "ИИ не объявил войн: {s:?}");
+    assert!(s.attacks + s.sieges > 0, "ни штурма, ни осады: {s:?}");
+    let invading =
+        w.ai.kingdoms
+            .iter()
+            .flat_map(|a| a.missions.iter())
+            .any(|(_, m)| matches!(m, Mission::Invade { .. }));
+    let changed = w
+        .provinces
+        .iter()
+        .zip(&owners0)
+        .filter(|(p, o)| p.owner != **o)
+        .count();
+    assert!(
+        changed > 0 || invading,
+        "ни взятых городов, ни вторжений: {s:?}"
+    );
+    if changed > 0 {
+        assert!(
+            w.diplomacy
+                .rumors
+                .iter()
+                .any(|r| r.kind == RumorKind::Captured),
+            "взятие города — слух в бегущей строке"
+        );
+    }
+    assert!(w.diplomacy.rumors.iter().any(|r| r.kind == RumorKind::War));
+}
+
+#[test]
+fn invasions_vs_player_capped_by_invade_levels() {
+    let tt = t();
+    let mut w = live(Period::High, 6, Difficulty::Easy);
+    let p = w.player.unwrap();
+    for (k, kd) in w.kingdoms.iter_mut().enumerate() {
+        if Some(k) != w.player {
+            kd.treasury.gold += 60_000;
+        }
+    }
+    // все соседи игрока — в войне с ним
+    for o in w.neighbours(p) {
+        w.declare_war(tt, p, o);
+    }
+    let d = w.ai_difficulty(tt);
+    for _ in 0..30 {
+        run_min(&mut w, 1);
+        let cap = d.invade_cap(w.kingdoms[p].provinces.len().max(1));
+        assert!(
+            w.ai_invasions_vs_player() <= cap.max(1) + 1,
+            "вторжений {} при пределе {cap}",
+            w.ai_invasions_vs_player()
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// детерминизм, сохранение, час кампании
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn same_seed_same_ai_history() {
+    let tt = t();
+    let mut a = live(Period::High, 9, Difficulty::Normal);
+    let mut b = live(Period::High, 9, Difficulty::Normal);
+    // a — разом, b — «кадрами» по 50 мс при скорости 10
+    run_min(&mut a, 12);
+    b.clock.press(super::clock::SpeedKey::Normal);
+    while b.clock.game_ms < a.clock.game_ms {
+        b.advance(tt, 50);
+    }
+    // часы `b` могли уйти на шаг дальше — догоняем `a`
+    let extra = b.clock.game_ms - a.clock.game_ms;
+    if extra > 0 {
+        a.clock.advance_game(extra);
+        a.run_ticks(tt, 0);
+    }
+    // турбо-скорость часов `b` — не состояние мира
+    b.clock = a.clock.clone();
+    assert_eq!(a.ai, b.ai, "одно зерно — одна история ИИ");
+    assert_eq!(a.armies, b.armies);
+    assert_eq!(a.wars, b.wars);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn ai_state_survives_save_load() {
+    let tt = t();
+    let mut w = live(Period::High, 10, Difficulty::Normal);
+    run_min(&mut w, 6);
+    let json = SaveGame::capture(&w, "ai", false).to_json();
+    let mut back = SaveGame::from_json(&json).unwrap().world;
+    assert_eq!(back.ai, w.ai);
+    back.set_army_map(real_map().0);
+    back.set_knight_tables(kt());
+    // дальше идут одинаково
+    run_min(&mut w, 3);
+    run_min(&mut back, 3);
+    assert_eq!(back.ai, w.ai);
+    let _ = tt;
+}
+
+#[test]
+fn hour_of_campaign_three_periods_no_panic_no_mass_starvation() {
+    for period in Period::ALL {
+        let mut w = live(period, 11, Difficulty::Normal);
+        let owners0: Vec<_> = w.provinces.iter().map(|p| p.owner).collect();
+        run_min(&mut w, 60);
+        let taken = w
+            .provinces
+            .iter()
+            .zip(&owners0)
+            .filter(|(p, o)| p.owner != **o)
+            .count();
+        let s = &w.ai.stats;
+        assert!(s.econ_turns > 0 && s.mil_turns > 0, "{period:?}: {s:?}");
+        assert!(s.builds > 0, "{period:?}: ИИ ничего не построил: {s:?}");
+        let ai: Vec<_> = w
+            .armies
+            .armies
+            .values()
+            .filter(|a| a.owner.is_some_and(|k| w.is_ai(k)))
+            .collect();
+        let hungry = ai.iter().filter(|a| a.hungry).count();
+        assert!(
+            ai.is_empty() || hungry < ai.len(),
+            "{period:?}: голодают все {} армий ИИ",
+            ai.len()
+        );
+        for k in &w.kingdoms {
+            assert!(
+                k.treasury.gold > -1_000_000,
+                "{period:?}: казна {} {}",
+                k.key,
+                k.treasury.gold
+            );
+        }
+        eprintln!(
+            "{period:?}: {s:?}; армий ИИ {}, голодных {hungry}, войн {}, провинций сменило хозяина {taken}",
+            ai.len(),
+            w.wars.len()
+        );
+    }
+}
+
+#[test]
+fn high_campaign_smoke_numbers() {
+    let mut w = high();
+    // без карты и таблиц двора: ИИ строит и нанимает «голых» рыцарей, армий не выводит
+    let tt = t();
+    let n = 20 * 60_000 / w.clock.tick_ms;
+    w.run_ticks(tt, n);
+    assert!(w.ai.stats.econ_turns > 0);
+    assert_eq!(w.ai.stats.armies, 0);
+}

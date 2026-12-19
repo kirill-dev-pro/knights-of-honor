@@ -785,6 +785,8 @@ pub enum RumorKind {
     JoinWar,
     Dishonor,
     BrokeAll,
+    /// Q21: армия `a` взяла город державы `b` (вестник войн ИИ в бегущей строке).
+    Captured,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -816,6 +818,7 @@ impl Rumor {
             RumorKind::JoinWar => format!("{a} вступает в войну на стороне державы {b}."),
             RumorKind::Dishonor => format!("{a} отказывает в помощи союзнику — державе {b}."),
             RumorKind::BrokeAll => format!("{a} разрывает все отношения с державой {b}."),
+            RumorKind::Captured => format!("{a} берёт город державы {b}."),
         }
     }
 }
