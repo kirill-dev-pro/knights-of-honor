@@ -352,6 +352,16 @@ fn spawn_diplomacy_ui(mut commands: Commands, mut images: ResMut<Assets<Image>>)
     ));
 }
 
+/// Максимальная ширина пролива (px политкарты 1400×1400) для морской смежности
+/// (`PoliticalMap::sea_adjacency`). Замерено по realms.bmp: Дувр (Kent↔Normandy) ≤16,
+/// Дания~Швеция 40, Оранто 48, Крит~Hellas 56–64; при 96 открывается всё Средиземноморье
+/// (Сицилия~Тунис, Италия~Тунис), но лезут Каспий с Персидским заливом. 64 — минимум,
+/// при котором ни одна провинция не остаётся без соседей (иначе висящий один Крит).
+/// Англия и Сицилия в 1000-м и так имеют сухопутных соседей (Нормандия, Апулия),
+/// поэтому морская смежность — для Крита, Кипра и морских держав. Число правится
+/// калибровкой в VM.
+const SEA_NEIGHBOUR_PX: u32 = 64;
+
 /// Смежность провинций — в ядро (соседи для ИИ), когда есть и мир, и карта.
 fn diplomacy_setup(
     pm: Option<Res<Politmap>>,
@@ -362,12 +372,16 @@ fn diplomacy_setup(
         return;
     };
     if world.diplomacy.adjacency.is_empty() {
-        let adj = pm
-            .adjacency
-            .iter()
-            .map(|v| v.iter().map(|&p| p as u16).collect())
-            .collect();
-        world.set_adjacency(adj);
+        // «индекс = id − 1» + морская смежность проливов и островов — иначе островная
+        // держава никогда не становится кандидатом ИИ; сдвиг и море — в
+        // `PoliticalMap::diplomacy_adjacency` (без сдвига ядро читало соседей
+        // предыдущей провинции — off-by-one)
+        let adj = pm.map.diplomacy_adjacency(&pm.adjacency, SEA_NEIGHBOUR_PX);
+        world.set_adjacency(
+            adj.into_iter()
+                .map(|v| v.into_iter().map(|p| p as u16).collect())
+                .collect(),
+        );
     }
     if !world.diplomacy.ready {
         world.init_diplomacy(&tables);

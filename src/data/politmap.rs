@@ -246,6 +246,116 @@ impl PoliticalMap {
         }
         adj
     }
+
+    /// Морские соседи: пары провинций, берега которых делят не шире `max_px` пикселей
+    /// воды — проливы и короткие проходы; открытое море отсекается порогом. Обход в
+    /// ширину по воде (`ids == 0`) от всего берега провинции; суша, до которой обход
+    /// доходит через ≤ `max_px` пикселей воды, — морская соседка. Нужно дипломатии:
+    /// без него островная держава (Англия) не имеет ни одной державы-соседки, ИИ её
+    /// никогда не выбирает целью и не предлагает мир. «Шальные» пиксели Epirus (32)
+    /// и Corsica (41) дают им по ложной морской связи — терпимо (две провинции из 168).
+    pub fn sea_adjacency(&self, max_px: u32) -> Vec<Vec<ProvinceId>> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let mut adj: Vec<Vec<ProvinceId>> = vec![Vec::new(); 256];
+        let mut dist: Vec<u32> = vec![u32::MAX; w * h];
+        let mut queue: Vec<usize> = Vec::new();
+        let mut visited: Vec<usize> = Vec::new();
+        // берега: вода, 4-соседняя с сушей каждой провинции
+        let mut coast: Vec<Vec<usize>> = vec![Vec::new(); 256];
+        for (i, &id) in self.ids.iter().enumerate() {
+            if id == 0 {
+                continue;
+            }
+            let (x, y) = (i % w, i / w);
+            for (dx, dy) in [(1i32, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                    let j = ny as usize * w + nx as usize;
+                    if self.ids[j] == 0 {
+                        coast[id as usize].push(j);
+                    }
+                }
+            }
+        }
+        for s in 1..=255u8 {
+            let sources = std::mem::take(&mut coast[s as usize]);
+            if sources.is_empty() {
+                continue;
+            }
+            queue.clear();
+            visited.clear();
+            for &p in &sources {
+                if dist[p] == u32::MAX {
+                    dist[p] = 1;
+                    queue.push(p);
+                    visited.push(p);
+                }
+            }
+            let mut head = 0;
+            while head < queue.len() {
+                let p = queue[head];
+                head += 1;
+                let d = dist[p];
+                let (x, y) = (p % w, p / w);
+                for (dx, dy) in [(1i32, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                    if nx < 0 || ny < 0 || (nx as usize) >= w || (ny as usize) >= h {
+                        continue;
+                    }
+                    let j = ny as usize * w + nx as usize;
+                    let q = self.ids[j];
+                    if q != 0 && q != s {
+                        if d <= max_px {
+                            adj[s as usize].push(q);
+                        }
+                    } else if q == 0 && d < max_px && dist[j] > d + 1 {
+                        dist[j] = d + 1;
+                        queue.push(j);
+                        visited.push(j);
+                    }
+                }
+            }
+            for &p in &visited {
+                dist[p] = u32::MAX;
+            }
+        }
+        for v in &mut adj {
+            v.sort_unstable();
+            v.dedup();
+        }
+        adj
+    }
+
+    /// Смежность для ядра дипломатии: **«индекс = id − 1»** (так читают `neighbours`
+    /// и `ai_eval`), сухопутная + морская. `Politmap::adjacency` индексирована id,
+    /// поэтому сдвиг на один — без сдвига ядро читало соседей *предыдущей* провинции
+    /// (off-by-one; прятался тем, что `ai_tests::real_map` сдвигает сам). Морская
+    /// смежность (`sea_adjacency`) доливается поверх, тоже со сдвигом.
+    pub fn diplomacy_adjacency(
+        &self,
+        land: &[Vec<ProvinceId>],
+        sea_px: u32,
+    ) -> Vec<Vec<ProvinceId>> {
+        let mut adj: Vec<Vec<ProvinceId>> = (1..land.len())
+            .map(|p| land.get(p).cloned().unwrap_or_default())
+            .collect();
+        for (a, list) in self.sea_adjacency(sea_px).iter().enumerate() {
+            if a == 0 {
+                continue;
+            }
+            let slot = a - 1;
+            if slot >= adj.len() {
+                continue;
+            }
+            for &b in list {
+                if b != 0 && !adj[slot].contains(&b) {
+                    adj[slot].push(b);
+                }
+            }
+            adj[slot].sort_unstable();
+        }
+        adj
+    }
 }
 
 #[cfg(test)]
@@ -345,6 +455,53 @@ mod tests {
         let strict = m.adjacency(2);
         assert_eq!(strict[9], vec![5]);
         assert!(strict[4].is_empty());
+    }
+
+    #[test]
+    fn sea_adjacency_crosses_straits() {
+        // 5 |~~3 px~~| 9 |~~~~5 px~~~~| 4 — три суши через проливы разной ширины
+        let data = bmp(
+            13,
+            &[
+                &[1, 1, 0, 0, 0, 2, 2, 0, 0, 0, 0, 0, 3],
+                &[1, 1, 0, 0, 0, 2, 2, 0, 0, 0, 0, 0, 3],
+            ],
+            &[0, 5, 9, 4],
+            true,
+        );
+        let m = PoliticalMap::from_bmp(&data).unwrap();
+        let tight = m.sea_adjacency(2);
+        assert!(tight[5].is_empty() && tight[9].is_empty() && tight[4].is_empty());
+        let three = m.sea_adjacency(3);
+        assert_eq!(three[5], vec![9]);
+        assert_eq!(three[9], vec![5]);
+        assert!(three[4].is_empty());
+        let five = m.sea_adjacency(5);
+        assert_eq!(five[5], vec![9]);
+        assert_eq!(five[9], vec![4, 5]);
+        assert_eq!(five[4], vec![9]);
+    }
+
+    #[test]
+    fn diplomacy_adjacency_shifts_and_merges_sea() {
+        // 5 |—суша—| 9 |~~2 px воды~~| 4: сухопутная пара 5↔9 и морская 9↔4
+        let data = bmp(
+            7,
+            &[&[1, 1, 2, 2, 0, 0, 3], &[1, 1, 2, 2, 0, 0, 3]],
+            &[0, 5, 9, 4],
+            true,
+        );
+        let m = PoliticalMap::from_bmp(&data).unwrap();
+        let land = m.adjacency(1);
+        // ядро читает «индекс = id − 1»: сосед провинции 5 лежит в слоте 4
+        let two = m.diplomacy_adjacency(&land, 2);
+        assert_eq!(two[4], vec![9]); // провинция 5 → её сухопутный сосед 9
+        assert_eq!(two[8], vec![4, 5]); // провинция 9 → сухопутный 5 + морской 4
+        assert_eq!(two[3], vec![9]); // провинция 4 → морская 9
+        let one = m.diplomacy_adjacency(&land, 1);
+        assert_eq!(one[4], vec![9]);
+        assert_eq!(one[8], vec![5]); // пролив 2 px при пороге 1 не смыкается
+        assert!(one[3].is_empty());
     }
 
     #[test]
