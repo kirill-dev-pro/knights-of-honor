@@ -41,7 +41,9 @@
 //! * [`spies`], [`spies_world`], [`spies_ai`] — миссии шпионов Q13: 20 миссий, поимка, пытка и выкуп по
 //!   замерам Q23e, ИИ-сторона (`docs/SIM-SPIES.md`);
 //! * [`siege`], [`siege_world`] — осады и штурм Q17: гонка запасов, атрит exe §17, стены, ворота и пролом,
-//!   машины, вылазки, ИИ осады, взятие города (`docs/SIEGES.md`).
+//!   машины, вылазки, ИИ осады, взятие города (`docs/SIEGES.md`);
+//! * [`endgame`] — концовки и счёт Q22: военная / императорская / малая победа, поражение, отставка,
+//!   статистика и очки `CScoreWnd`, срок автосохранения (`docs/ENDGAMES.md`).
 
 pub mod ai;
 pub mod ai_econ;
@@ -58,6 +60,7 @@ pub mod diplomacy;
 pub mod diplomacy_ai;
 pub mod diplomacy_world;
 pub mod economy;
+pub mod endgame;
 pub mod elections;
 pub mod elections_world;
 pub mod events;
@@ -107,6 +110,8 @@ mod battle_tests;
 mod diplomacy_tests;
 #[cfg(test)]
 mod elections_tests;
+#[cfg(test)]
+mod endgame_tests;
 #[cfg(test)]
 mod events_tests;
 #[cfg(test)]

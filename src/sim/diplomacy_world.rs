@@ -521,6 +521,10 @@ impl SimWorld {
             self.apply_proposal(t, from, to, p);
             return Ok(Reply::Accepted);
         }
+        // Q22: счёт предложений (exe `CGameStatistic` 5/6: `DiplProps`, `DiplPropsRcvd`)
+        let queued = self.player == Some(to);
+        let yes = !queued && self.dipl_verdict(t, from, to, &p).yes();
+        self.stat_proposal(from, to, (!queued).then_some(yes), false);
         if self.player == Some(to) {
             if self.diplomacy.offers.len() >= OFFERS_CAP {
                 self.diplomacy.offers.remove(0);
@@ -533,7 +537,7 @@ impl SimWorld {
             });
             return Ok(Reply::Queued);
         }
-        if self.dipl_verdict(t, from, to, &p).yes() {
+        if yes {
             self.apply_proposal(t, from, to, p);
             Ok(Reply::Accepted)
         } else {
@@ -554,6 +558,7 @@ impl SimWorld {
             return Err(DiplError::Gone);
         }
         let o = self.diplomacy.offers.remove(idx);
+        self.stat_proposal(o.from, p, Some(yes), true);
         if yes {
             // за время ожидания мир мог измениться
             self.dipl_check_skip_pending(t, o.from, p, &o.proposal)?;
