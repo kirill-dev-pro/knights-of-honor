@@ -10,13 +10,14 @@
 use std::collections::BTreeMap;
 
 use super::army::{
-    ArmyId, ArmyState, Battle, BattleId, BattleKind, Fate, MPX, Side, Target, Terrain,
+    ArmyId, ArmyState, Battle, BattleId, BattleKind, Fate, MPX, Side, Target, Terrain, Weather,
 };
 use super::army_map::dist_mpx;
 use super::army_world::ArmyError;
 use super::battle::{
-    ArmyMod, BattleReport, Edge, FState, Fight, FightArmy, Fighter, MoraleKind, Note, REPORTS_CAP,
-    SideReport, Src, TimedMod, charge_pct, level_chance, other, side_index,
+    ArmyMod, BattleReport, Density, Edge, FState, Fight, FightArmy, Fighter, FormKind, Formation,
+    LeadChoice, MoraleKind, Note, REPORTS_CAP, SideReport, Src, TimedMod, charge_pct, level_chance,
+    other, side_index,
 };
 use super::court::RoyalRole;
 use super::knights::KnightTables;
@@ -82,21 +83,61 @@ impl SimWorld {
         });
     }
 
-    /// Шаг боя (не осада): подход подкреплений, раунд, когда пришло его время.
+    /// Шаг боя (не осада): подход подкреплений, раунд, когда пришло его время. Фаза
+    /// развёртывания боевого вида (`deployed = false` после свитка «I'll Lead») раунды держит.
     pub(crate) fn combat_step(&mut self, t: &SimTables, bid: BattleId) {
         self.combat_joining(t, bid);
         let now = self.armies.time_ms;
         if !self.combat.fights.contains_key(&bid) {
             self.fight_open(bid, false);
+            // бойцы видны сразу: развёртывание боевого вида ставит их на поле (Q16)
+            if let Some(b) = self.armies.battles.get(&bid).cloned() {
+                let mut f = self.combat.fights.remove(&bid).unwrap();
+                self.fight_sync(t, &b, &mut f);
+                self.combat.fights.insert(bid, f);
+            }
         }
         let due = self
             .combat
             .fights
             .get(&bid)
-            .is_some_and(|f| now >= f.next_ms);
+            .is_some_and(|f| f.deployed && now >= f.next_ms);
         if due {
             self.fight_round(t, bid);
         }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // боевой вид (Q16): свиток «I'll Lead», развёртывание, построения
+    // -----------------------------------------------------------------------------------------
+
+    /// Ответ на свиток боя (отчёт 957): «Наблюдать» — авторасчёт на карте, «Веду сам» —
+    /// боевой вид: раунды ждут [`fight_deploy`]. Выбор один на бой — вернуться нельзя.
+    pub fn battle_lead(&mut self, bid: BattleId, lead: LeadChoice) {
+        self.combat.lead.insert(bid, lead);
+        if lead == LeadChoice::Lead
+            && let Some(f) = self.combat.fights.get_mut(&bid)
+        {
+            f.deployed = false;
+        }
+    }
+
+    /// Развёртывание кончено: раунды пошли от текущего времени.
+    pub fn fight_deploy(&mut self, bid: BattleId) {
+        if let Some(f) = self.combat.fights.get_mut(&bid) {
+            f.deployed = true;
+            f.next_ms = self.armies.time_ms;
+        }
+    }
+
+    /// Построение бойца `i` (боевой вид: I / Q / W, N / D, E / R, G, F); `None` — бойца нет.
+    pub fn battle_formation(&mut self, bid: BattleId, i: usize) -> Option<&mut Formation> {
+        self.combat
+            .fights
+            .get_mut(&bid)?
+            .fighters
+            .get_mut(i)
+            .map(|x| &mut x.formation)
     }
 
     /// Осада (гонку запасов ведёт Q14/Q17): у голодающего города вторая фаза — запас
@@ -333,6 +374,8 @@ impl SimWorld {
     fn fight_open(&mut self, bid: BattleId, siege: bool) {
         let now = self.armies.time_ms;
         let started = self.armies.battles.get(&bid).map_or(now, |b| b.started_ms);
+        // свиток «I'll Lead» до первого раунда: бой открывается в развёртывании
+        let deployed = self.combat.lead.get(&bid) != Some(&LeadChoice::Lead);
         self.combat.fights.insert(
             bid,
             Fight {
@@ -350,6 +393,7 @@ impl SimWorld {
                 garrison: false,
                 starving: false,
                 was_siege: siege,
+                deployed,
             },
         );
     }
@@ -424,6 +468,8 @@ impl SimWorld {
                 kill_xp: 0,
                 charged: false,
                 joined_round: f.round,
+                formation: Formation::default(),
+                shock: 0,
             };
             if a.guard > 0 {
                 f.fighters
@@ -463,6 +509,8 @@ impl SimWorld {
                             kill_xp: 0,
                             charged: false,
                             joined_round: f.round,
+                            formation: Formation::default(),
+                            shock: 0,
                         });
                     }
                 }
@@ -484,6 +532,8 @@ impl SimWorld {
                     kill_xp: 0,
                     charged: false,
                     joined_round: f.round,
+                    formation: Formation::default(),
+                    shock: 0,
                 });
             }
         }
@@ -508,6 +558,8 @@ impl SimWorld {
                         kill_xp: 0,
                         charged: false,
                         joined_round: f.round,
+                        formation: Formation::default(),
+                        shock: 0,
                     });
                 }
             }
@@ -596,7 +648,8 @@ impl SimWorld {
                 && faith(a.kingdom).is_some()
                 && faith(enemy_kingdom).is_some()
                 && faith(a.kingdom) != faith(enemy_kingdom),
-            night: false,
+            // ночной бой (Q16): Ночной охотник маршала получает свой процент
+            night: b.night,
             vs_rebels: enemy_rebels,
             tactical: matches!(
                 b.kind,
@@ -741,6 +794,8 @@ impl SimWorld {
         for (k, sum) in by_kind {
             m += ev(k).capped(sum);
         }
+        // слом морали клином (Wedge, Q16): −2 на удар, восстанавливается по 1 за раунд
+        m += x.shock;
         m.clamp(bt.levels.min, bt.levels.max)
     }
 
@@ -767,6 +822,12 @@ impl SimWorld {
         self.fight_sync(t, &b, &mut f);
         let now = self.armies.time_ms;
         let bt = &t.battle;
+        // слом морали клином восстанавливается по 1 за раунд (Q16)
+        for x in &mut f.fighters {
+            if x.shock < 0 {
+                x.shock += 1;
+            }
+        }
         // 1. мораль, бегство и сдача (решения по морали начала раунда — порядок обхода не важен)
         let morale: Vec<i64> = (0..f.fighters.len())
             .map(|i| self.fighter_morale(t, &b, &f, i))
@@ -801,7 +862,10 @@ impl SimWorld {
                     value: se.value(),
                     until_ms: now + se.time_ms,
                 });
-            } else if m <= bt.levels.retreat {
+            } else if m <= bt.levels.retreat
+                // «Стоять насмерть» (G, Q16): отказ от отступления — бегства нет, сдача есть
+                && !x.formation.stand_ground
+            {
                 x.state = FState::Fled;
                 f.notes.push((f.round, Note::Fled { side, unit }));
                 let (ff, fe) = (ev(MoraleKind::FleeFriend), ev(MoraleKind::FleeEnemy));
@@ -975,15 +1039,20 @@ impl SimWorld {
                 if engaged[tg].is_none() {
                     engaged[tg] = Some(s);
                 }
+                let mut rank_pct = match rank {
+                    0 => 100,
+                    1 => 110,
+                    _ => 120,
+                };
+                // Square защищает фланги и тыл (руководство с. 41, Q16)
+                if f.fighters[tg].formation.kind == FormKind::Square {
+                    rank_pct -= self.combat.rules.square_flank_pct;
+                }
                 out.push(Strike {
                     by: s,
                     at: tg,
                     ranged: false,
-                    rank_pct: match rank {
-                        0 => 100,
-                        1 => 110,
-                        _ => 120,
-                    },
+                    rank_pct: rank_pct.max(100),
                 });
             }
         }
@@ -1004,6 +1073,10 @@ impl SimWorld {
                     ranged: false,
                     rank_pct: 100,
                 });
+                continue;
+            }
+            // «Не стрелять» (F, Q16): залпов нет — врукопашную отбитое выше
+            if x.formation.hold_fire {
                 continue;
             }
             let enemy = other(x.side);
@@ -1064,6 +1137,8 @@ impl SimWorld {
         let ua = bt.unit(a.unit);
         let ut = bt.unit(tg.unit);
         let forest = b.terrain == Terrain::Forest;
+        let r = &self.combat.rules;
+        let (fa, ft) = (a.formation, tg.formation);
         if ranged {
             if forest {
                 c /= 2;
@@ -1088,6 +1163,21 @@ impl SimWorld {
             if on_wall {
                 c = c * self.combat.rules.wall_ranged_pct / 100;
             }
+            // построения и небо (Q16): шеренги стрелков, плотность цели, ночь, погода
+            if fa.kind == FormKind::Line {
+                c = c * (100 + r.line_arrow_pct) / 100;
+            }
+            c = c * match ft.density {
+                Density::Narrow => 100 + r.density_arrow_pct,
+                Density::Wide => 100 - r.density_arrow_pct,
+                Density::Normal => 100,
+            } / 100;
+            if b.night {
+                c = c * r.night_ranged_pct / 100;
+            }
+            if b.weather != Weather::Clear {
+                c = c * (100 - r.weather_ranged_pct) / 100;
+            }
         } else {
             c = c * rank_pct / 100;
             if let Some(v) = charge {
@@ -1107,6 +1197,28 @@ impl SimWorld {
                 if ua.special.attack_low_in_forest {
                     c = c * 10 / 13;
                 }
+            }
+            // построения и небо (Q16): плотность, шеренги копий, квадрат против конницы,
+            // натиск клина, конница в лесу, ночь
+            c = c * match fa.density {
+                Density::Narrow => 100 + r.density_melee_pct,
+                Density::Wide => 100 - r.density_melee_pct,
+                Density::Normal => 100,
+            } / 100;
+            if fa.kind == FormKind::Line && ua.spear {
+                c = c * (100 + r.line_spear_pct) / 100;
+            }
+            if (ua.mounted || ua.special.autocharge) && ft.kind == FormKind::Square {
+                c = c * (100 - r.square_cav_pct) / 100;
+            }
+            if charge.is_some() && fa.kind == FormKind::Wedge {
+                c = c * (100 + r.wedge_charge_pct) / 100;
+            }
+            if forest && ua.mounted {
+                c = c * (100 - r.forest_mounted_pct) / 100;
+            }
+            if b.night {
+                c = c * r.night_melee_pct / 100;
             }
         }
         c.max(0)
@@ -1129,16 +1241,19 @@ impl SimWorld {
             (f.battle as u64) << 24 ^ salt.wrapping_mul(0x9e37) ^ 0x5a5a,
         );
         let mut dealt = vec![0u32; f.fighters.len()];
-        let mut by_hits: Vec<(usize, usize, u32)> = Vec::new();
+        let mut by_hits: Vec<(usize, usize, u32, bool)> = Vec::new();
         for s in strikes {
-            let a = &f.fighters[s.by];
+            let (unit, men, form, charged) = {
+                let a = &f.fighters[s.by];
+                (a.unit, a.men, a.formation, a.charged)
+            };
             let charge = (!s.ranged
-                && !a.charged
-                && (bt.unit(a.unit).mounted || bt.unit(a.unit).special.autocharge))
+                && !charged
+                && (bt.unit(unit).mounted || bt.unit(unit).special.autocharge))
                 .then(|| rng.below(1001) as i64);
             let c = self.strike_chance(t, b, f, s, charge);
             let mut k = 0u32;
-            for _ in 0..a.men {
+            for _ in 0..men {
                 if (rng.below(1000) as i64) < c {
                     k += 1;
                 }
@@ -1147,18 +1262,24 @@ impl SimWorld {
                 f.fighters[s.by].charged = true;
             }
             if k > 0 {
-                by_hits.push((s.by, s.at, k));
+                // клин (W, Q16): конница ломает мораль цели
+                let wedge = !s.ranged && bt.unit(unit).mounted && form.kind == FormKind::Wedge;
+                by_hits.push((s.by, s.at, k, wedge));
             }
         }
         // одновременно: каждой цели — не больше её бойцов, в порядке ударов
         let mut fallen = Vec::new();
-        for (by, at_i, k) in by_hits {
+        for (by, at_i, k, wedge) in by_hits {
             let room = f.fighters[at_i].men.saturating_sub(dealt[at_i]);
             let k = k.min(room);
             if k == 0 {
                 continue;
             }
             dealt[at_i] += k;
+            if wedge && f.fighters[at_i].src.targetable() {
+                let shock = -self.combat.rules.wedge_shock;
+                f.fighters[at_i].shock = f.fighters[at_i].shock.min(shock);
+            }
             let side = f.fighters[by].side;
             f.kills[side_index(side)] += k;
             let x = &mut f.fighters[by];
@@ -1225,6 +1346,7 @@ impl SimWorld {
             garrison: false,
             starving: false,
             was_siege: b.kind == BattleKind::Siege,
+            deployed: true,
         });
         let bt = &t.battle;
         let now = self.armies.time_ms;

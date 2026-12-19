@@ -33,6 +33,8 @@ pub enum Stream {
     Religion = 14,
     /// ИИ королевств: экономические и военные ходы (Q21).
     Ai = 15,
+    /// Боевой вид Q16: ночь и погода при начале боя.
+    BattleView = 16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

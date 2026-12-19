@@ -736,6 +736,18 @@ pub enum Terrain {
     Water,
 }
 
+/// Погода боя (частицы дождя и снега — `Defs/Misc/particles.in2`, отчёт §«Погода и время суток»):
+/// ясных данных о влиянии нет, штраф стрелкам — флаг `WEATHER_RANGED`.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum Weather {
+    #[default]
+    Clear,
+    Rain,
+    Snow,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Side {
     Attacker,
@@ -766,6 +778,11 @@ pub struct Battle {
     pub province: ProvinceId,
     pub pos: [i64; 2],
     pub terrain: Terrain,
+    /// Ночной бой (отчёт §«Погода и время суток», ночной штурм лагеря): бросок от зерна боя,
+    /// штраф стрелкам и ближнему бою — флаги `NIGHT_*`; Ночной охотник маршала — `night_attack_pct`.
+    pub night: bool,
+    /// Погода (дождь / снег — частицы `particles.in2`); штраф стрелкам — флаг `WEATHER_RANGED`.
+    pub weather: Weather,
     pub attackers: Vec<ArmyId>,
     pub defenders: Vec<ArmyId>,
     /// Держава-атакующий (у бунтовщиков — та, против которой восстали, со знаком `rebel`).

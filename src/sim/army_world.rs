@@ -5,7 +5,7 @@
 use super::army::{
     ARMY_ENGINES, ARMY_SQUADS, ARMY_STEP_MS, Army, ArmyBonus, ArmyEvent, ArmyId, ArmyState, Battle,
     BattleId, BattleKind, CampId, Fate, GARRISON_SLOTS, Garrison, Hop, MPX, MercCamp, Order, PORTS,
-    RebelTag, Req, SIEGE_STEP_MS, Side, SiegeState, Squad, Target, UnitId, WALLS,
+    RebelTag, Req, SIEGE_STEP_MS, Side, SiegeState, Squad, Target, Terrain, UnitId, WALLS, Weather,
 };
 use super::army_map::{ArmyMap, LinkKind, MapRef, dist_mpx};
 use super::court::{KnightId, Task};
@@ -1072,12 +1072,30 @@ impl SimWorld {
         });
         let ends_ms = (kind == BattleKind::Plunder && defenders.is_empty())
             .then(|| now + t.army.c.plunder_time_ms * 100 / (100 + plunder_bonus.max(0)) as u64);
+        // ночь и погода (Q16): бросок от зерна боя — ночь 20 %, дождь 15 %, снег в горах 10 %
+        let (night, weather) = {
+            let mut rng = SimRng::stream(self.seed, Stream::BattleView, id as u64);
+            let r = &self.combat.rules;
+            let night = rng.chance_pct(r.night_pct as i64);
+            let weather = if self.army_map().terrain_of(province) == Terrain::Mountains
+                && rng.chance_pct(r.snow_pct as i64)
+            {
+                Weather::Snow
+            } else if rng.chance_pct(r.rain_pct as i64) {
+                Weather::Rain
+            } else {
+                Weather::Clear
+            };
+            (night, weather)
+        };
         let battle = Battle {
             id,
             kind,
             province,
             pos,
             terrain: self.army_map().terrain_of(province),
+            night,
+            weather,
             attackers: attackers.clone(),
             defenders: defenders.clone(),
             attacker_kingdom,
