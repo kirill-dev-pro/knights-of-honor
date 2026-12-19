@@ -29,7 +29,7 @@ use super::zones::{ZONE_GROW_MS, Zone, ZoneKind, grow};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
-fn read(rel: &str) -> Vec<u8> {
+pub(super) fn read(rel: &str) -> Vec<u8> {
     let p = Path::new(ROOT).join(rel);
     std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
@@ -57,12 +57,12 @@ fn load_tables(dir: &str) -> SimTables {
     .expect("SimTables")
 }
 
-fn t() -> &'static SimTables {
+pub(super) fn t() -> &'static SimTables {
     static T: OnceLock<SimTables> = OnceLock::new();
     T.get_or_init(|| load_tables("docs/data/json-full"))
 }
 
-fn wd() -> &'static WorldData {
+pub(super) fn wd() -> &'static WorldData {
     static W: OnceLock<WorldData> = OnceLock::new();
     W.get_or_init(|| {
         let f = |n: &str| read(&format!("web/assets/data/{n}.json"));
@@ -88,7 +88,7 @@ fn wd() -> &'static WorldData {
     })
 }
 
-fn high() -> SimWorld {
+pub(super) fn high() -> SimWorld {
     SimWorld::new(wd(), t(), Period::High, 0, SimConfig::default())
 }
 
@@ -97,7 +97,7 @@ fn ticks(w: &SimWorld, ms: u64) -> u64 {
     ms.div_ceil(w.clock.tick_ms)
 }
 
-fn kingdom(w: &SimWorld, key: &str) -> usize {
+pub(super) fn kingdom(w: &SimWorld, key: &str) -> usize {
     w.kingdom_index(key)
         .unwrap_or_else(|| panic!("нет государства {key}"))
 }
@@ -381,6 +381,7 @@ fn zone_growth_builder_120_and_150_percent() {
             profession: Profession::Builder,
             stars,
             royal: false,
+            ..Knight::default()
         };
         let out = province_output(t, &cfg, &town, &mk(), AdvantageSet::default(), Some(&k));
         assert_eq!(out.zone_growth_pct, pct, "зодчий {stars}★");
@@ -449,6 +450,7 @@ fn wage_ladder_is_cumulative() {
         profession: Profession::Marshal,
         stars: 0,
         royal: true,
+        ..Knight::default()
     })
     .unwrap();
     assert_eq!(c.wages(t, true), 0, "король служит бесплатно");
@@ -456,6 +458,7 @@ fn wage_ladder_is_cumulative() {
         profession: Profession::Marshal,
         stars: 0,
         royal: false,
+        ..Knight::default()
     };
     c.add(m.clone()).unwrap();
     assert_eq!(c.wages(t, true), 10);
@@ -467,6 +470,7 @@ fn wage_ladder_is_cumulative() {
         profession: Profession::Merchant,
         stars: 0,
         royal: false,
+        ..Knight::default()
     })
     .unwrap();
     assert_eq!(c.wages(t, true), 60, "если бы торговцы платили");
@@ -476,6 +480,7 @@ fn wage_ladder_is_cumulative() {
         profession: Profession::Spy,
         stars: 0,
         royal: false,
+        ..Knight::default()
     })
     .unwrap();
     assert_eq!(c.wages(t, false), 60, "Q23b: шпион — своя лестница, 10");

@@ -15,6 +15,10 @@ pub enum Stream {
     ZoneLevels = 4,
     Rebels = 5,
     RebelCheck = 6,
+    /// Двор: кандидаты на найм, предложения навыков (Q9).
+    Knights = 7,
+    /// Двор: внедрение, контрразведка, пытки (Q9).
+    Spies = 8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -46,7 +46,7 @@ pub enum WinKind {
     Menu,
     /// B / клик по своему городу: окно города (Q6, `town/`).
     Town,
-    /// K / клик по слотам рыцарей на верхней панели: двор (заглушка под Q9).
+    /// K / клик по местам рыцарей на верхней панели: двор (Q9, `court.rs`).
     Court,
     /// Num7: легенда политического вида.
     Legend,
@@ -183,9 +183,6 @@ pub struct TooltipBack;
 #[derive(Component)]
 pub struct ViewTitle;
 
-/// Область слотов придворных рыцарей на верхней панели (`top_toolbar.in2 [kingdom_nobility]`).
-const COURT_AREA: IRect = IRect::new(244, 23, 600, 74);
-
 fn hotkey(name: &str) -> &'static str {
     match name {
         "menu" => "Esc",
@@ -273,8 +270,11 @@ pub fn spawn_ui(
             .with_settings(|s: &mut ImageLoaderSettings| s.sampler = ImageSampler::nearest())
             .load(path)
     };
-    // окна
+    // окна (двор рисует `court::CourtPlugin` — свой фон и `UiWindow`)
     for (i, kind) in WinKind::ALL.into_iter().enumerate() {
+        if kind == WinKind::Court {
+            continue;
+        }
         let Some(layout) = data.layout(kind.asset()) else {
             warn!("нет раскладки окна {}", kind.asset());
             continue;
@@ -301,7 +301,7 @@ pub fn spawn_ui(
         if kind.own_title() {
             skip.push("title");
         }
-        if matches!(kind, WinKind::Library | WinKind::Court) {
+        if kind == WinKind::Library {
             skip.push("goto"); // «Где?» свитка сообщения — к двору и библиотеке не относится
         }
         let align = if matches!(kind, WinKind::Legend | WinKind::LegendReligion) {
@@ -466,7 +466,7 @@ pub fn ui_clicks(
                 .and_then(|l| l.control("back"))
                 .is_some_and(|b| b.rect.offset(w.rect.x, w.rect.y).contains(v.x, v.y));
         // свиток без кнопки закрытия закрывается щелчком
-        let scroll = matches!(w.kind, WinKind::Library | WinKind::Court);
+        let scroll = w.kind == WinKind::Library;
         if on_close || back || scroll {
             open.close(w.kind);
         }
@@ -480,11 +480,8 @@ pub fn ui_clicks(
         } else if let Some(k) = button_action(&b.name) {
             open.toggle(k);
         }
-        return;
     }
-    if pointer.over_ui && COURT_AREA.contains(v.x, v.y) {
-        open.toggle(WinKind::Court);
-    }
+    // места двора на верхней панели — `court::court_input`
 }
 
 /// Горячие клавиши стратегического/политического вида (руководство, раздел Controls).
@@ -627,17 +624,6 @@ pub fn hud_buttons_hover(
         if over {
             hovered = Some((b.tooltip.clone(), b.rect));
         }
-    }
-    if hovered.is_none()
-        && let Some(v) = v
-        && pointer.over_ui
-        && COURT_AREA.contains(v.x, v.y)
-        && !open.is_open(WinKind::Court)
-    {
-        hovered = Some((
-            "Придворные рыцари (K)".into(),
-            IRect::new(v.x as i32 - 40, 100, 0, 0),
-        ));
     }
     let (t, vis, children) = &mut *tip;
     match hovered {

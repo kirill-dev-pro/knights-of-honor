@@ -2,6 +2,7 @@
 
 pub mod army;
 pub mod assets;
+pub mod court;
 pub mod hud;
 pub mod load;
 pub mod map;
@@ -28,6 +29,8 @@ impl Plugin for KohPlugin {
             .init_asset_loader::<assets::RawBytesLoader>()
             // экономическое ядро (Q5) и окно города (Q6)
             .add_plugins((sim::SimPlugin, town::TownPlugin))
+            // двор (Q9)
+            .add_plugins(court::CourtPlugin)
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::GroundMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::TreesMaterial>::default())

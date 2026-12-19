@@ -7,6 +7,8 @@
 //! * [`clock`] — такт (5 с; 5,5 с по Q23a), скорость игры;
 //! * [`treasury`] — казна, потолок по доходу и инфляция;
 //! * [`court`] — двор: жалованье по кумулятивной лестнице, найм;
+//! * [`knights`], [`knights_world`], [`knights_skills`], [`knights_spies`] — двор Q9: рыцари, опыт,
+//!   23 навыка, наместники, шпионы, пленники (`docs/SIM-KNIGHTS.md`);
 //! * [`town`] — город: 12 уровней, 4 уровня замка, 18 мест, 68 построек, требования;
 //! * [`zones`] — сельские зоны 7 типов × 3 уровня, рост;
 //! * [`features`] — 8 особенностей провинций (раскладка от зерна мира + якоря Q23a);
@@ -22,6 +24,10 @@ pub mod economy;
 pub mod features;
 pub mod goods;
 pub mod happiness;
+pub mod knights;
+pub mod knights_skills;
+pub mod knights_spies;
+pub mod knights_world;
 pub mod power;
 pub mod rng;
 pub mod tables;
@@ -31,8 +37,11 @@ pub mod world;
 pub mod zones;
 
 pub use economy::{Balance, PietyBook, SimConfig};
+pub use knights::{KnightSources, KnightTables};
 pub use tables::{SimSources, SimTables};
 pub use world::{ActionError, SimEvent, SimWorld};
 
+#[cfg(test)]
+mod knights_tests;
 #[cfg(test)]
 mod tests;

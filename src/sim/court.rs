@@ -1,4 +1,6 @@
-//! Двор: ровно столько, сколько нужно экономике (жалованье, наместники, торговцы). Полный двор — Q9.
+//! Двор державы: девять мест, рыцари, пленники, очередь чужих лазутчиков. Механика двора (найм с
+//! кандидатами, опыт, навыки, обучение, внедрение, пленники) — [`super::knights`] и
+//! [`super::knights_world`]; здесь — только состояние и жалованье.
 //!
 //! **Жалованье — кумулятивная лестница** (Q23b, вопрос 4, закрыт): `Upkeep<Класс>N` = **суммарное**
 //! жалованье при N рыцарях одного класса (10, 30, 50, 100, 150, 300, 500, 1000, 2000), а не цена N-го:
@@ -6,9 +8,13 @@
 //! считается (при короле-полководце сумма та же). **Торговцы бесплатны**: строки в книге для них нет,
 //! `UpkeepTrader*` в 1.05 мёртвы ([`super::economy::SimConfig::traders_pay_wages`] = false). Клир,
 //! управляющие и зодчие — платные по своим лестницам (строки в книге есть; суммы не мерились).
+//!
+//! **Места.** Девять мест на все профессии; чужие пленники в нашей тюрьме тоже занимают место
+//! (FAQ). Свой рыцарь в чужом плену остаётся на своём месте (клетка на портрете).
 
 use std::collections::BTreeMap;
 
+use super::knights::Skill;
 use super::tables::{Profession, SimTables};
 
 pub type KnightId = u32;
@@ -16,19 +22,163 @@ pub type KnightId = u32;
 /// Максимум рыцарей при дворе (руководство: 9 слотов; в данных числа нет).
 pub const COURT_SLOTS: usize = 9;
 
+/// Портрет: глобальный номер лица в атласах `ui/court/portraits_*.png` (538 лиц, `data/court.json`).
+pub type Portrait = u16;
+
+/// Особый статус рыцаря поверх профессии (`menu.in2`: pope, patriarch, crusader).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Special {
+    #[default]
+    None,
+    /// Клирик, избранный папой (Q12). Начинает стареть.
+    Pope,
+    /// Клирик-патриарх автокефальной церкви (Q12). Начинает стареть.
+    Patriarch,
+    /// Маршал в крестовом походе (Q12).
+    Crusader,
+}
+
+/// Кто из королевской семьи служит при дворе (бесплатно; отзывается и назначается заново с опытом).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RoyalRole {
+    King,
+    /// Принц № 0…2 (Q10).
+    Prince(u8),
+}
+
+/// Где рыцарь сейчас. Наместничество и торговый путь хранятся у провинции и у пути, не здесь.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Task {
+    #[default]
+    Court,
+    /// Шпион ждёт найма при чужом дворе (глаз под портретом).
+    Infiltrating { target: usize, since_ms: u64 },
+    /// Шпион служит при чужом дворе под личиной рыцаря `puppet`.
+    Infiltrated { target: usize, puppet: KnightId },
+    /// В плену у державы `by` (клетка на портрете).
+    Imprisoned { by: usize },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Knight {
     pub profession: Profession,
-    /// Звёзды 0…5 (наместники; у маршала — уровень).
+    /// Звёзды образования 0…5 (наместники, купцы, шпионы, клирики). У маршала — 0: его рост —
+    /// уровни и навыки ([`Knight::level`]).
     pub stars: u8,
     /// Член королевской семьи — без жалованья.
     pub royal: bool,
+    pub royal_role: Option<RoyalRole>,
+    /// Ключ имени в `Texts/knights/eu_knights*.tsv` (`Jehan.m`); RU-формы — `data/court.json`.
+    pub name: String,
+    /// Ключ титула в `titles.tsv` (`count`, `earl`, `emir`…).
+    pub title: String,
+    pub portrait: Portrait,
+    pub special: Special,
+    /// Опыт маршала (суммарный).
+    pub xp: u32,
+    /// Навыки маршала: (навык, уровень 1…3), не больше шести; разучить нельзя.
+    pub skills: Vec<(Skill, u8)>,
+    pub task: Task,
+    /// Скрыто от хозяина двора: на самом деле это шпион державы `.0` (её рыцарь `.1`).
+    pub spy_of: Option<(usize, KnightId)>,
+    /// Дворы, где этот шпион уже попадался: туда его схватят «за прежние преступления».
+    pub burned: Vec<usize>,
+    /// Игровое время рождения — только у стареющих (папа, патриарх, семья Q10). Нанятые не стареют.
+    pub born_ms: Option<u64>,
+}
+
+impl Default for Knight {
+    fn default() -> Self {
+        Self {
+            profession: Profession::Marshal,
+            stars: 0,
+            royal: false,
+            royal_role: None,
+            name: String::new(),
+            title: "count".into(),
+            portrait: 0,
+            special: Special::None,
+            xp: 0,
+            skills: Vec::new(),
+            task: Task::Court,
+            spy_of: None,
+            burned: Vec::new(),
+            born_ms: None,
+        }
+    }
+}
+
+impl Knight {
+    pub fn new(profession: Profession, stars: u8) -> Self {
+        Self {
+            profession,
+            stars,
+            ..Self::default()
+        }
+    }
+
+    /// Стареет ли (руководство: нанятые не стареют; папа и патриарх начинают стареть).
+    pub fn ages(&self) -> bool {
+        self.royal || matches!(self.special, Special::Pope | Special::Patriarch)
+    }
+
+    /// Сколько уровней маршал уже вложил в навыки.
+    pub fn spent_levels(&self) -> u32 {
+        self.skills.iter().map(|&(_, l)| l as u32).sum()
+    }
+
+    pub fn skill_level(&self, s: Skill) -> u8 {
+        self.skills
+            .iter()
+            .find(|&&(x, _)| x == s)
+            .map_or(0, |&(_, l)| l)
+    }
+
+    /// Свободен ли для поручений (при дворе, не в плену и не за границей).
+    pub fn at_court(&self) -> bool {
+        self.task == Task::Court
+    }
+}
+
+/// Чужой рыцарь в нашей тюрьме (занимает место двора).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prisoner {
+    /// Каким его видим: имя, профессия, звёзды (у пойманного шпиона — его личина).
+    pub knight: Knight,
+    /// Держава-хозяин и его рыцарь там (`None` — хозяин от него отказался).
+    pub origin: Option<(usize, KnightId)>,
+    /// Знаем ли, на кого он работает (пленный маршал — сразу; шпион — после пытки).
+    pub revealed: bool,
+    /// Пойман как шпион (а не взят в бою).
+    pub spy: bool,
+    /// Когда посажен (игровые мс).
+    pub since_ms: u64,
+}
+
+/// Чужой шпион, который ждёт найма при нашем дворе (нам не виден).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Infiltrator {
+    pub kingdom: usize,
+    pub knight: KnightId,
+    pub since_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Court {
     pub knights: BTreeMap<KnightId, Knight>,
     next_id: KnightId,
+    /// Чужие рыцари в нашей тюрьме.
+    pub prisoners: Vec<Prisoner>,
+    /// Чужие шпионы в очереди на найм к нам.
+    pub infiltrators: Vec<Infiltrator>,
+    /// Сколько маршалов нанято за кампанию (первый гарантированно чист).
+    pub marshals_hired: u32,
+    /// Счётчик наймов — зерно списка кандидатов.
+    pub hires: u32,
+    /// Отозванные король и принцы (с опытом и навыками) — «тронный зал» до Q10.
+    pub reserve: Vec<Knight>,
+    /// Следующая проверка контрразведки (игровые мс).
+    pub next_check_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,8 +188,17 @@ pub enum CourtError {
 }
 
 impl Court {
+    /// Занято мест: рыцари (в том числе наши пленники за границей) + чужие пленники у нас.
+    pub fn occupied(&self) -> usize {
+        self.knights.len() + self.prisoners.len()
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.occupied() >= COURT_SLOTS
+    }
+
     pub fn add(&mut self, k: Knight) -> Result<KnightId, CourtError> {
-        if self.knights.len() >= COURT_SLOTS {
+        if self.is_full() {
             return Err(CourtError::Full);
         }
         let id = self.next_id;
@@ -56,7 +215,20 @@ impl Court {
         self.knights.get(&id)
     }
 
-    /// Платных рыцарей профессии (без королевской семьи).
+    pub fn get_mut(&mut self, id: KnightId) -> Option<&mut Knight> {
+        self.knights.get_mut(&id)
+    }
+
+    /// Король при дворе (если служит).
+    pub fn king(&self) -> Option<KnightId> {
+        self.knights
+            .iter()
+            .find(|(_, k)| k.royal_role == Some(RoyalRole::King))
+            .map(|(&id, _)| id)
+    }
+
+    /// Платных рыцарей профессии (без королевской семьи). Пленённые за границей считаются
+    /// (флаг `PRISONER_WAGES`), шпион под личиной при чужом дворе — тоже (он наш рыцарь).
     pub fn paid_count(&self, p: Profession) -> usize {
         self.knights
             .values()

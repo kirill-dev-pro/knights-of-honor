@@ -20,7 +20,7 @@ use crate::data::politmap::ProvinceId;
 use crate::data::world::{Period, ProvinceInfo, WorldData};
 
 use super::clock::SimClock;
-use super::court::{Court, CourtError, Knight, KnightId, hire_cost};
+use super::court::{Court, CourtError, Knight, KnightId, RoyalRole, hire_cost};
 use super::economy::{Balance, PietyBook, ProvinceOutput, SimConfig, province_output};
 use super::features::allocate;
 use super::goods::{
@@ -116,6 +116,8 @@ pub enum SimEvent {
         kingdom: usize,
         squads: u32,
     },
+    /// Двор (Q9): найм, уровни, шпионы, пленники.
+    Court(super::knights_world::CourtEvent),
 }
 
 /// Почему действие не выполнено.
@@ -130,6 +132,9 @@ pub enum ActionError {
         need: i64,
     },
     NoPiety {
+        need: i64,
+    },
+    NoBooks {
         need: i64,
     },
     Unavailable(Availability),
@@ -198,9 +203,9 @@ impl SimWorld {
                 // король при дворе — маршал из королевской семьи, без жалованья; остальной стартовый
                 // двор движок генерирует сам, в данных его нет (флаг `START_COURT`)
                 let _ = court.add(Knight {
-                    profession: Profession::Marshal,
-                    stars: 0,
                     royal: true,
+                    royal_role: Some(RoyalRole::King),
+                    ..Knight::new(Profession::Marshal, 0)
                 });
                 KingdomState {
                     key: k.key.clone(),
@@ -894,7 +899,7 @@ impl SimWorld {
     ) -> Result<KnightId, ActionError> {
         let cost = hire_cost(t, profession);
         let kd = &mut self.kingdoms[k];
-        if kd.court.knights.len() >= super::court::COURT_SLOTS {
+        if kd.court.is_full() {
             return Err(ActionError::CourtFull);
         }
         if !kd.treasury.try_spend(cost, 0, 0) {
@@ -902,15 +907,15 @@ impl SimWorld {
         }
         let id = kd
             .court
-            .add(Knight {
-                profession,
-                stars,
-                royal: false,
-            })
+            .add(Knight::new(profession, stars))
             .map_err(|e| match e {
                 CourtError::Full => ActionError::CourtFull,
                 CourtError::NoGold => ActionError::NoGold { need: cost },
             })?;
+        kd.court.hires += 1;
+        if profession == Profession::Marshal {
+            kd.court.marshals_hired += 1;
+        }
         self.refresh(t);
         Ok(id)
     }
@@ -936,7 +941,8 @@ impl SimWorld {
         Ok(knight)
     }
 
-    /// Назначить наместника (рыцарь владельца; одна провинция на рыцаря).
+    /// Назначить наместника (рыцарь владельца при дворе, не маршал и не шпион; одна провинция на
+    /// рыцаря). Кандидаты — [`SimWorld::governor_candidates`].
     pub fn appoint_governor(
         &mut self,
         t: &SimTables,
@@ -945,8 +951,14 @@ impl SimWorld {
     ) -> Result<(), ActionError> {
         let k = self.owner_of(id)?;
         if let Some(kn) = knight {
-            if self.kingdoms[k].court.get(kn).is_none() {
+            let Some(who) = self.kingdoms[k].court.get(kn) else {
                 return Err(ActionError::NoKnight);
+            };
+            if matches!(who.profession, Profession::Marshal | Profession::Spy) {
+                return Err(ActionError::WrongProfession);
+            }
+            if !who.at_court() {
+                return Err(ActionError::Busy);
             }
             for p in &mut self.provinces {
                 if p.governor == Some(kn) && p.owner == Some(k) {

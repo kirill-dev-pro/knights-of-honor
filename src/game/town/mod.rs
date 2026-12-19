@@ -1704,12 +1704,8 @@ fn draw_governor(pen: &mut Pen, cx: &Cx, y0: f32) -> f32 {
         );
         return y0 + 44.0;
     }
-    let candidates: Vec<KnightId> = court
-        .knights
-        .iter()
-        .filter(|(_, kn)| model::can_govern(kn.profession))
-        .map(|(&id, _)| id)
-        .collect();
+    // при дворе, не полководец и не шпион (Q9: `SimWorld::governor_candidates`)
+    let candidates: Vec<KnightId> = cx.w.governor_candidates(k);
     if candidates.is_empty() {
         let note = "При дворе нет рыцарей, годных в наместники.";
         let lines = (pen.fonts.measure("arial_10", note) / 222.0)
