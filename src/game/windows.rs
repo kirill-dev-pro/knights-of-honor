@@ -572,5 +572,6 @@ pub fn fill(
         // окно города рисует `super::town` (Q6)
         WinKind::Town => {}
         WinKind::Menu | WinKind::Legend | WinKind::LegendReligion => {}
+        WinKind::Diplomacy | WinKind::Rumors => {}
     }
 }

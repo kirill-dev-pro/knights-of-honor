@@ -140,6 +140,7 @@ pub fn update_polit_layer(
     session: Option<Res<Session>>,
     hovered: Res<Hovered>,
     cam: Res<MapCam>,
+    world: Option<Res<super::sim::SimWorldRes>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<PolitMaterial>>,
 ) {
@@ -147,7 +148,10 @@ pub fn update_polit_layer(
         return;
     };
     let fresh = layer.is_added();
-    if fresh || hovered.is_changed() || session.is_changed() {
+    // фильтры Q11 красят по живым отношениям — пересчёт и при каждом шаге мира
+    let dipl = matches!(session.filter, PolitFilter::Relation | PolitFilter::Stance);
+    let world_moved = dipl && world.as_ref().is_some_and(|w| w.is_changed());
+    if fresh || hovered.is_changed() || session.is_changed() || world_moved {
         let setup = data.world.period(session.period);
         let visible = session
             .player
@@ -168,6 +172,9 @@ pub fn update_polit_layer(
                     .province(id as ProvinceId)
                     .and_then(|p| p.religion.clone())
             });
+        }
+        if let (true, Some(w)) = (dipl, world.as_ref()) {
+            super::diplomacy::recolor_lut(&mut bytes, w, session.filter);
         }
         if let Some(mut img) = images.get_mut(&layer.lut) {
             img.data = Some(bytes);

@@ -52,6 +52,10 @@ pub enum WinKind {
     Legend,
     /// Num4: легенда фильтра «Религии».
     LegendReligion,
+    /// D: аудиенция (Q11, `diplomacy.rs`).
+    Diplomacy,
+    /// Shift+F7: слухи (Q11, `diplomacy.rs`).
+    Rumors,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,7 +66,7 @@ enum Slot {
 }
 
 impl WinKind {
-    pub const ALL: [WinKind; 12] = [
+    pub const ALL: [WinKind; 14] = [
         WinKind::Province,
         WinKind::Economy,
         WinKind::Overview,
@@ -75,6 +79,8 @@ impl WinKind {
         WinKind::Court,
         WinKind::Legend,
         WinKind::LegendReligion,
+        WinKind::Diplomacy,
+        WinKind::Rumors,
     ];
 
     /// Ключ фона `ui/windows/<key>.png` и раскладки `ui/screens/<key>.in2`.
@@ -85,7 +91,7 @@ impl WinKind {
             WinKind::Dynasty => "royal_family",
             WinKind::Advantages => "advantages",
             WinKind::Ranking => "ranking",
-            WinKind::Library | WinKind::Court => "court",
+            WinKind::Library | WinKind::Court | WinKind::Diplomacy | WinKind::Rumors => "court",
             WinKind::Menu => "menu",
             WinKind::Town => "buildings",
             WinKind::Legend => "legend",
@@ -105,7 +111,9 @@ impl WinKind {
 
     fn slot(self) -> Slot {
         match self {
-            WinKind::Province | WinKind::Legend | WinKind::LegendReligion => Slot::Right,
+            WinKind::Province | WinKind::Legend | WinKind::LegendReligion | WinKind::Rumors => {
+                Slot::Right
+            }
             WinKind::Town => Slot::Left,
             _ => Slot::Center,
         }
@@ -272,7 +280,7 @@ pub fn spawn_ui(
     };
     // окна (двор рисует `court::CourtPlugin` — свой фон и `UiWindow`)
     for (i, kind) in WinKind::ALL.into_iter().enumerate() {
-        if kind == WinKind::Court {
+        if matches!(kind, WinKind::Court | WinKind::Diplomacy | WinKind::Rumors) {
             continue;
         }
         let Some(layout) = data.layout(kind.asset()) else {
@@ -496,6 +504,8 @@ pub fn hotkeys(
     let (Some(data), Some(pm), Some(mut session)) = (data, pm, session) else {
         return;
     };
+    // Shift+F7 — слухи (Q11, `diplomacy.rs`), F7 без Shift — преимущества
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     for (key, kind) in [
         (KeyCode::F1, WinKind::Library),
         (KeyCode::F5, WinKind::Dynasty),
@@ -505,7 +515,7 @@ pub fn hotkeys(
         (KeyCode::F9, WinKind::Ranking),
         (KeyCode::KeyK, WinKind::Court),
     ] {
-        if keys.just_pressed(key) {
+        if keys.just_pressed(key) && !(shift && key == KeyCode::F7) {
             open.toggle(kind);
         }
     }

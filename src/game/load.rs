@@ -136,8 +136,10 @@ impl PolitFilter {
     /// Задача очереди, которая даст данные для раскраски; `None` — фильтр уже работает.
     pub fn pending_task(self) -> Option<&'static str> {
         match self {
-            PolitFilter::Vassals | PolitFilter::Religion => None,
-            PolitFilter::Relation | PolitFilter::Stance => Some("Q11"),
+            PolitFilter::Vassals
+            | PolitFilter::Religion
+            | PolitFilter::Relation
+            | PolitFilter::Stance => None,
             PolitFilter::RevoltRisk => Some("Q18"),
             PolitFilter::Assets => Some("Q7/Q8"),
             PolitFilter::Units => Some("Q14"),

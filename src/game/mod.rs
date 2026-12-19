@@ -5,6 +5,7 @@ pub mod army;
 pub mod assets;
 pub mod campaign;
 pub mod court;
+pub mod diplomacy;
 pub mod events;
 pub mod family;
 pub mod front;
@@ -37,6 +38,8 @@ impl Plugin for KohPlugin {
             .add_plugins((sim::SimPlugin, town::TownPlugin))
             // двор (Q9)
             .add_plugins(court::CourtPlugin)
+            // дипломатия: аудиенция D, слухи Shift+F7, значки договоров (Q11)
+            .add_plugins(diplomacy::DiplomacyPlugin)
             // королевская семья: окно F5, претензии, вести (Q10)
             .add_plugins(family::FamilyPlugin)
             // товары, редкости и преимущества державы (Q8)

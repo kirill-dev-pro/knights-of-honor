@@ -210,7 +210,10 @@ impl SimWorld {
 
     /// Соотношение сил `a` к `b`, % (100 — равны).
     pub fn strength_ratio(&self, dt: &DiplTables, a: usize, b: usize) -> i64 {
-        let (sa, sb) = (self.power_rating(dt, a).max(1), self.power_rating(dt, b).max(1));
+        let (sa, sb) = (
+            self.power_rating(dt, a).max(1),
+            self.power_rating(dt, b).max(1),
+        );
         sa * 100 / sb
     }
 
@@ -448,14 +451,21 @@ impl SimWorld {
                 } else {
                     0
                 };
-                (base - self.relation(to, x) as i64, tie + (sc.honor - 50) * 4)
+                (
+                    base - self.relation(to, x) as i64,
+                    tie + (sc.honor - 50) * 4,
+                )
             }
             Proposal::AttackOn(x) => (
                 base - self.relation(to, x) as i64,
                 agree::ALLIANCE_BASE + (sc.pacifism - 50) * 4,
             ),
             Proposal::Marriage => (
-                base + if self.marriage_accepted(from, to) { 0 } else { -1000 },
+                base + if self.marriage_accepted(from, to) {
+                    0
+                } else {
+                    -1000
+                },
                 agree::PEACE_BASE,
             ),
             Proposal::Peace(terms) => {
@@ -466,8 +476,8 @@ impl SimWorld {
                     .copied()
                     .unwrap_or(self.tick_time_ms());
                 let minutes = (self.tick_time_ms().saturating_sub(since) / 60_000) as i64;
-                let weary = (minutes * WEARINESS_PER_MIN).min(WEARINESS_MAX)
-                    + (sc.pacifism - 50) * 4;
+                let weary =
+                    (minutes * WEARINESS_PER_MIN).min(WEARINESS_MAX) + (sc.pacifism - 50) * 4;
                 // на войне отношение не выше RelWarCap: мир оценивается от нуля
                 let s = rel.max(0) + fear - arrog + talent + weary;
                 let extra = match terms {
@@ -533,7 +543,12 @@ impl SimWorld {
     }
 
     /// Ответ игрока на предложение ИИ `idx` из `Diplomacy::offers`.
-    pub fn answer_offer(&mut self, t: &SimTables, idx: usize, yes: bool) -> Result<Reply, DiplError> {
+    pub fn answer_offer(
+        &mut self,
+        t: &SimTables,
+        idx: usize,
+        yes: bool,
+    ) -> Result<Reply, DiplError> {
         let p = self.player.ok_or(DiplError::Gone)?;
         if idx >= self.diplomacy.offers.len() {
             return Err(DiplError::Gone);
@@ -623,7 +638,8 @@ impl SimWorld {
                     .nap_until
                     .insert(pair(from, to), now + dt.nap_ms);
                 rel(self, dt.rel_na_sign);
-                self.diplomacy.rumor(now, RumorKind::NonAggression, from, to);
+                self.diplomacy
+                    .rumor(now, RumorKind::NonAggression, from, to);
             }
             Proposal::Alliance => {
                 self.diplomacy
@@ -642,7 +658,9 @@ impl SimWorld {
             Proposal::Gift(g) => {
                 self.give(t, from, to, g);
                 let v = match g {
-                    Gift::Gold(i) => dt.gift_rel(i as usize) * self.diplomacy.ruler(to).gift_pct() / 100,
+                    Gift::Gold(i) => {
+                        dt.gift_rel(i as usize) * self.diplomacy.ruler(to).gift_pct() / 100
+                    }
                     Gift::Province(_) => dt.rel_realm_tribute,
                 };
                 rel(self, v);
@@ -879,7 +897,12 @@ impl SimWorld {
     }
 
     /// Сюзерен отпускает вассала миром: Сила сюзерена −`KPDGrantIndependence`.
-    pub fn grant_independence(&mut self, t: &SimTables, boss: usize, v: usize) -> Result<(), DiplError> {
+    pub fn grant_independence(
+        &mut self,
+        t: &SimTables,
+        boss: usize,
+        v: usize,
+    ) -> Result<(), DiplError> {
         if self.kingdoms[v].suzerain != Some(boss) {
             return Err(DiplError::BadThird);
         }
@@ -966,7 +989,8 @@ impl SimWorld {
             .collect();
         for (a, b) in expired {
             let (a, b) = (a as usize, b as usize);
-            if self.relation(a, b) as i64 >= dt.friendship_by_nap && self.alive(a) && self.alive(b) {
+            if self.relation(a, b) as i64 >= dt.friendship_by_nap && self.alive(a) && self.alive(b)
+            {
                 self.diplomacy.nap_until.insert(pair(a, b), now + dt.nap_ms);
             } else {
                 self.diplomacy.nap_until.remove(&pair(a, b));

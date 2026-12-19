@@ -252,7 +252,9 @@ impl Trait {
     pub fn profile(self) -> Profile {
         match self {
             Trait::Ruthless | Trait::Arrogant | Trait::Greedy | Trait::Ungrateful => Profile::Evil,
-            Trait::Honourable | Trait::Pacifist | Trait::Grateful | Trait::Religious => Profile::Good,
+            Trait::Honourable | Trait::Pacifist | Trait::Grateful | Trait::Religious => {
+                Profile::Good
+            }
             _ => Profile::Default,
         }
     }
@@ -702,7 +704,9 @@ pub enum DiplError {
     NeedNap,
     NeedAlliance,
     AlreadyHave,
-    NoGold { need: i64 },
+    NoGold {
+        need: i64,
+    },
     /// Провинция не своя / не чужая / столица.
     BadProvince,
     Capital,
@@ -717,7 +721,9 @@ impl DiplError {
         match self {
             DiplError::SameKingdom => "Это наша держава.".into(),
             DiplError::Gone => "Этой державы больше нет.".into(),
-            DiplError::Vassal => "Вассал не ведёт своей дипломатии — только объявить независимость.".into(),
+            DiplError::Vassal => {
+                "Вассал не ведёт своей дипломатии — только объявить независимость.".into()
+            }
             DiplError::AtWar => "Во время войны можно предложить только мир.".into(),
             DiplError::NotAtWar => "Мы не воюем.".into(),
             DiplError::NeedTrade => "Сначала нужен торговый договор.".into(),

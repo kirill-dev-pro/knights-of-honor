@@ -31,10 +31,16 @@ fn econst_105_values() {
     assert_eq!(d.rel_capture, 100);
     assert_eq!(d.rel_join_war, 100);
     assert_eq!(d.rel_honor_alliance, 100);
-    assert_eq!((d.rel_peace, d.rel_na_sign, d.rel_alliance_sign), (100, 50, 50));
+    assert_eq!(
+        (d.rel_peace, d.rel_na_sign, d.rel_alliance_sign),
+        (100, 50, 50)
+    );
     assert_eq!(d.rel_gold_tribute, [50, 100, 250, 500, 1000]);
     assert_eq!(d.rel_cost_base, 80);
-    assert_eq!((d.nap_ms, d.long_peace_ms, d.passage_ms), (600_000, 1_800_000, 1_200_000));
+    assert_eq!(
+        (d.nap_ms, d.long_peace_ms, d.passage_ms),
+        (600_000, 1_800_000, 1_200_000)
+    );
     assert_eq!(d.tpks, [-200, -150, -100, -50]);
     assert_eq!(d.power_cl, [10, 20, 50, 100]);
     assert_eq!(d.claim_ai, [100, 80, 65, 50]);
@@ -72,10 +78,16 @@ fn treaty_ladder() {
     assert_eq!(w.propose(tt, en, fr, Proposal::Trade), Ok(Reply::Accepted));
     assert!(w.has_trade(en, fr));
     assert_eq!(w.relation(en, fr), 910);
-    assert_eq!(w.propose(tt, en, fr, Proposal::NonAggression), Ok(Reply::Accepted));
+    assert_eq!(
+        w.propose(tt, en, fr, Proposal::NonAggression),
+        Ok(Reply::Accepted)
+    );
     assert_eq!(w.diplomatic_stance(en, fr), Stance::Nap);
     assert_eq!(w.claim_stance(en, fr), Stance::Nap);
-    assert_eq!(w.propose(tt, en, fr, Proposal::Alliance), Ok(Reply::Accepted));
+    assert_eq!(
+        w.propose(tt, en, fr, Proposal::Alliance),
+        Ok(Reply::Accepted)
+    );
     assert!(w.allied(en, fr));
     assert_eq!(w.relation(en, fr), 1000);
     assert_eq!(
@@ -85,7 +97,11 @@ fn treaty_ladder() {
     let kinds: Vec<RumorKind> = w.diplomacy.rumors.iter().map(|r| r.kind).collect();
     assert_eq!(
         kinds,
-        [RumorKind::Trade, RumorKind::NonAggression, RumorKind::Alliance]
+        [
+            RumorKind::Trade,
+            RumorKind::NonAggression,
+            RumorKind::Alliance
+        ]
     );
 }
 
@@ -112,7 +128,10 @@ fn nap_expires_unless_friends() {
     for (a, b, r) in [(en, fr, 300), (sc, ir, 900)] {
         w.diplomacy.relations.set(a, b, r);
         w.propose(t(), a, b, Proposal::Trade).unwrap();
-        assert_eq!(w.propose(t(), a, b, Proposal::NonAggression), Ok(Reply::Accepted));
+        assert_eq!(
+            w.propose(t(), a, b, Proposal::NonAggression),
+            Ok(Reply::Accepted)
+        );
     }
     let left = w.diplomacy.nap_left_ms(en, fr, w.clock.game_ms).unwrap();
     assert_eq!(left, 600_000);
@@ -127,7 +146,10 @@ fn nap_expires_unless_friends() {
             .any(|r| r.kind == RumorKind::NapExpired && (r.a, r.b) == (en.min(fr), en.max(fr)))
     );
     assert!(w.has_nap(sc, ir));
-    assert_eq!(w.diplomacy.nap_left_ms(sc, ir, w.tick_time_ms()), Some(600_000 - 5_000));
+    assert_eq!(
+        w.diplomacy.nap_left_ms(sc, ir, w.tick_time_ms()),
+        Some(600_000 - 5_000)
+    );
 }
 
 #[test]
@@ -343,7 +365,11 @@ fn family_hook_relations_and_king_death() {
     });
     w.run_ticks(t(), 1);
     // KDRelHiPer 25 %: 1000 → 750 (ИИ за такт мог добавить свои шаги, но не к этой паре — она уже союз-кандидат)
-    assert!(w.relation(en, fr) <= 760 && w.relation(en, fr) >= 700, "{}", w.relation(en, fr));
+    assert!(
+        w.relation(en, fr) <= 760 && w.relation(en, fr) >= 700,
+        "{}",
+        w.relation(en, fr)
+    );
 }
 
 #[test]
