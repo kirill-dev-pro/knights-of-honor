@@ -896,6 +896,8 @@ pub struct SimTables {
     pub devlevels: HashMap<String, DevLevel>,
     /// `devlevel` шапки `kingdoms_<эпоха>.ini` (25/50/75).
     pub period_devlevel: HashMap<Period, u64>,
+    /// Армии (Q14): типы отрядов, списки найма по культурам, `ArmyMaxFood` и прочее.
+    pub army: super::army::ArmyTables,
 }
 
 fn parse(file: &str, b: &[u8]) -> Result<Value, TableError> {
@@ -1485,6 +1487,14 @@ impl SimTables {
             period_devlevel.insert(p, dl);
         }
 
+        // --- армии (Q14) ---
+        let army = super::army::ArmyTables::from_values(
+            &units,
+            &constants,
+            &|id| building_index.get(id).copied(),
+            &|id| goods.iter().position(|g: &GoodDef| g.id == id).map(|i| i as GoodId),
+        )?;
+
         Ok(Self {
             econst_raw,
             econ,
@@ -1510,6 +1520,7 @@ impl SimTables {
             kingdom_culture,
             devlevels,
             period_devlevel,
+            army,
         })
     }
 
