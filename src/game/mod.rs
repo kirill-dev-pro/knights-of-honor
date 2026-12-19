@@ -2,6 +2,8 @@
 
 pub mod advantages;
 pub mod army;
+pub mod army_map;
+pub mod army_ui;
 pub mod assets;
 pub mod campaign;
 pub mod court;
@@ -46,6 +48,8 @@ impl Plugin for KohPlugin {
             .add_plugins(advantages::AdvantagesPlugin)
             // события: планировщик, свитки, журнал (Q20)
             .add_plugins(events::EventsPlugin)
+            // армии на карте: граф, фигуры, панель армии и найм (Q14)
+            .add_plugins(army_ui::ArmyUiPlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())
@@ -75,7 +79,7 @@ impl Plugin for KohPlugin {
                     (polit::spawn_polit_layer, polit::spawn_hover_name, ui::spawn_ui)
                         .run_if(resource_added::<load::GameData>),
                     strat::strat_loading,
-                    army::spawn_armies.run_if(campaign::armies_due),
+                    army::army_keys,
                     ui::update_pointer,
                     ui::hotkeys,
                     ui::ui_clicks,
@@ -110,7 +114,7 @@ impl Plugin for KohPlugin {
                     hud::hide_hint,
                     strat::animate_frames,
                     strat::drift_clouds,
-                    army::move_armies,
+                    army::sync_armies,
                 )
                     .after(map::hover_province),
             );

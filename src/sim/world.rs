@@ -167,6 +167,8 @@ pub enum SimEvent {
     Court(super::knights_world::CourtEvent),
     /// Королевская семья (Q10): рождения, браки, смерть короля и наследование, претензии.
     Family(super::family::FamilyEvent),
+    /// Армии (Q14): поход, бой, голод, наёмники, корабли.
+    Army(super::army::ArmyEvent),
 }
 
 /// Почему действие не выполнено.
@@ -229,6 +231,13 @@ pub struct SimWorld {
     /// Дипломатия Q11: отношения, договоры и сроки, правители, слухи ([`super::diplomacy`]).
     #[serde(default)]
     pub diplomacy: super::diplomacy::Diplomacy,
+    /// Армии, гарнизоны, лагеря наёмников, бои (Q14, [`super::army`]).
+    #[serde(default)]
+    pub armies: super::army::ArmyWorld,
+    /// Граф карты для армий — данные карты, не состояние: не сохраняется, ставит Bevy-слой
+    /// ([`SimWorld::set_army_map`]).
+    #[serde(skip)]
+    pub army_map: super::army_map::MapRef,
     /// Не сохраняется: события такта забирает UI (`take_events`).
     #[serde(skip)]
     pub events: Vec<SimEvent>,
@@ -339,8 +348,11 @@ impl SimWorld {
             wars: BTreeSet::new(),
             trade_agreements: BTreeSet::new(),
             diplomacy: Default::default(),
+            armies: Default::default(),
+            army_map: Default::default(),
             events: Vec::new(),
         };
+        w.init_garrisons(t, world);
         w.refresh(t);
         // Q8: стартовые преимущества — не «получены», события начального пересчёта не нужны
         w.events.clear();
@@ -698,20 +710,27 @@ impl SimWorld {
     // -----------------------------------------------------------------------------------------
 
     /// Прошло `real_ms` реального времени (с учётом скорости и паузы). Возвращает число тактов.
+    /// Армии (Q14) шагают по [`super::army::ARMY_STEP_MS`] вперемешку с тактами: до конца каждого
+    /// такта, затем такт, затем до текущего игрового времени — шаг не зависит от нарезки кадров.
     pub fn advance(&mut self, t: &SimTables, real_ms: u64) -> u64 {
         let n = self.clock.advance_real(real_ms);
-        for _ in 0..n {
-            self.tick(t);
-        }
+        self.ticks_with_armies(t, n);
         n
     }
 
     /// Отыграть ровно `n` тактов (часы двигаются вместе).
     pub fn run_ticks(&mut self, t: &SimTables, n: u64) {
         let ticks = self.clock.advance_game(n * self.clock.tick_ms);
-        for _ in 0..ticks {
+        self.ticks_with_armies(t, ticks);
+    }
+
+    fn ticks_with_armies(&mut self, t: &SimTables, n: u64) {
+        for _ in 0..n {
+            let end = (self.ticks_done + 1) * self.clock.tick_ms;
+            self.armies_step_to(t, end);
             self.tick(t);
         }
+        self.armies_step_to(t, self.clock.game_ms);
     }
 
     /// Игровое время конца последнего отыгранного такта.
@@ -1294,6 +1313,11 @@ impl SimWorld {
         let p = self.province_mut(id)?;
         p.owner = Some(new_owner);
         p.governor = None;
+        // Q14: гарнизон прежнего владельца не переходит к новому
+        if let Some(g) = self.armies.garrisons.get_mut(id as usize - 1) {
+            g.squads.clear();
+        }
+        let p = self.province_mut(id)?;
         p.mood.nostalgia.set(h);
         p.mood.loyalists_ms = LOYALISTS_MS;
         if let Some(o) = old {

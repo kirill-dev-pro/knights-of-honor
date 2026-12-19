@@ -56,6 +56,10 @@ pub enum WinKind {
     Diplomacy,
     /// Shift+F7: слухи (Q11, `diplomacy.rs`).
     Rumors,
+    /// Панель выбранной армии внизу экрана (Q14, `army_ui.rs`).
+    Army,
+    /// Окно найма отрядов и гарнизона (Q14, `army_ui.rs`).
+    Recruit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,7 +70,7 @@ enum Slot {
 }
 
 impl WinKind {
-    pub const ALL: [WinKind; 14] = [
+    pub const ALL: [WinKind; 16] = [
         WinKind::Province,
         WinKind::Economy,
         WinKind::Overview,
@@ -81,6 +85,8 @@ impl WinKind {
         WinKind::LegendReligion,
         WinKind::Diplomacy,
         WinKind::Rumors,
+        WinKind::Army,
+        WinKind::Recruit,
     ];
 
     /// Ключ фона `ui/windows/<key>.png` и раскладки `ui/screens/<key>.in2`.
@@ -96,6 +102,7 @@ impl WinKind {
             WinKind::Town => "buildings",
             WinKind::Legend => "legend",
             WinKind::LegendReligion => "legend_religion",
+            WinKind::Army | WinKind::Recruit => "army",
         }
     }
 
@@ -114,7 +121,8 @@ impl WinKind {
             WinKind::Province | WinKind::Legend | WinKind::LegendReligion | WinKind::Rumors => {
                 Slot::Right
             }
-            WinKind::Town => Slot::Left,
+            WinKind::Town | WinKind::Army => Slot::Left,
+            WinKind::Recruit => Slot::Right,
             _ => Slot::Center,
         }
     }
@@ -280,7 +288,12 @@ pub fn spawn_ui(
     };
     // окна (двор рисует `court::CourtPlugin` — свой фон и `UiWindow`)
     for (i, kind) in WinKind::ALL.into_iter().enumerate() {
-        if matches!(kind, WinKind::Court | WinKind::Diplomacy | WinKind::Rumors) {
+        // свои фоны и `UiWindow`: двор — `court.rs`, аудиенция и слухи — `diplomacy.rs`,
+        // армия и найм — `army_ui.rs`
+        if matches!(
+            kind,
+            WinKind::Court | WinKind::Diplomacy | WinKind::Rumors | WinKind::Army | WinKind::Recruit
+        ) {
             continue;
         }
         let Some(layout) = data.layout(kind.asset()) else {
@@ -599,8 +612,14 @@ pub fn hud_buttons_hover(
     mut tip: Single<(&mut Transform, &mut Visibility, &Children), With<Tooltip>>,
     mut tip_text: Query<&mut BitmapText>,
     mut tip_back: Query<&mut Sprite, (With<TooltipBack>, Without<HudButton>)>,
+    wins: Query<&UiWindow>,
 ) {
-    let v = pointer.cursor;
+    // кнопка под открытым окном (панель армии лежит поверх нижней панели) не подсвечивается
+    let v = pointer.cursor.filter(|v| {
+        !wins
+            .iter()
+            .any(|w| open.is_open(w.kind) && w.rect.contains(v.x, v.y))
+    });
     let mut hovered: Option<(String, IRect)> = None;
     for (b, mut sprite, mut vis) in &mut buttons {
         let over = v.is_some_and(|v| b.rect.contains(v.x, v.y));

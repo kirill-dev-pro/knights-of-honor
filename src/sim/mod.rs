@@ -22,9 +22,14 @@
 //! * [`world`] — [`world::SimWorld`]: состояние кампании, такт, действия;
 //! * [`diplomacy`], [`diplomacy_world`], [`diplomacy_ai`] — дипломатия Q11: отношения −1000…1000, лестница
 //!   договоров, подарки, мир и дань, вассалы, Сила (`KPD*`, `Power*`), правители ИИ (`docs/SIM-DIPLOMACY.md`);
+//! * [`army`], [`army_map`], [`army_world`] — армии Q14: состав, найм, гарнизоны, обоз, приказы, наёмники,
+//!   точки входа боя (`docs/ARMY.md`);
 //! * [`events`], [`events_quests`], [`events_unite`], [`events_rel`], [`events_text`] — события Q20: планировщик,
 //!   13 квестов, 16 unite, минимальные отношения (`docs/EVENTS.md`).
 
+pub mod army;
+pub mod army_map;
+pub mod army_world;
 pub mod clock;
 pub mod court;
 pub mod diplomacy;
@@ -60,6 +65,8 @@ pub use knights::{KnightSources, KnightTables};
 pub use tables::{SimSources, SimTables};
 pub use world::{ActionError, SimEvent, SimWorld};
 
+#[cfg(test)]
+mod army_tests;
 #[cfg(test)]
 mod diplomacy_tests;
 #[cfg(test)]
