@@ -104,6 +104,8 @@ impl SimWorld {
             .is_some_and(|f| f.deployed && now >= f.next_ms);
         if due {
             self.fight_round(t, bid);
+            // Q17: стена, ворота, машины и башни — после раунда штурма
+            self.siege_assault_round(t, bid);
         }
     }
 
@@ -371,7 +373,7 @@ impl SimWorld {
     // бойцы
     // -----------------------------------------------------------------------------------------
 
-    fn fight_open(&mut self, bid: BattleId, siege: bool) {
+    pub(crate) fn fight_open(&mut self, bid: BattleId, siege: bool) {
         let now = self.armies.time_ms;
         let started = self.armies.battles.get(&bid).map_or(now, |b| b.started_ms);
         // свиток «I'll Lead» до первого раунда: бой открывается в развёртывании
@@ -543,8 +545,14 @@ impl SimWorld {
         ) || (assault && self.has_walls(t, b.province));
         if towers && !f.towers {
             f.towers = true;
-            if let Some(u) = bt.tower {
-                for i in 0..self.combat.rules.towers {
+            // Q17: башни штурма — по постройкам замка (`BUILDING_TOWERS`), иначе `TOWERS` Q15
+            let units = self.siege_towers(t, b).unwrap_or_else(|| {
+                bt.tower
+                    .map(|u| vec![u; self.combat.rules.towers as usize])
+                    .unwrap_or_default()
+            });
+            {
+                for (i, &u) in units.iter().enumerate() {
                     f.fighters.push(Fighter {
                         side: Side::Defender,
                         src: Src::Tower(i as u16),
@@ -923,6 +931,10 @@ impl SimWorld {
         };
         if let Some(w) = winner {
             self.write_back(&b, &f);
+            // Q17: вылазку отбили — гарнизон за стенами, осада идёт дальше
+            if w == Side::Attacker && self.siege_sally_back(bid) {
+                return;
+            }
             self.combat.fights.insert(bid, f);
             self.fight_finish(t, bid, w);
             return;
@@ -1163,7 +1175,8 @@ impl SimWorld {
             }
             let on_wall = matches!(tg.src, Src::Garrison(..) | Src::TownGuard)
                 && b.kind == BattleKind::TownAssault
-                && self.has_walls(t, b.province);
+                && self.has_walls(t, b.province)
+                && !self.siege_sally(b.id);
             if on_wall {
                 c = c * self.combat.rules.wall_ranged_pct / 100;
             }
@@ -1184,6 +1197,13 @@ impl SimWorld {
             }
         } else {
             c = c * rank_pct / 100;
+            // Q17: через целые стены — бой у ворот или по лестницам (`WALL_ACCESS` / `LADDER_ACCESS`)
+            let mounted = if a.side == Side::Attacker {
+                ua.mounted
+            } else {
+                ut.mounted
+            };
+            c = c * self.siege_melee_pct(t, b, mounted) / 100;
             if let Some(v) = charge {
                 let share = self.combat.rules.charge_share_pct.clamp(0, 100);
                 c = c * (100 + (charge_pct(v) - 100) * share / 100) / 100;

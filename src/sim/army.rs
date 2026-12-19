@@ -98,6 +98,9 @@ pub struct UnitDef {
     pub attrition: Vec<i64>,
     /// `HP` у машин.
     pub hp: Option<i64>,
+    /// `DMG` ближний / дальний (`Units.txt`): Q17 — урон машин по стенам и воротам.
+    pub dmg_melee: i64,
+    pub dmg_ranged: i64,
 }
 
 /// Константы и правила армий.
@@ -304,6 +307,8 @@ impl ArmyTables {
                     .map(|a| a.iter().filter_map(num).collect())
                     .unwrap_or_default(),
                 hp: num(&d["hp"]),
+                dmg_melee: num(&d["dmg_melee"]).unwrap_or(0),
+                dmg_ranged: num(&d["dmg_ranged"]).unwrap_or(0),
             });
         }
         let guard = *index
@@ -581,6 +586,9 @@ pub struct ArmyBonus {
     pub can_build_ships: bool,
     /// Уровень Инженерии 0…3 (машины: [`super::knights_skills::SiegeEngines::for_level`]).
     pub engineering: u8,
+    /// Осадное дело (Siegecraft) 10/20/50: Q17 — атрит по армии ×100/(100 + b) (exe-notes §17).
+    #[serde(default)]
+    pub siege_attrition_cut_pct: i64,
 }
 
 impl ArmyBonus {
@@ -603,6 +611,7 @@ impl ArmyBonus {
             } else {
                 0
             },
+            siege_attrition_cut_pct: b.siege_attrition_cut_pct,
         }
     }
 }
@@ -766,7 +775,7 @@ pub enum Side {
 }
 
 /// Гонка продовольствия осады (Q17): запас защитника и шаг (`docs/calibration/exe-notes.md` §13–14).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SiegeState {
     /// Запас = (еда города + еда армий защитника) × 100.
     pub supply: i64,

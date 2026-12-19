@@ -39,7 +39,9 @@
 //! * [`religion`], [`religion_world`] — вера Q12: обращение, ассимиляция, смена веры, папство и отлучение,
 //!   походы, автокефалия, джихад (`docs/SIM-RELIGION.md`);
 //! * [`spies`], [`spies_world`], [`spies_ai`] — миссии шпионов Q13: 20 миссий, поимка, пытка и выкуп по
-//!   замерам Q23e, ИИ-сторона (`docs/SIM-SPIES.md`).
+//!   замерам Q23e, ИИ-сторона (`docs/SIM-SPIES.md`);
+//! * [`siege`], [`siege_world`] — осады и штурм Q17: гонка запасов, атрит exe §17, стены, ворота и пролом,
+//!   машины, вылазки, ИИ осады, взятие города (`docs/SIEGES.md`).
 
 pub mod ai;
 pub mod ai_econ;
@@ -78,6 +80,8 @@ pub mod religion;
 pub mod religion_world;
 pub mod rng;
 pub mod save;
+pub mod siege;
+pub mod siege_world;
 pub mod spies;
 pub mod spies_ai;
 pub mod spies_world;
@@ -115,6 +119,8 @@ mod rebels_tests;
 mod religion_tests;
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod siege_tests;
 #[cfg(test)]
 mod spies_tests;
 #[cfg(test)]

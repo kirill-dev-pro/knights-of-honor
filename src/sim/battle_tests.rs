@@ -434,7 +434,8 @@ fn town_assault_with_garrison_guard_and_towers() {
         .count();
     assert!(garrison > 0, "гарнизон Парижа в бою");
     assert!(f.fighters.iter().any(|x| x.src == Src::TownGuard));
-    assert_eq!(towers, w.combat.rules.towers as usize);
+    // Q17: башни штурма — по постройкам замка (`BUILDING_TOWERS`, exe-notes §17)
+    assert_eq!(towers, w.fortification(t, paris).towers.len());
     run_battle(&mut w, t, id, 200);
     let r = w.combat.reports.last().unwrap().clone();
     assert_eq!(r.kind, BattleKind::TownAssault);

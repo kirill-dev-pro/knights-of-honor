@@ -5,7 +5,7 @@
 use super::army::{
     ARMY_ENGINES, ARMY_SQUADS, ARMY_STEP_MS, Army, ArmyBonus, ArmyEvent, ArmyId, ArmyState, Battle,
     BattleId, BattleKind, CampId, Fate, GARRISON_SLOTS, Garrison, Hop, MPX, MercCamp, Order, PORTS,
-    RebelTag, Req, SIEGE_STEP_MS, Side, SiegeState, Squad, Target, Terrain, UnitId, WALLS, Weather,
+    RebelTag, Req, Side, SiegeState, Squad, Target, Terrain, UnitId, WALLS, Weather,
 };
 use super::army_map::{ArmyMap, LinkKind, MapRef, dist_mpx};
 use super::court::{KnightId, Task};
@@ -1123,6 +1123,8 @@ impl SimWorld {
                 a.path.clear();
             }
         }
+        // Q17: осадные работы (стены, ворота, машины) у осады и штурма города
+        self.siege_open(t, id);
         if let Some(b) = self.armies.battles.get_mut(&id)
             && b.siege.is_some()
         {
@@ -1447,6 +1449,8 @@ impl SimWorld {
             }
         }
         let _ = win_ids;
+        // Q17: работы у стен сняты, взятый город — «взятие власти»
+        self.siege_closed(&b, winner);
         self.events.push(ev(ArmyEvent::BattleEnded {
             battle,
             winner,
@@ -1827,13 +1831,17 @@ impl SimWorld {
                     let _ = self.finish_battle(t, id, Side::Defender, &[]);
                     continue;
                 }
-                let b = self.armies.battles.get_mut(&id).unwrap();
-                let s = b.siege.as_mut().unwrap();
-                s.acc_ms += ARMY_STEP_MS;
-                while s.acc_ms >= SIEGE_STEP_MS {
-                    s.acc_ms -= SIEGE_STEP_MS;
-                    s.supply -= s.step;
+                // Q17: шаг гонки (с 10-й секунды, раз в 0,5 с), еда города, атрит раз в секунду
+                let due = self.siege_tick(id);
+                for _ in 0..due {
+                    if self.armies.battles.contains_key(&id) {
+                        self.siege_attrition(t, id);
+                    }
                 }
+                let Some(b) = self.armies.battles.get_mut(&id) else {
+                    continue;
+                };
+                let Some(s) = b.siege.as_mut() else { continue };
                 if s.supply <= 0 && !s.starving {
                     s.starving = true;
                     let province = b.province;
@@ -1850,6 +1858,8 @@ impl SimWorld {
                     // Q15: голод гарнизона, отсчёт `SiegeEnd*`, сдача города
                     self.combat_siege_step(t, id);
                 }
+                // Q17: ИИ осады — штурм с машинами / в пролом, вылазка защитника
+                self.siege_ai(t, id);
                 continue;
             }
             if live {

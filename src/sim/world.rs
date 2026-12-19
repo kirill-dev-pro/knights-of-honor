@@ -187,6 +187,8 @@ pub enum SimEvent {
     Religion(super::religion::ReligionEvent),
     /// Шпионы (Q13): миссии, мятежи армий, марионетки.
     Spy(super::spies_world::SpyEvent),
+    /// Осады (Q17): атрит, пролом, ворота, машины, вылазки, взятие города.
+    Siege(super::siege::SiegeEvent),
 }
 
 /// Почему действие не выполнено.
@@ -271,6 +273,9 @@ pub struct SimWorld {
     /// Авторасчёт боя Q15: идущие бои, мораль армий, отчёты ([`super::battle`]).
     #[serde(default)]
     pub combat: super::battle::Combat,
+    /// Осады и штурм Q17: работы у стен, атрит, вылазки, взятые города ([`super::siege`]).
+    #[serde(default)]
+    pub sieges: super::siege::Sieges,
     /// Не сохраняется: события такта забирает UI (`take_events`).
     #[serde(skip)]
     pub events: Vec<SimEvent>,
@@ -388,6 +393,7 @@ impl SimWorld {
             religion: Default::default(),
             spies: Default::default(),
             combat: Default::default(),
+            sieges: Default::default(),
             events: Vec::new(),
         };
         w.init_garrisons(t, world);
