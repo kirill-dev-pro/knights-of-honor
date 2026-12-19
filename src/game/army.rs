@@ -177,6 +177,7 @@ pub fn army_keys(
     tables: Option<Res<SimTablesRes>>,
     world: Option<ResMut<SimWorldRes>>,
     selected: Res<SelectedArmy>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut ui: ResMut<ArmyUi>,
 ) {
     let (Some(session), Some(tables), Some(mut world), Some(id)) =
@@ -184,6 +185,10 @@ pub fn army_keys(
     else {
         return;
     };
+    // приказы цифрового блока под боевой сценой не работают (Q16)
+    if scene.is_some_and(|s| s.battle.is_some()) {
+        return;
+    }
     let w = world.bypass_change_detection();
     if session.political
         || w.armies
@@ -214,16 +219,21 @@ pub fn army_keys(
 }
 
 /// Tab — следующая своя армия: выбрать, открыть панель и показать (камера — на армию).
+#[allow(clippy::too_many_arguments)]
 pub fn army_cycle(
     keys: Res<ButtonInput<KeyCode>>,
     session: Option<Res<Session>>,
     world: Option<Res<SimWorldRes>>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut cam: ResMut<MapCam>,
     mut selected: ResMut<SelectedArmy>,
     mut ui: ResMut<ArmyUi>,
     mut open: ResMut<OpenWindows>,
 ) {
     if !keys.just_pressed(KeyCode::Tab) {
+        return;
+    }
+    if scene.is_some_and(|s| s.battle.is_some()) {
         return;
     }
     let (Some(session), Some(world)) = (session, world) else {
@@ -542,6 +552,7 @@ pub fn army_input(
     strat: Option<Res<StratWorld>>,
     tables: Option<Res<SimTablesRes>>,
     world: Option<ResMut<SimWorldRes>>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut selected: ResMut<SelectedArmy>,
     mut ui: ResMut<ArmyUi>,
     mut open: ResMut<OpenWindows>,
@@ -549,6 +560,9 @@ pub fn army_input(
     figs: Query<&Army>,
     mut press: Local<[Option<(Vec2, f32)>; 2]>,
 ) {
+    if scene.is_some_and(|s| s.battle.is_some()) {
+        return;
+    }
     let (Some(session), Some(strat), Some(tables), Some(mut world)) =
         (session, strat, tables, world)
     else {

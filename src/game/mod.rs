@@ -7,6 +7,7 @@ pub mod army_map;
 pub mod army_ui;
 pub mod assets;
 pub mod battle_ui;
+pub mod battle_view;
 pub mod campaign;
 pub mod court;
 pub mod diplomacy;
@@ -61,6 +62,8 @@ impl Plugin for KohPlugin {
             .add_plugins(army_ui::ArmyUiPlugin)
             // бой на карте: панель, табличка исхода, вести, знаки боёв, Shift+B (Q15)
             .add_plugins(battle_ui::BattleUiPlugin)
+            // боевой вид: свиток «I'll Lead», сцена, построения, фильтры, медальоны (Q16)
+            .add_plugins(battle_view::BattleViewPlugin)
             .add_plugins(ai::AiPlugin)
             // старт кампании, меню, сохранения (Q4)
             .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
@@ -88,7 +91,11 @@ impl Plugin for KohPlugin {
                     screen::fit_viewport,
                     hud::build_hud_mask,
                     load::finish_loading,
-                    (polit::spawn_polit_layer, polit::spawn_hover_name, ui::spawn_ui)
+                    (
+                        polit::spawn_polit_layer,
+                        polit::spawn_hover_name,
+                        ui::spawn_ui,
+                    )
                         .run_if(resource_added::<load::GameData>),
                     strat::strat_loading,
                     army::army_keys,

@@ -161,9 +161,14 @@ pub fn build_hud_mask(
 pub fn minimap_input(
     pointer: Res<UiPointer>,
     buttons: Res<ButtonInput<MouseButton>>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut held: Local<bool>,
     mut cam: ResMut<MapCam>,
 ) {
+    // под боевой сценой миникарта — ромб вида (Q16)
+    if scene.is_some_and(|s| s.battle.is_some()) {
+        return;
+    }
     let inside = pointer.cursor.and_then(|v| {
         let m = v - MINIMAP_POS;
         (m.x >= 0.0 && m.y >= 0.0 && m.x < MINIMAP_SIZE.x && m.y < MINIMAP_SIZE.y).then_some(m)
