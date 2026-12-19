@@ -23,7 +23,9 @@
 //! * [`diplomacy`], [`diplomacy_world`], [`diplomacy_ai`] — дипломатия Q11: отношения −1000…1000, лестница
 //!   договоров, подарки, мир и дань, вассалы, Сила (`KPD*`, `Power*`), правители ИИ (`docs/SIM-DIPLOMACY.md`);
 //! * [`events`], [`events_quests`], [`events_unite`], [`events_rel`], [`events_text`] — события Q20: планировщик,
-//!   13 квестов, 16 unite, минимальные отношения (`docs/EVENTS.md`).
+//!   13 квестов, 16 unite, минимальные отношения (`docs/EVENTS.md`);
+//! * [`religion`], [`religion_world`] — вера Q12: обращение, ассимиляция, смена веры, папство и отлучение,
+//!   походы, автокефалия, джихад (`docs/SIM-RELIGION.md`).
 
 pub mod clock;
 pub mod court;
@@ -46,6 +48,8 @@ pub mod knights_skills;
 pub mod knights_spies;
 pub mod knights_world;
 pub mod power;
+pub mod religion;
+pub mod religion_world;
 pub mod rng;
 pub mod save;
 pub mod tables;
@@ -68,6 +72,8 @@ mod events_tests;
 mod family_tests;
 #[cfg(test)]
 mod knights_tests;
+#[cfg(test)]
+mod religion_tests;
 #[cfg(test)]
 mod save_tests;
 #[cfg(test)]

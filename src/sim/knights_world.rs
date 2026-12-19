@@ -29,6 +29,8 @@ pub enum DeathCause {
     Tortured,
     /// Умер от старости (Q10).
     Age,
+    /// Клирик погиб при неудачном обращении провинции (Q12, `MissionaryKill*`).
+    Martyred,
 }
 
 /// События двора (в общий поток [`SimEvent::Court`]).

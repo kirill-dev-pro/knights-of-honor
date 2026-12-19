@@ -885,6 +885,8 @@ pub struct SimTables {
     /// Беспорядки в городе и знаменитые бунтари (Q5b, [`super::unrest`]).
     pub unrest: super::unrest::UnrestConst,
     pub religion: HashMap<ReligionState, ReligionModifier>,
+    /// Имена пап (`religion.json` `pope_names` ← `Defs/Knights/popes.ini`; Q12).
+    pub pope_names: Vec<String>,
     pub king_economy: KingEconomy,
     /// Отряды, которым нужен товар `horses` (`units.in2` / `Units.txt require`).
     pub units_needing_horses: Vec<String>,
@@ -1400,6 +1402,12 @@ impl SimTables {
             );
         }
 
+        let pope_names: Vec<String> = rel
+            .get("pope_names")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+
         // --- талант короля ---
         let econ_params: Vec<i64> = arr(&skills, "king_skills")?
             .iter()
@@ -1504,6 +1512,7 @@ impl SimTables {
             rebels,
             unrest,
             religion,
+            pope_names,
             king_economy,
             units_needing_horses,
             province_culture,

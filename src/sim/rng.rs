@@ -23,6 +23,8 @@ pub enum Stream {
     Family = 9,
     /// Дипломатия: правители, ходы ИИ (Q11).
     Diplomacy = 10,
+    /// Вера: обращения, соборы, отлучение, походы, выборы папы, джихад (Q12).
+    Religion = 11,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
