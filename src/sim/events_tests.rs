@@ -636,7 +636,7 @@ fn grail_success_piety_200_plus_30_percent() {
     );
     // христиане довольны
     let fr = kingdom(&w, "France");
-    assert_eq!(e.relations.get(p, fr), ev.rel as i32);
+    assert_eq!(w.diplomacy.relations.get(p, fr), ev.rel as i32);
 }
 
 #[test]
@@ -656,7 +656,7 @@ fn button_disabled_without_gold() {
     assert!(e.choose(t(), et(), &mut w, id, 0).is_err());
     w.kingdoms[p].treasury.gold = 2_000_000;
     assert_eq!(e.choose(t(), et(), &mut w, id, 0), Ok(ChoiceResult::Done));
-    assert_eq!(e.relations.get(p, fr), 100);
+    assert_eq!(w.diplomacy.relations.get(p, fr), 100);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -889,11 +889,13 @@ fn same_seed_same_journal() {
 #[test]
 fn losing_war_fires_from_war_state() {
     let mut w = world(Period::High, 4, Some("England"));
+    // Q11: ИИ-дипломатия сама объявляет войны — здесь нужен мир без них
+    w.diplomacy.ai_paused = true;
     let p = w.player.unwrap();
     let mut e = EventEngine::new(et(), &w, Some(wd()));
     let q = et().quest(EventKind::LosingWar);
     run_for(&mut e, &mut w, q.first_ms + CHECK_PERIOD_MS);
-    assert!(w.wars.is_empty(), "в ядре Q5 ИИ войн не объявляет");
+    assert!(w.wars.is_empty(), "ходы ИИ выключены — войн нет");
     assert!(
         !e.journal.iter().any(|j| j.ev.kind == EventKind::LosingWar),
         "без войн — нет"
@@ -933,5 +935,5 @@ fn losing_war_fires_from_war_state() {
     assert_eq!(e.choose(t(), et(), &mut w, id, 0), Ok(ChoiceResult::Done));
     assert_eq!(w.province(ev.realm.unwrap() as u8).unwrap().owner, Some(p));
     assert!(w.at_war(p, big));
-    assert_eq!(e.relations.get(p, small), ev.rel as i32);
+    assert_eq!(w.diplomacy.relations.get(p, small), ev.rel as i32);
 }

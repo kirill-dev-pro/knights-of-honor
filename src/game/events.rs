@@ -1315,7 +1315,7 @@ fn rebuild_journal(
             next,
             e.active.len(),
             e.unite_done.len(),
-            e.relations.iter().count()
+            world.diplomacy.relations.iter().count()
         ),
         "arial_10",
         GOLD,

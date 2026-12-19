@@ -181,7 +181,7 @@ impl EventEngine {
     pub(super) fn war(&mut self, t: &SimTables, w: &mut SimWorld, a: usize, b: usize) {
         if a != b && !w.at_war(a, b) && alive(w, a) && alive(w, b) {
             w.declare_war(t, a, b);
-            self.relations.set_pact(a, b, None);
+            w.diplomacy.relations.set_pact(a, b, None);
             self.war_dirty = true;
         }
     }
@@ -200,10 +200,10 @@ impl EventEngine {
         w.refresh(t);
     }
 
-    fn rel_all(&mut self, w: &SimWorld, k: usize, f: impl Fn(Faith) -> bool, delta: i64) {
+    fn rel_all(&mut self, w: &mut SimWorld, k: usize, f: impl Fn(Faith) -> bool, delta: i64) {
         for j in 0..w.kingdoms.len() {
             if j != k && alive(w, j) && f(faith(w, j)) {
-                self.relations.add(k, j, delta);
+                w.diplomacy.relations.add(k, j, delta);
             }
         }
     }
@@ -733,7 +733,7 @@ impl EventEngine {
             (K::Plague, Phase::Offer) => {
                 if button == 0 {
                     spend(w, p, ev.gold, 0);
-                    self.relations.add(p, k, ev.rel);
+                    w.diplomacy.relations.add(p, k, ev.rel);
                 } else {
                     self.break_trade(t, w, p, k);
                 }
@@ -743,17 +743,17 @@ impl EventEngine {
                 match (ev.variant, button) {
                     (0, 0) => {
                         spend(w, p, ev.gold, 0);
-                        self.relations.add(p, k, ev.rel2);
+                        w.diplomacy.relations.add(p, k, ev.rel2);
                     }
                     (1, 0) => {
                         let paid = ev.gold.min(w.kingdoms[k].treasury.gold.max(0));
                         w.kingdoms[k].treasury.gold -= paid;
                         w.kingdoms[p].treasury.gold += ev.gold;
-                        self.relations.add(p, k, -ev.rel);
+                        w.diplomacy.relations.add(p, k, -ev.rel);
                     }
                     (_, 1) => self.wedding(t, et, w, p, k),
                     _ => {
-                        self.relations.add(p, k, -ev.rel);
+                        w.diplomacy.relations.add(p, k, -ev.rel);
                     }
                 }
                 done(self)
@@ -765,12 +765,12 @@ impl EventEngine {
                     {
                         transfer(t, w, r, p);
                     }
-                    self.relations.add(p, k, ev.rel);
+                    w.diplomacy.relations.add(p, k, ev.rel);
                     if let Some(e) = ev.enemy {
                         self.war(t, w, p, e);
                     }
                 } else {
-                    self.relations.add(p, k, -ev.rel);
+                    w.diplomacy.relations.add(p, k, -ev.rel);
                 }
                 done(self)
             }
@@ -802,7 +802,7 @@ impl EventEngine {
                         }
                     }
                     _ => {
-                        self.relations.add(p, k, -ev.rel2);
+                        w.diplomacy.relations.add(p, k, -ev.rel2);
                         self.war(t, w, p, k);
                     }
                 }
@@ -844,11 +844,11 @@ impl EventEngine {
                         self.break_trade(t, w, p, e);
                     }
                     if w.sign_trade_agreement(t, p, k).is_ok() {
-                        self.relations.set_double_trade(p, k);
+                        w.diplomacy.relations.set_double_trade(p, k);
                     }
-                    self.relations.add(p, k, ev.rel2);
+                    w.diplomacy.relations.add(p, k, ev.rel2);
                 } else {
-                    self.relations.add(p, k, -ev.rel);
+                    w.diplomacy.relations.add(p, k, -ev.rel);
                     self.assassinations.push(Assassination {
                         at_ms: now + STOPTRADE_ASSASSIN_MS,
                         by: k,
@@ -871,7 +871,7 @@ impl EventEngine {
                     run(self, ev2)
                 } else {
                     if let Some(e) = ev.enemy {
-                        self.relations.add(p, e, ev.rel);
+                        w.diplomacy.relations.add(p, e, ev.rel);
                     }
                     add_power(t, w, p, -1);
                     self.active.retain(|e| e.id != ev.id);
@@ -949,8 +949,8 @@ impl EventEngine {
 
     /// Свадьба детей двух домов: отношения `RelMarriage`, счастье `dynpm` обоим (Q10 — заглушка).
     fn wedding(&mut self, t: &SimTables, et: &EventTables, w: &mut SimWorld, a: usize, b: usize) {
-        self.relations.marry(a, b);
-        self.relations.add(a, b, et.rel.marriage);
+        w.diplomacy.relations.marry(a, b);
+        w.diplomacy.relations.add(a, b, et.rel.marriage);
         w.dynasty_event(t, a, DynastyEvent::ChildMarried);
         w.dynasty_event(t, b, DynastyEvent::ChildMarried);
     }
@@ -994,8 +994,8 @@ impl EventEngine {
             return false;
         }
         w.kingdoms[k].capital = Some(r as _);
-        self.relations.add(p, k, rel);
-        self.relations.set_pact(p, k, Some(Pact::NonAggression));
+        w.diplomacy.relations.add(p, k, rel);
+        w.diplomacy.relations.set_pact(p, k, Some(Pact::NonAggression));
         true
     }
 
@@ -1082,10 +1082,10 @@ impl EventEngine {
         use EventKind as K;
         match (ev.kind, o) {
             (K::GetRealm, Outcome::Success) => {
-                self.relations.add(p, k, ev.rel2);
+                w.diplomacy.relations.add(p, k, ev.rel2);
             }
             (K::GetRealm, _) => {
-                self.relations.add(p, k, -ev.rel);
+                w.diplomacy.relations.add(p, k, -ev.rel);
             }
             (K::ExiledKnight, Outcome::Success) => add_power(t, w, p, 1),
             (K::ExiledKnight, Outcome::Expire) => drop_knight(t, w, p, ev.knight),
@@ -1101,7 +1101,7 @@ impl EventEngine {
                         transfer(t, w, r, p);
                     }
                 }
-                self.relations.add(p, k, ev.rel);
+                w.diplomacy.relations.add(p, k, ev.rel);
             }
             (K::KillKing, Outcome::Expire) => {
                 drop_knight(t, w, p, ev.knight);
@@ -1109,7 +1109,7 @@ impl EventEngine {
             }
             (K::KillKing, _) => {
                 drop_knight(t, w, p, ev.knight);
-                self.relations.add(p, k, -ev.rel2);
+                w.diplomacy.relations.add(p, k, -ev.rel2);
             }
             (K::Grail, Outcome::Success) => {
                 // «+<PIETY> набожности»: сумма свитка, посчитанная при предложении (база 200 + 30 %)

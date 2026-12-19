@@ -211,12 +211,12 @@ impl EventEngine {
             if o == k {
                 continue;
             }
-            self.relations.add(k, o, rel.delta);
+            w.diplomacy.relations.add(k, o, rel.delta);
             match rel.stance {
                 0 => self.peace(t, w, k, o),
                 1 => self.war(t, w, k, o),
-                2 => self.relations.set_pact(k, o, Some(Pact::NonAggression)),
-                4 => self.relations.set_pact(k, o, Some(Pact::Alliance)),
+                2 => w.diplomacy.relations.set_pact(k, o, Some(Pact::NonAggression)),
+                4 => w.diplomacy.relations.set_pact(k, o, Some(Pact::Alliance)),
                 _ => {}
             }
         }

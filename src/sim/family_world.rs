@@ -51,6 +51,8 @@ impl SimWorld {
 
     /// Событие семьи: в общий поток и в вести игрока, если касается его державы.
     fn family_event(&mut self, e: FamilyEvent) {
+        // Q11: отношения (браки, претензии) и смена королей — в дипломатию
+        self.diplomacy_family_hook(&e);
         if let Some(p) = self.player {
             let concerns = match &e {
                 FamilyEvent::Born { kingdom, .. }
@@ -802,13 +804,9 @@ impl SimWorld {
     // претензии
     // -----------------------------------------------------------------------------------------
 
-    /// Отношение для таблицы претензий: война или мир (ненападение и союз — Q11).
+    /// Отношение для таблицы претензий: война, мир, пакт, союз (Q11 `diplomatic_stance`).
     pub fn claim_stance(&self, a: usize, b: usize) -> Stance {
-        if self.at_war(a, b) {
-            Stance::War
-        } else {
-            Stance::Peace
-        }
+        self.diplomatic_stance(a, b)
     }
 
     /// Провинции, которые требует претендент: Random(10, 39) / 10 ближайших к его столице, кроме

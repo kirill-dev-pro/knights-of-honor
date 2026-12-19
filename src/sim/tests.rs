@@ -954,6 +954,8 @@ fn happiness_factors_1_05() {
 fn war_exhaustion_accumulates_and_recovers() {
     let t = t();
     let mut w = high();
+    // Q11: без ходов ИИ — иначе Франция предложит мир раньше, чем накопится усталость
+    w.diplomacy.ai_paused = true;
     let (e, f) = (kingdom(&w, "England"), kingdom(&w, "France"));
     w.declare_war(t, e, f);
     w.run_ticks(t, ticks(&w, 3_600_000)); // час войны: −12

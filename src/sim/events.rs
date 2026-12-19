@@ -1,5 +1,5 @@
 //! События (Q20, веха M6): свой планировщик, 13 квест-событий `Quests/questinfo.ini`, 16
-//! «воссоединений» `Quests/unite_*.ini`, минимальные отношения ([`super::events_rel`]), журнал.
+//! «воссоединений» `Quests/unite_*.ini`, отношения — дипломатия Q11 ([`super::diplomacy`]), журнал.
 //!
 //! **Почему свой планировщик.** В 1.05.1532 менеджер заданий заводит таймер `id 11000` на 5000 мс
 //! игрового времени, бросает `r = Random(1, 1000)` и смотрит только тип 13 `CQEUniteRegion`
@@ -35,7 +35,6 @@ use serde_json::Value;
 use crate::data::world::{Period, WorldData};
 
 use super::court::KnightId;
-use super::events_rel::Relations;
 use super::rng::SimRng;
 use super::tables::{Faith, SimTables};
 use super::world::SimWorld;
@@ -626,7 +625,8 @@ pub struct EventEngine {
     pub unite_done: BTreeSet<String>,
     /// Отклонённые воссоединения: ключ → когда можно снова.
     pub unite_declined: BTreeMap<String, u64>,
-    pub relations: Relations,
+    // Q11: отношения держав живут в `SimWorld::diplomacy` (поле `relations` старых сохранений
+    // игнорируется при чтении)
     pub renames: BTreeMap<usize, KingdomRename>,
     /// Провинции, которыми держава игрока когда-либо владела («бывшая наша»).
     pub held_by_player: BTreeSet<u16>,
@@ -692,7 +692,6 @@ impl EventEngine {
             next_id: 1,
             unite_done: BTreeSet::new(),
             unite_declined: BTreeMap::new(),
-            relations: Relations::default(),
             renames: BTreeMap::new(),
             held_by_player: BTreeSet::new(),
             last_wars: w.wars.clone(),

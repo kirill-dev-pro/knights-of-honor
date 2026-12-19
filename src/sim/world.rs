@@ -226,6 +226,9 @@ pub struct SimWorld {
     pub wars: BTreeSet<(usize, usize)>,
     pub trade_agreements: BTreeSet<(usize, usize)>,
     pub rebels: RebelLedger,
+    /// Дипломатия Q11: отношения, договоры и сроки, правители, слухи ([`super::diplomacy`]).
+    #[serde(default)]
+    pub diplomacy: super::diplomacy::Diplomacy,
     /// Не сохраняется: события такта забирает UI (`take_events`).
     #[serde(skip)]
     pub events: Vec<SimEvent>,
@@ -335,6 +338,7 @@ impl SimWorld {
             kingdoms,
             wars: BTreeSet::new(),
             trade_agreements: BTreeSet::new(),
+            diplomacy: Default::default(),
             events: Vec::new(),
         };
         w.refresh(t);
@@ -852,6 +856,8 @@ impl SimWorld {
         if built {
             self.refresh(t);
         }
+        // Q11: сроки договоров, короли, рейтинг Силы, ходы ИИ
+        self.diplomacy_tick(t);
         if self.events.len() > EVENTS_CAP {
             self.events.drain(..self.events.len() - EVENTS_CAP / 2);
         }
@@ -1166,13 +1172,16 @@ impl SimWorld {
     pub fn declare_war(&mut self, t: &SimTables, a: usize, b: usize) {
         self.wars.insert(pair(a, b));
         self.trade_agreements.remove(&pair(a, b));
+        self.diplomacy_on_war(t, a, b);
         self.kingdoms[a].routes.retain(|r| r.partner != b);
         self.kingdoms[b].routes.retain(|r| r.partner != a);
         self.refresh(t);
     }
 
     pub fn make_peace(&mut self, t: &SimTables, a: usize, b: usize) {
-        self.wars.remove(&pair(a, b));
+        if self.wars.remove(&pair(a, b)) {
+            self.diplomacy_on_peace(t, a, b);
+        }
         self.refresh(t);
     }
 
@@ -1287,6 +1296,9 @@ impl SimWorld {
         p.governor = None;
         p.mood.nostalgia.set(h);
         p.mood.loyalists_ms = LOYALISTS_MS;
+        if let Some(o) = old {
+            self.diplomacy_on_capture(t, new_owner, o);
+        }
         self.refresh(t);
         Ok(())
     }
