@@ -592,6 +592,7 @@ fn rebels_and_ranged_support() {
                 against: k,
                 loyalist: false,
                 famous: false,
+                patron: None,
             },
         )
         .unwrap();

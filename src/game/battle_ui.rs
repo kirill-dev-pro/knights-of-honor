@@ -511,6 +511,7 @@ fn debug_battle(
         against: k,
         loyalist: false,
         famous: false,
+        patron: None,
     };
     let Some(r) = w.spawn_rebel_army(&tables, prov, DEBUG_REBELS, tag) else {
         view.msg = "Мятежники не встали (нет отрядов края).".into();

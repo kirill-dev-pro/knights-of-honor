@@ -278,10 +278,13 @@ fn turns_follow_difficulty_ticks() {
         let mut w = live(Period::High, 1, d);
         run_min(&mut w, 10);
         let ai = (0..w.kingdoms.len()).filter(|&k| w.is_ai(k)).count() as u64;
+        // Q18: лоялисты меняют ход войн — державы могут погибнуть в прогоне (ходы были, пока живы),
+        // поэтому верхняя граница включает и мёртвых
+        let dead = (0..w.kingdoms.len()).filter(|&k| !w.alive(k)).count() as u64;
         let s = &w.ai.stats;
         // 10 минут: первый ход через такт + фаза, дальше — раз в такт
         let lo = |tick: u64| ai * (600_000 / tick).saturating_sub(2);
-        let hi = |tick: u64| ai * (600_000 / tick);
+        let hi = |tick: u64| (ai + dead) * (600_000 / tick);
         assert!(
             (lo(econ)..=hi(econ)).contains(&s.econ_turns),
             "{d:?}: эконом. {} при {ai} ИИ",
@@ -303,7 +306,13 @@ fn ai_paused_stops_everything() {
     let before_gold: Vec<i64> = w.kingdoms.iter().map(|k| k.treasury.gold).collect();
     run_min(&mut w, 20);
     assert_eq!(w.ai.stats.econ_turns + w.ai.stats.mil_turns, 0);
-    assert!(w.armies.armies.values().all(|a| a.owner == w.player));
+    // Q18: бунтовщики на карте — не ИИ (риск-бросок идёт своим потоком)
+    assert!(
+        w.armies
+            .armies
+            .values()
+            .all(|a| a.owner == w.player || a.rebel.is_some())
+    );
     assert!(w.wars.is_empty(), "без ИИ войн не бывает: {:?}", w.wars);
     assert!(
         w.provinces

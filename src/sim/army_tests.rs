@@ -35,7 +35,7 @@ pub(super) fn kt() -> &'static KnightTables {
     })
 }
 
-fn pid(w: &SimWorld, key: &str) -> ProvinceId {
+pub(super) fn pid(w: &SimWorld, key: &str) -> ProvinceId {
     w.province_by_key(key)
         .unwrap_or_else(|| panic!("нет провинции {key}"))
         .id
@@ -109,7 +109,7 @@ pub(super) fn line_map(w: &SimWorld, provs: &[ProvinceId], step: i64) -> ArmyMap
 }
 
 /// Настоящий граф: соседство по политкарте `realms.bmp`, стоянки у замков (`castle_pt` × 16 + 8).
-fn real_map(w: &SimWorld) -> ArmyMap {
+pub(super) fn real_map(w: &SimWorld) -> ArmyMap {
     let pm = PoliticalMap::from_bmp(&read("web/assets/maps/realms.bmp")).expect("realms.bmp");
     let adj = pm.adjacency(3);
     let n = adj.len().max(w.provinces.len() + 1);
@@ -1089,6 +1089,7 @@ fn rebel_army_without_marshal_hostile_to_its_kingdom() {
                 against: k,
                 loyalist: false,
                 famous: false,
+                patron: None,
             },
         )
         .unwrap();

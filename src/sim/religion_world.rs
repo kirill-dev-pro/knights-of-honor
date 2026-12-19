@@ -7,7 +7,7 @@ use crate::data::politmap::ProvinceId;
 use super::court::{KnightId, Special, Task};
 use super::diplomacy::DiplTables;
 use super::family::Talent;
-use super::happiness::{RebelArmy, rebel_squads};
+use super::happiness::rebel_squads;
 use super::knights_world::DeathCause;
 use super::religion::*;
 use super::rng::{SimRng, Stream};
@@ -42,7 +42,10 @@ fn idx(id: ProvinceId) -> usize {
 }
 
 fn wants(st: ReligionState) -> bool {
-    matches!(st, ReligionState::Catholic | ReligionState::CatholicExcommunicated)
+    matches!(
+        st,
+        ReligionState::Catholic | ReligionState::CatholicExcommunicated
+    )
 }
 
 impl SimWorld {
@@ -123,7 +126,11 @@ impl SimWorld {
             ("grand mosque", false),
         ] {
             let Some(b) = t.building(b) else { continue };
-            let foreign = if of_christ { !christ } else { faith != Faith::Muslim };
+            let foreign = if of_christ {
+                !christ
+            } else {
+                faith != Faith::Muslim
+            };
             if foreign && p.town.has(b) {
                 n += 1;
             }
@@ -138,7 +145,9 @@ impl SimWorld {
             Faith::Muslim => "grand mosque",
             Faith::Pagan => return false,
         };
-        let Some(b) = t.building(key) else { return false };
+        let Some(b) = t.building(key) else {
+            return false;
+        };
         self.province(id).is_some_and(|p| p.town.has(b))
     }
 
@@ -180,6 +189,9 @@ impl SimWorld {
             .war_starters
             .iter()
             .filter(|&&(a, b)| a == k && self.at_war(a, b))
+            // Q12/Q18: «отлучённого можно бить без штрафа» — война с отлучённой державой не
+            // считается в счёте отлучения атакующего (штраф −2 × войны)
+            .filter(|&&(_, b)| !self.excommunicated(b))
             .count()
     }
 
@@ -250,7 +262,8 @@ impl SimWorld {
         self.religion.cex = vec![CexState::default(); nk];
         for k in 0..nk {
             let mut r = self.rel_rng(k as u64);
-            self.religion.cex[k].next_check_ms = now + r.range(rt.cex_check_ms.0, rt.cex_check_ms.1);
+            self.religion.cex[k].next_check_ms =
+                now + r.range(rt.cex_check_ms.0, rt.cex_check_ms.1);
             self.religion.cex[k].err_next_ms = now + rt.cex_err_ms;
         }
         self.religion.cc_next_ms = vec![0; np];
@@ -258,7 +271,8 @@ impl SimWorld {
         let mut r = self.rel_rng(0xC0);
         self.religion.crusade_next_ms = now + r.range(rt.c_check_ms.0, rt.c_check_ms.1);
         self.religion.ready = true;
-        self.religion.papacy_destroyed = self.kingdom_index(PAPACY_KEY).is_some() && self.papacy().is_none();
+        self.religion.papacy_destroyed =
+            self.kingdom_index(PAPACY_KEY).is_some() && self.papacy().is_none();
         if self.religion.pope.name.is_empty() {
             self.npc_pope(t, now);
         }
@@ -326,12 +340,19 @@ impl SimWorld {
     }
 
     /// Начать обращение (Convert province): плата вперёд, исход — по сроку в такте.
-    pub fn start_conversion(&mut self, t: &SimTables, id: ProvinceId) -> Result<ConvertCost, RelError> {
+    pub fn start_conversion(
+        &mut self,
+        t: &SimTables,
+        id: ProvinceId,
+    ) -> Result<ConvertCost, RelError> {
         if self.conversion_of(id).is_some() {
             return Err(RelError::Busy);
         }
         let q = self.convert_quote(t, id)?;
-        let k = self.province(id).and_then(|p| p.owner).ok_or(RelError::NotOwner)?;
+        let k = self
+            .province(id)
+            .and_then(|p| p.owner)
+            .ok_or(RelError::NotOwner)?;
         let tr = &mut self.kingdoms[k].treasury;
         if tr.piety < q.cost.piety {
             return Err(RelError::NoPiety(q.cost.piety));
@@ -429,7 +450,9 @@ impl SimWorld {
 
     fn set_faith(&mut self, t: &SimTables, id: ProvinceId, f: Faith, by: ConvertedBy) {
         let i = idx(id);
-        let Some(k) = self.provinces[i].owner else { return };
+        let Some(k) = self.provinces[i].owner else {
+            return;
+        };
         self.provinces[i].faith = f;
         self.rel_event(ReligionEvent::Converted {
             kingdom: k,
@@ -443,7 +466,12 @@ impl SimWorld {
     // смена государственной веры
     // -----------------------------------------------------------------------------------------
 
-    pub fn change_quote(&self, t: &SimTables, k: usize, to: Faith) -> Result<ChangeQuote, RelError> {
+    pub fn change_quote(
+        &self,
+        t: &SimTables,
+        k: usize,
+        to: Faith,
+    ) -> Result<ChangeQuote, RelError> {
         if to == Faith::Pagan {
             return Err(RelError::PaganForbidden);
         }
@@ -455,8 +483,7 @@ impl SimWorld {
         let pagan = from == Faith::Pagan;
         let counts = self.faith_counts(k);
         let n = self.kingdoms[k].provinces.len();
-        let levels: i64 = self
-            .kingdoms[k]
+        let levels: i64 = self.kingdoms[k]
             .provinces
             .iter()
             .filter_map(|&id| self.province(id))
@@ -476,7 +503,12 @@ impl SimWorld {
             need: change_need(&rt, pagan, n),
             piety,
             gold,
-            spin_pct: change_spin_pct(&rt, pagan, self.king_religion(k), counts[Faith::Pagan as usize]),
+            spin_pct: change_spin_pct(
+                &rt,
+                pagan,
+                self.king_religion(k),
+                counts[Faith::Pagan as usize],
+            ),
             at_risk,
         })
     }
@@ -485,7 +517,12 @@ impl SimWorld {
     /// `ChangeRelNonPaganOldRelRelation`, новые `…NewRelRelation` (язычник — `ChangeRelPaganNewRelRelation`);
     /// провинции иной веры откалываются с шансом [`change_spin_pct`] — в них поднимаются бунтовщики
     /// (`FLAG_SPIN_OFF`: откол = мятеж за независимость; столица не откалывается). Возвращает откололовшиеся.
-    pub fn change_religion(&mut self, t: &SimTables, k: usize, to: Faith) -> Result<Vec<u16>, RelError> {
+    pub fn change_religion(
+        &mut self,
+        t: &SimTables,
+        k: usize,
+        to: Faith,
+    ) -> Result<Vec<u16>, RelError> {
         let q = self.change_quote(t, k, to)?;
         if q.have < q.need {
             return Err(RelError::FewProvinces(q.have, q.need));
@@ -532,18 +569,8 @@ impl SimWorld {
             }
             let risk = self.province(id).map_or(0, |p| p.risk).max(1);
             let squads = rebel_squads(&r_tab, risk).unwrap_or(1).max(1);
-            self.rebels.spawn(RebelArmy {
-                province: id as u16,
-                kingdom: k,
-                squads,
-                loyalist: false,
-                famous: false,
-            });
-            self.events.push(SimEvent::RebelsRose {
-                province: id,
-                kingdom: k,
-                squads,
-            });
+            // Q18: запись учёта + армия на карте (+ событие `RebelsRose`)
+            self.rebels_spawn(t, id as u16, k, squads, false, false);
             spun.push(id as u16);
         }
         self.rel_event(ReligionEvent::ReligionChanged {
@@ -664,17 +691,18 @@ impl SimWorld {
 
     /// Папа при нашем дворе.
     pub fn own_pope(&self, k: usize) -> Option<KnightId> {
-        self.religion
-            .pope
-            .holder
-            .filter(|h| h.0 == k)
-            .map(|h| h.1)
+        self.religion.pope.holder.filter(|h| h.0 == k).map(|h| h.1)
     }
 
     /// Отлучить через своего папу (`FLAG_EXCOM_COST`: 1000 благочестия — цена чуда `excommunication` из
     /// `religion.in2`). Злоупотребление (`FLAG_ABUSE`): цель не «разругалась» с Ватиканом (её счёт выше
     /// `cexRestoreThreshold`) — папа уходит из-под контроля и отлучает нас. Возвращает `true`, если отлучена цель.
-    pub fn excommunicate(&mut self, t: &SimTables, k: usize, target: usize) -> Result<bool, RelError> {
+    pub fn excommunicate(
+        &mut self,
+        t: &SimTables,
+        k: usize,
+        target: usize,
+    ) -> Result<bool, RelError> {
         if self.papacy().is_none() {
             return Err(RelError::NoPapacy);
         }
@@ -697,7 +725,9 @@ impl SimWorld {
 
     /// Папа уходит в Ватикан (рыцарь покидает двор): злоупотребление, отлучение, смена веры.
     fn pope_leaves(&mut self, t: &SimTables) {
-        let Some((k, id)) = self.religion.pope.holder.take() else { return };
+        let Some((k, id)) = self.religion.pope.holder.take() else {
+            return;
+        };
         if let Some(mut kn) = self.kingdoms[k].court.remove(id) {
             kn.special = Special::None;
         }
@@ -802,7 +832,9 @@ impl SimWorld {
     fn excom_tick(&mut self, t: &SimTables, now: u64) {
         let rt = RelTables::from_sim(t);
         if self.religion.cex.len() < self.kingdoms.len() {
-            self.religion.cex.resize(self.kingdoms.len(), CexState::default());
+            self.religion
+                .cex
+                .resize(self.kingdoms.len(), CexState::default());
         }
         for k in 0..self.kingdoms.len() {
             let c = &mut self.religion.cex[k];
@@ -819,18 +851,21 @@ impl SimWorld {
             return;
         }
         for k in 0..self.kingdoms.len() {
-            if !self.alive(k) || !self.catholic_realm(k) || now < self.religion.cex[k].next_check_ms {
+            if !self.alive(k) || !self.catholic_realm(k) || now < self.religion.cex[k].next_check_ms
+            {
                 continue;
             }
             let score = self.excom_score_of(t, k);
             let mut r = self.rel_rng(k as u64 ^ 0xD0);
             if self.excommunicated(k) {
-                self.religion.cex[k].next_check_ms = now + r.range(rt.cex_restore_ms.0, rt.cex_restore_ms.1);
+                self.religion.cex[k].next_check_ms =
+                    now + r.range(rt.cex_restore_ms.0, rt.cex_restore_ms.1);
                 if score >= rt.cex_restore {
                     self.forgive(t, k);
                 }
             } else {
-                self.religion.cex[k].next_check_ms = now + r.range(rt.cex_check_ms.0, rt.cex_check_ms.1);
+                self.religion.cex[k].next_check_ms =
+                    now + r.range(rt.cex_check_ms.0, rt.cex_check_ms.1);
                 if score <= rt.cex_threshold {
                     self.excommunicate_now(t, k, false);
                 }
@@ -846,7 +881,9 @@ impl SimWorld {
     fn crusade_leader(&self, t: &SimTables, target: usize) -> Option<usize> {
         let dt = DiplTables::from_sim(t);
         (0..self.kingdoms.len())
-            .filter(|&k| k != target && self.alive(k) && self.catholic_realm(k) && !self.excommunicated(k))
+            .filter(|&k| {
+                k != target && self.alive(k) && self.catholic_realm(k) && !self.excommunicated(k)
+            })
             .filter(|&k| !self.is_vassal(k))
             .max_by_key(|&k| (self.power_rating(&dt, k), std::cmp::Reverse(k)))
     }
@@ -862,7 +899,9 @@ impl SimWorld {
         if self.religion.crusade.is_some() {
             return Err(RelError::Busy);
         }
-        if target == k || !self.alive(target) || self.kingdoms[target].religion == ReligionState::Catholic
+        if target == k
+            || !self.alive(target)
+            || self.kingdoms[target].religion == ReligionState::Catholic
         {
             return Err(RelError::NoTarget);
         }
@@ -906,7 +945,11 @@ impl SimWorld {
     /// «ошибки» `cCathPlayerRefuseErrPoints`, католики `cCathPlayerRefuseRelNE`; `FLAG_REFUSE_FRIEND` —
     /// с другом цели (отношение ≥ `cCathPlayerRefuseRelTarget` 500) отказ без «ошибок».
     pub fn answer_crusade(&mut self, t: &SimTables, accept: bool) -> Result<(), RelError> {
-        let o = self.religion.crusade_offer.take().ok_or(RelError::NothingToDo)?;
+        let o = self
+            .religion
+            .crusade_offer
+            .take()
+            .ok_or(RelError::NothingToDo)?;
         let rt = RelTables::from_sim(t);
         if accept {
             self.catholics_add(o.kingdom, rt.c_agree_rel_ne, false);
@@ -931,7 +974,9 @@ impl SimWorld {
     }
 
     fn end_crusade(&mut self) {
-        let Some(c) = self.religion.crusade.take() else { return };
+        let Some(c) = self.religion.crusade.take() else {
+            return;
+        };
         if let Some(id) = c.crusader
             && let Some(kn) = self.kingdoms[c.leader].court.get_mut(id)
             && kn.special == Special::Crusader
@@ -978,7 +1023,9 @@ impl SimWorld {
             .filter(|&(s, _)| s >= rt.c_threshold)
             .max_by_key(|&(s, k)| (s, std::cmp::Reverse(k)));
         let Some((_, target)) = best else { return };
-        let Some(leader) = self.crusade_leader(t, target) else { return };
+        let Some(leader) = self.crusade_leader(t, target) else {
+            return;
+        };
         if self.player == Some(leader) {
             self.religion.crusade_offer = Some(CrusadeOffer {
                 kingdom: leader,
@@ -1013,14 +1060,17 @@ impl SimWorld {
         }
         let rt = RelTables::from_sim(t);
         let destroyed = self.religion.papacy_destroyed;
-        self.conquer(t, rome.0, pa).map_err(|_| RelError::NothingToDo)?;
+        self.conquer(t, rome.0, pa)
+            .map_err(|_| RelError::NothingToDo)?;
         self.provinces[idx(rome.0)].mood.loyalists_ms = 0;
         self.provinces[idx(rome.0)].mood.nostalgia.set(0);
         if destroyed {
             self.religion.papacy_destroyed = false;
             self.catholics_add(k, rt.restore_cath, true);
             self.pope_add(k, rt.restore_pope);
-            if self.religion.pope.name.is_empty() || self.tick_time_ms() >= self.religion.pope.die_ms {
+            if self.religion.pope.name.is_empty()
+                || self.tick_time_ms() >= self.religion.pope.die_ms
+            {
                 self.elect_pope(t);
             }
         } else {
@@ -1053,15 +1103,22 @@ impl SimWorld {
             .next()
     }
 
-    pub fn autocephaly_quote(&self, k: usize, t: &SimTables) -> Result<(i64, i64, KnightId), RelError> {
+    pub fn autocephaly_quote(
+        &self,
+        k: usize,
+        t: &SimTables,
+    ) -> Result<(i64, i64, KnightId), RelError> {
         if self.kingdoms[k].religion != ReligionState::OrthodoxDependent {
             return Err(RelError::WrongFaith);
         }
         if self.byzantium() == Some(k) {
             return Err(RelError::IsHeadOfChurch);
         }
-        let id = self.patriarch_candidate(k).ok_or(RelError::NoPatriarchCandidate)?;
-        let (piety, gold) = autocephaly_cost(&RelTables::from_sim(t), self.kingdoms[k].provinces.len());
+        let id = self
+            .patriarch_candidate(k)
+            .ok_or(RelError::NoPatriarchCandidate)?;
+        let (piety, gold) =
+            autocephaly_cost(&RelTables::from_sim(t), self.kingdoms[k].provinces.len());
         Ok((piety, gold, id))
     }
 
@@ -1078,7 +1135,10 @@ impl SimWorld {
         self.make_patriarch(k, id, die);
         self.kingdoms[k].religion = ReligionState::OrthodoxIndependent;
         for o in 0..self.kingdoms.len() {
-            if o != k && self.alive(o) && self.kingdoms[o].religion == ReligionState::OrthodoxDependent {
+            if o != k
+                && self.alive(o)
+                && self.kingdoms[o].religion == ReligionState::OrthodoxDependent
+            {
                 self.diplomacy.relations.add(k, o, rt.orth_ind_rel);
             }
         }
@@ -1120,7 +1180,10 @@ impl SimWorld {
         }
         self.kingdoms[k].religion = ReligionState::OrthodoxDependent;
         for o in 0..self.kingdoms.len() {
-            if o != k && self.alive(o) && self.kingdoms[o].religion == ReligionState::OrthodoxDependent {
+            if o != k
+                && self.alive(o)
+                && self.kingdoms[o].religion == ReligionState::OrthodoxDependent
+            {
                 self.diplomacy.relations.add(k, o, rt.orth_dep_rel);
             }
         }
@@ -1135,8 +1198,12 @@ impl SimWorld {
     }
 
     fn patriarch_tick(&mut self, t: &SimTables, now: u64) {
-        let list: Vec<(usize, (KnightId, u64))> =
-            self.religion.patriarchs.iter().map(|(&k, &v)| (k, v)).collect();
+        let list: Vec<(usize, (KnightId, u64))> = self
+            .religion
+            .patriarchs
+            .iter()
+            .map(|(&k, &v)| (k, v))
+            .collect();
         for (k, (id, die)) in list {
             let present = self.kingdoms[k]
                 .court
@@ -1340,13 +1407,25 @@ impl SimWorld {
 
     /// `conquer`: обращение в провинции прерывается; взят последний город папства — папство уничтожено,
     /// католики к захватчику `rc_pe_gfp_lpr` (−800).
-    pub(crate) fn religion_on_capture(&mut self, t: &SimTables, id: ProvinceId, new_owner: usize, old: Option<usize>) {
-        self.religion.conversions.retain(|c| c.province != id as u16);
+    pub(crate) fn religion_on_capture(
+        &mut self,
+        t: &SimTables,
+        id: ProvinceId,
+        new_owner: usize,
+        old: Option<usize>,
+    ) {
+        self.religion
+            .conversions
+            .retain(|c| c.province != id as u16);
         if let Some(p) = self.provinces.get_mut(idx(id)) {
             p.mood.converting = false;
         }
         let pa = self.kingdom_index(PAPACY_KEY);
-        if old.is_some() && old == pa && pa.is_some_and(|p| !self.alive(p)) && !self.religion.papacy_destroyed {
+        if old.is_some()
+            && old == pa
+            && pa.is_some_and(|p| !self.alive(p))
+            && !self.religion.papacy_destroyed
+        {
             self.religion.papacy_destroyed = true;
             let rt = RelTables::from_sim(t);
             self.catholics_add(new_owner, rt.rome_destroyed, true);
@@ -1395,7 +1474,11 @@ impl SimWorld {
                 self.refresh(t);
                 continue;
             }
-            let Some(stars) = self.kingdoms[c.kingdom].court.get(c.knight).map(|k| k.stars) else {
+            let Some(stars) = self.kingdoms[c.kingdom]
+                .court
+                .get(c.knight)
+                .map(|k| k.stars)
+            else {
                 continue;
             };
             let s = self.king_religion(c.kingdom);

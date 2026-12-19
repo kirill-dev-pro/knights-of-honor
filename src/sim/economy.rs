@@ -60,6 +60,9 @@ pub struct SimConfig {
     pub town_upgrade_ticks: u64,
     /// Беспорядки в городе (Q5b, `DISORDER_*`).
     pub unrest: super::unrest::UnrestConfig,
+    /// Бунтовщики и лоялисты (Q18, `REBELS_*`).
+    #[serde(default)]
+    pub rebels: super::rebels::RebelsConfig,
 }
 
 /// Кандидат `TOWN_UPGRADE_TIME` для ручного подъёма: один такт.
@@ -80,6 +83,7 @@ impl Default for SimConfig {
             manual_town_upgrade: false,
             town_upgrade_ticks: TOWN_UPGRADE_TICKS_DEFAULT,
             unrest: super::unrest::UnrestConfig::default(),
+            rebels: super::rebels::RebelsConfig::default(),
         }
     }
 }

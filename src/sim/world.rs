@@ -28,7 +28,7 @@ use super::goods::{
 };
 use super::happiness::{
     DynastyEvent, Happiness, KingdomMood, LOYALISTS_MS, ProvinceMood, RebelArmy, RebelLedger,
-    TaxRate, rebel_squads, rebels_roll, revolt_risk,
+    TaxRate, revolt_risk, revolt_risk_capped,
 };
 use super::power::{self, KP_MAX, KP_MIN, KpLoss};
 use super::rng::{SimRng, Stream};
@@ -140,6 +140,20 @@ pub enum SimEvent {
         province: ProvinceId,
         kingdom: usize,
         squads: u32,
+    },
+    /// Q18: лоялисты подняли знамя за прежнего хозяина (провинция, завоевавший держава,
+    /// покровитель, отрядов).
+    LoyalistsRose {
+        province: ProvinceId,
+        kingdom: usize,
+        patron: Option<usize>,
+        squads: u32,
+    },
+    /// Q18: знаменитый мятежник взял город и основал государство с именем провинции.
+    RebelKingdom {
+        province: ProvinceId,
+        kingdom: usize,
+        army: super::army::ArmyId,
     },
     /// Q5b: город достиг нового уровня (подъём занимает `SimConfig::town_upgrade_ticks`).
     TownUpgraded {
@@ -391,7 +405,10 @@ impl SimWorld {
         self.provinces.get((id as usize).checked_sub(1)?)
     }
 
-    fn province_mut(&mut self, id: ProvinceId) -> Result<&mut ProvinceState, ActionError> {
+    pub(crate) fn province_mut(
+        &mut self,
+        id: ProvinceId,
+    ) -> Result<&mut ProvinceState, ActionError> {
         let i = (id as usize)
             .checked_sub(1)
             .ok_or(ActionError::NoProvince)?;
@@ -421,7 +438,7 @@ impl SimWorld {
         self.wars.contains(&pair(a, b))
     }
 
-    fn in_any_war(&self, k: usize) -> bool {
+    pub(crate) fn in_any_war(&self, k: usize) -> bool {
         self.wars.iter().any(|&(a, b)| a == k || b == k)
     }
 
@@ -600,8 +617,16 @@ impl SimWorld {
                 famous_rebels: self.rebels.famous_rows(p.id as u16).iter().sum(),
                 remedy: p.unrest.remedy.value(now),
             };
-            // Q23d: риск = −Σ факторов, без потолков `RR*` (их код не читает)
-            let risk = revolt_risk(hap.total());
+            // риск мятежа: Q23d (exe `FUN_00657a80`) — −Σ факторов; Q18 — потолки `rconst RR*`
+            // (счастье ±10, Сила ±5, вера −3, культура −1, лоялисты −5), флаг `REVOLT_RISK_RCONST`
+            let loyalists = p.mood.loyalists_ms > 0;
+            let culture_diff =
+                p.culture.is_some() && kd.culture.is_some() && p.culture != kd.culture;
+            let risk = if self.config.rebels.risk_caps {
+                revolt_risk_capped(&hap, &t.rebels, culture_diff, loyalists)
+            } else {
+                revolt_risk(hap.total())
+            };
             let p = &mut self.provinces[pi];
             p.output = out;
             p.happiness = hap;
@@ -851,47 +876,10 @@ impl SimWorld {
         // Q5b: беспорядки (порог, угроза отложиться, конец честного слова)
         self.unrest_tick(t, now, &mut events);
 
-        // бунты: проверка провинции раз в 10…30 мин; Q23d: шанс (риск + 1)/101 при риске ≥ 1
-        // (`Random(0, 100) > риск` → нет, exe `FUN_00678470`), на высокой сложности провинция ИИ —
-        // ещё 50/50 (`Random(0, 100) ≤ 49` → нет)
-        let r = &t.rebels;
-        let hard = self.config.difficulty == super::tables::Difficulty::Hard;
-        for pi in 0..self.provinces.len() {
-            let p = &self.provinces[pi];
-            let Some(k) = p.owner else { continue };
-            if now < self.rebels.next_check_ms[pi] {
-                continue;
-            }
-            let mut rng = SimRng::stream(
-                self.seed,
-                Stream::Rebels,
-                (pi as u64) << 40 | self.ticks_done,
-            );
-            self.rebels.next_check_ms[pi] = now + rng.range(r.realms_check_min, r.realms_check_max);
-            if !rebels_roll(&mut rng, p.risk) {
-                continue;
-            }
-            if hard && self.player != Some(k) && rng.below(101) <= 49 {
-                continue;
-            }
-            if !self.rebels.can_spawn(r, p.id as u16, k, false, now) {
-                continue;
-            }
-            if let Some(squads) = rebel_squads(r, p.risk) {
-                self.rebels.spawn(RebelArmy {
-                    province: p.id as u16,
-                    kingdom: k,
-                    squads,
-                    loyalist: false,
-                    famous: false,
-                });
-                events.push(SimEvent::RebelsRose {
-                    province: p.id,
-                    kingdom: k,
-                    squads,
-                });
-            }
-        }
+        // Q18: бунтовщики и лоялисты — проверки риска по провинциям (шанс (риск + 1)/101,
+        // exe `FUN_00678470`, высокая сложность — ещё 50/50 у провинций ИИ), исчезновение,
+        // лоялисты окна завоевания, мысли армий на карте и входы Q13 (`super::rebels`)
+        self.rebels_tick(t, now);
 
         // Q8: достроенная постройка-производитель меняет товары и преимущества сразу, а не тактом позже
         let built = events.iter().any(|e| {
@@ -1355,10 +1343,16 @@ impl SimWorld {
         let p = self.province_mut(id)?;
         p.mood.nostalgia.set(h);
         p.mood.loyalists_ms = LOYALISTS_MS;
+        // Q18: за кого лоялисты (прежний владелец) и первая проверка — сразу
+        p.mood.loyal_patron = old;
         if let Some(o) = old {
             self.diplomacy_on_capture(t, new_owner, o);
         }
         self.religion_on_capture(t, id, new_owner, old);
+        // Q18: лоялисты исчезают, когда провинция сменила владельца
+        self.rebels_dismiss_loyalists(id, old);
+        self.rebels.ensure_loyal(self.provinces.len());
+        self.rebels.loyal_next_ms[id as usize - 1] = 0;
         self.refresh(t);
         Ok(())
     }
@@ -1386,10 +1380,15 @@ impl SimWorld {
         self.refresh(t);
     }
 
-    /// Бунтовщики разгромлены (индекс в `rebels.armies`).
+    /// Бунтовщики разгромлены (индекс в `rebels.armies`): тело на карте уходит вместе с записью.
     pub fn kill_rebels(&mut self, t: &SimTables, index: usize) -> Option<RebelArmy> {
-        (index < self.rebels.armies.len())
-            .then(|| self.rebels.kill(&t.rebels, index, self.clock.game_ms))
+        (index < self.rebels.armies.len()).then(|| {
+            let a = self.rebels.kill(&t.rebels, index, self.clock.game_ms);
+            if let Some(id) = a.army {
+                self.armies.armies.remove(&id);
+            }
+            a
+        })
     }
 }
 

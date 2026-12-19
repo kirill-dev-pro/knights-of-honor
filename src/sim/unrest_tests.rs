@@ -6,7 +6,10 @@ use crate::data::politmap::ProvinceId;
 use crate::data::world::Period;
 
 use super::economy::SimConfig;
-use super::happiness::{DynastyEvent, RebelArmy, TaxRate, rebels_roll, revolt_risk, risk_pct};
+use super::happiness::{
+    DynastyEvent, Happiness, RebelArmy, TaxRate, rebels_roll, revolt_risk, revolt_risk_capped,
+    risk_pct,
+};
 use super::power::KpLoss;
 use super::rng::{SimRng, Stream};
 use super::tests::{high, kingdom, t, wd};
@@ -302,6 +305,7 @@ fn famous_rebels_factor_and_promotion() {
         squads: 3,
         loyalist: false,
         famous: false,
+        army: None,
     });
     let i = w.rebels.armies.len() - 1;
     assert!(!w.rebels_gain_experience(t, i, 799));
@@ -626,7 +630,8 @@ fn population_grows_one_per_100_seconds() {
 
 #[test]
 fn revolt_risk_is_signed_like_1_05() {
-    // Q23d: риск = −Σ факторов настроения, без потолков RR*
+    // Q23d: базовая формула риска = −Σ факторов настроения (чистая функция, потолки не читает);
+    // Q18: в мире риск считается с потолками `rconst RR*` (флаг `REVOLT_RISK_RCONST`)
     // кадр `124`: Бордо без налогов (настроение +5) — «Риск восстания. −5%», зелёный
     assert_eq!(revolt_risk(5), -5);
     // кадр `125`: обычный налог, пустой город — 0%
@@ -637,13 +642,41 @@ fn revolt_risk_is_signed_like_1_05() {
     // полосы и доли берут 0…100
     assert_eq!(risk_pct(-5), 0);
     assert_eq!(risk_pct(24), 24);
-    // мир: без налогов риск в Бордо отрицательный и равен −настроению
+    // Q18: потолки вклада — счастье ±10, Сила ±5, вера −3, культура −1, лоялисты −5
+    let r = &t().rebels;
+    let hap = |plunder: i64, power: i64, rel: i64| Happiness {
+        plunder,
+        power,
+        other_religion: rel,
+        ..Default::default()
+    };
+    // счастье за потолком ±10
+    assert_eq!(revolt_risk_capped(&hap(-40, 0, 0), r, false, false), 10);
+    assert_eq!(revolt_risk_capped(&hap(40, 0, 0), r, false, false), -10);
+    // Сила ±5 сверх счастья: недовольная Сила −15 → +5, разграбление −5 → +5
+    assert_eq!(revolt_risk_capped(&hap(-5, -15, 0), r, false, false), 10);
+    assert_eq!(revolt_risk_capped(&hap(0, 15, 0), r, false, false), -5);
+    // вера −3 (вместо −5 настроения), культура −1, лоялисты −5
+    assert_eq!(revolt_risk_capped(&hap(0, 0, -5), r, false, false), 3);
+    assert_eq!(revolt_risk_capped(&hap(0, 0, 0), r, true, false), 1);
+    assert_eq!(revolt_risk_capped(&hap(0, 0, 0), r, false, true), 5);
+    assert_eq!(revolt_risk_capped(&hap(0, 0, -5), r, true, true), 9);
+    // мир: без налогов риск в столице Англии отрицательный — капот ±10 и культура −1
     let t = t();
     let (mut w, e, cap) = england();
     w.set_tax_rate(t, e, TaxRate::None);
     let p = w.province(cap).unwrap();
+    let cult = p.culture.is_some()
+        && w.kingdoms[e].culture.is_some()
+        && p.culture != w.kingdoms[e].culture;
     assert!(p.risk < 0);
-    assert_eq!(p.risk, -p.happiness.total());
+    assert_eq!(
+        p.risk,
+        -(p.happiness
+            .total()
+            .clamp(r.rr_happiness_min, r.rr_happiness_max)
+            + cult as i64 * r.rr_dif_culture)
+    );
     // Q23d: «Аквитания 3 % = сборщик податей −3» — постройка с настроением −3 даёт +3 к риску
     let before = p.risk;
     let tc = t.b("taxcollector's office");

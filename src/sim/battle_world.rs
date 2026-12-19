@@ -1053,6 +1053,10 @@ impl SimWorld {
         {
             let e = self.edge(id);
             let mut pct = e.bonuses().attack_pct_in(self.battle_ctx(b, f, fa));
+            // Q18: звёздный бонус знаменитого мятежника (вместо навыков маршала)
+            if let Some(x) = self.armies.armies.get(&id) {
+                pct += x.attack_pct;
+            }
             if matches!(a.src, Src::Guard(_)) {
                 pct += e.guard_attack_pct;
             }

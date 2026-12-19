@@ -1027,6 +1027,7 @@ fn rebel_limits_province_kingdom_europe_and_pause() {
         squads: 3,
         loyalist: false,
         famous: false,
+        army: None,
     };
     assert!(l.can_spawn(r, 10, 7, false, 0));
     l.spawn(army(10));

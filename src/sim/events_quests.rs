@@ -23,11 +23,11 @@ use super::events::{
     JournalWhat, Outcome, Phase,
 };
 use super::events_rel::Pact;
-use super::happiness::{DynastyEvent, RebelArmy};
+use super::happiness::DynastyEvent;
 use super::power::{KP_MAX, KP_MIN};
 use super::rng::SimRng;
 use super::tables::{Faith, Profession, SimTables};
-use super::world::{SimEvent, SimWorld};
+use super::world::SimWorld;
 
 /// «Изгнанный рыцарь» — прославленный полководец: звёзды (`EXILED_STARS`).
 pub const EXILED_STARS: u8 = 2;
@@ -825,12 +825,12 @@ impl EventEngine {
                 match button {
                     0 => {
                         spend(w, p, ev.gold, 0);
-                        self.raise_rebels(w, r, k);
+                        self.raise_rebels(w, t, r, k);
                     }
                     1 => {
                         spend(w, p, 0, ev.piety);
                         if !self.independence(t, w, r, p, ev.rel) {
-                            self.raise_rebels(w, r, k);
+                            self.raise_rebels(w, t, r, k);
                         }
                     }
                     _ => add_power(t, w, p, -1),
@@ -955,19 +955,9 @@ impl EventEngine {
         w.dynasty_event(t, b, DynastyEvent::ChildMarried);
     }
 
-    fn raise_rebels(&mut self, w: &mut SimWorld, r: u16, k: usize) {
-        w.rebels.spawn(RebelArmy {
-            province: r,
-            kingdom: k,
-            squads: REVOLT_SQUADS,
-            loyalist: false,
-            famous: false,
-        });
-        w.events.push(SimEvent::RebelsRose {
-            province: r as _,
-            kingdom: k,
-            squads: REVOLT_SQUADS,
-        });
+    fn raise_rebels(&mut self, w: &mut SimWorld, t: &SimTables, r: u16, k: usize) {
+        // Q18: запись учёта + армия на карте (+ событие `RebelsRose`)
+        w.rebels_spawn(t, r, k, REVOLT_SQUADS, false, false);
     }
 
     /// `REVOLT_INDEPENDENCE`: провинция отходит безземельной державе (чья столица — она, иначе первой
@@ -995,7 +985,9 @@ impl EventEngine {
         }
         w.kingdoms[k].capital = Some(r as _);
         w.diplomacy.relations.add(p, k, rel);
-        w.diplomacy.relations.set_pact(p, k, Some(Pact::NonAggression));
+        w.diplomacy
+            .relations
+            .set_pact(p, k, Some(Pact::NonAggression));
         true
     }
 

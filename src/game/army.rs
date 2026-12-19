@@ -312,7 +312,10 @@ pub fn sync_armies(
         .map(|x| Want {
             id: x.id,
             camp: false,
-            kingdom: x.owner,
+            // Q18: лоялисты — знамя прежнего хозяина (его цвет), бунтовщики — серые
+            kingdom: x
+                .owner
+                .or_else(|| x.rebel.filter(|r| r.loyalist).and_then(|r| r.patron)),
             pos: strat_of(x.pos),
             dir: heading_dir(x.heading),
             squads: x.squads.len() + x.engines.len(),

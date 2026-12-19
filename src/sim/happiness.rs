@@ -166,6 +166,10 @@ pub struct ProvinceMood {
     pub converting: bool,
     /// Сколько ещё игровых мс действует `RRLoyalists` (30 мин после завоевания чужой провинции).
     pub loyalists_ms: u64,
+    /// За кого лоялисты (Q18): прежний владелец провинции — «старое королевство» правила ×8 и
+    /// «исчезают, когда провинцию вернули»; ставит [`SimWorld::conquer`].
+    #[serde(default)]
+    pub loyal_patron: Option<usize>,
 }
 
 /// 30 минут лоялистов после завоевания (комментарий `rconst RRLoyalists`).
@@ -251,6 +255,44 @@ pub fn revolt_risk(happiness: i64) -> i64 {
     -happiness
 }
 
+/// Риск с потолками `rconst RR*` (Q18, отчёт 540, mechanics §11.2, флаг `REVOLT_RISK_RCONST`):
+/// каждый вклад ограничен — **счастье ±10** (все факторы настроения, кроме веры и Силы),
+/// **Сила ±5**, **иная вера −3** (`RRDifReligion` — вместо −5 фактора настроения), **иная культура
+/// −1** (`RRDifCulture`; в настроении культуры нет), **лоялисты −5** (`RRLoyalists`, пока идёт
+/// 30-минутное окно после завоевания). Знаменитые бунтари и средства беспорядков входят в «счастье».
+///
+/// Ключи `RR*` — в соглашении настроения (отрицательный вклад повышает риск), риск = −Σ:
+///
+/// ```text
+/// factors = clamp(hap − вера − Сила, RRHappinessMinCap…RRHappinessMaxCap)
+///         + clamp(Сила, RRKPMinCap…RRKPMaxCap)
+///         + (вера != ) ? RRDifReligion : 0
+///         + (культура != ) ? RRDifCulture : 0
+///         + (лоялисты) ? RRLoyalists : 0
+/// risk = −factors
+/// ```
+pub fn revolt_risk_capped(
+    h: &Happiness,
+    r: &RebelConst,
+    culture_diff: bool,
+    loyalists: bool,
+) -> i64 {
+    // счастье без веры и Силы (они идут отдельными вкладиками)
+    let mood = h.total() - h.other_religion - h.power;
+    let mut factors = mood.clamp(r.rr_happiness_min, r.rr_happiness_max);
+    factors += h.power.clamp(r.rr_kp_min, r.rr_kp_max);
+    if h.other_religion != 0 {
+        factors += r.rr_dif_religion;
+    }
+    if culture_diff {
+        factors += r.rr_dif_culture;
+    }
+    if loyalists {
+        factors += r.rr_loyalists;
+    }
+    -factors
+}
+
 /// Бросок бунта за проверку (Q23d, exe `FUN_00678470`: `Random(0, 100) > риск` → нет): шанс
 /// (риск + 1)/101 при риске ≥ 1, при риске ≤ 0 — никогда.
 pub fn rebels_roll(rng: &mut SimRng, risk: i64) -> bool {
@@ -290,11 +332,20 @@ pub fn loyalist_squads(r: &RebelConst, pct: i64) -> Option<u32> {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RebelArmy {
     pub province: u16,
-    /// Государство, в котором бунт.
+    /// Государство, в котором бунт (лоялисты — завоевавший державой провинции).
     pub kingdom: usize,
     pub squads: u32,
     pub loyalist: bool,
     pub famous: bool,
+    /// Армия на карте (Q18, [`super::army::ArmyId`]); `None` — только запись учёта (головы нет).
+    #[serde(default)]
+    pub army: Option<super::army::ArmyId>,
+}
+
+/// Звёзды знаменитого мятежника: одна за `ExpNeededForLeavingKingdom` (800) опыта, не больше 10
+/// (иначе «исчезновение 50 − 5 × звёзды» уходит в минус; флаг `REBEL_STARS`).
+pub fn rebel_stars(xp: u32, need: u32) -> u32 {
+    (xp / need.max(1)).min(10)
 }
 
 /// Учёт бунтов по Европе с лимитами `rconst`.
@@ -307,6 +358,15 @@ pub struct RebelLedger {
     pub next_check_ms: Vec<u64>,
     /// Опыт армий (индекс = индекс в `armies`; Q5b, [`super::unrest`]).
     pub experience: Vec<u32>,
+    /// Q18: время следующей «мысли» бунтовщиков на карте (по армии).
+    #[serde(default)]
+    pub think_ms: std::collections::BTreeMap<super::army::ArmyId, u64>,
+    /// Q18: по провинциям — время следующей проверки лоялистов (0 — не заведена).
+    #[serde(default)]
+    pub loyal_next_ms: Vec<u64>,
+    /// Q18: выданные звёзды знаменитых (параллельно `experience`; за звезду — элита и бонус атаки).
+    #[serde(default)]
+    pub elite_stars: Vec<u8>,
 }
 
 impl RebelLedger {
@@ -322,6 +382,16 @@ impl RebelLedger {
             next_allowed_ms: vec![0; provinces],
             next_check_ms,
             experience: Vec::new(),
+            think_ms: Default::default(),
+            loyal_next_ms: vec![0; provinces],
+            elite_stars: Vec::new(),
+        }
+    }
+
+    /// Проверки лоялистов заведены (старое сохранение — пустой вектор).
+    pub fn ensure_loyal(&mut self, provinces: usize) {
+        if self.loyal_next_ms.len() < provinces {
+            self.loyal_next_ms.resize(provinces, 0);
         }
     }
 
@@ -369,10 +439,53 @@ impl RebelLedger {
         }
     }
 
+    /// Почему бунт не поднимается (для отладки и окна; `None` — можно).
+    pub fn spawn_block(
+        &self,
+        r: &RebelConst,
+        province: u16,
+        kingdom: usize,
+        loyalist: bool,
+        now_ms: u64,
+    ) -> Option<SpawnBlock> {
+        let pi = province as usize - 1;
+        if now_ms < self.next_allowed_ms[pi] {
+            return Some(SpawnBlock::Pause {
+                ready_ms: self.next_allowed_ms[pi],
+            });
+        }
+        if loyalist {
+            if self.in_province(province, true) >= r.max_loyalists_per_realm {
+                return Some(SpawnBlock::Province);
+            }
+            if self.in_europe(true, false) >= r.loyalists_max {
+                return Some(SpawnBlock::Europe);
+            }
+        } else {
+            if self.in_province(province, false) >= r.max_rebels_per_realm {
+                return Some(SpawnBlock::Province);
+            }
+            if self.in_kingdom(kingdom) >= r.max_rebels_per_kingdom {
+                return Some(SpawnBlock::Kingdom);
+            }
+            if self.in_europe(false, false) >= r.local_max {
+                return Some(SpawnBlock::Europe);
+            }
+        }
+        None
+    }
+
     pub fn spawn(&mut self, army: RebelArmy) {
         self.experience.resize(self.armies.len(), 0);
+        self.elite_stars.resize(self.armies.len(), 0);
         self.armies.push(army);
         self.experience.push(0);
+        self.elite_stars.push(0);
+    }
+
+    /// Индекс записи по армии на карте.
+    pub fn index_of_army(&self, id: super::army::ArmyId) -> Option<usize> {
+        self.armies.iter().position(|a| a.army == Some(id))
     }
 
     /// Армия разгромлена: следующая в этой провинции — не раньше `NextRebelsKillTime`.
@@ -381,12 +494,58 @@ impl RebelLedger {
         if index < self.experience.len() {
             self.experience.remove(index);
         }
+        if index < self.elite_stars.len() {
+            self.elite_stars.remove(index);
+        }
+        if let Some(id) = a.army {
+            self.think_ms.remove(&id);
+        }
         self.next_allowed_ms[a.province as usize - 1] = now_ms + r.next_rebels_kill_time;
         a
+    }
+
+    /// Разгром по армии на карте (`None` — записи нет).
+    pub fn kill_by_army(
+        &mut self,
+        r: &RebelConst,
+        id: super::army::ArmyId,
+        now_ms: u64,
+    ) -> Option<RebelArmy> {
+        let i = self.index_of_army(id)?;
+        Some(self.kill(r, i, now_ms))
+    }
+
+    /// Исчезла сама (бросок «исчезновения»): без паузы `NextRebelsKillTime`.
+    pub fn disappear(&mut self, index: usize) -> Option<RebelArmy> {
+        let a = self.armies.get(index)?;
+        if let Some(id) = a.army {
+            self.think_ms.remove(&id);
+        }
+        let a = self.armies.remove(index);
+        if index < self.experience.len() {
+            self.experience.remove(index);
+        }
+        if index < self.elite_stars.len() {
+            self.elite_stars.remove(index);
+        }
+        Some(a)
     }
 
     /// Знаменитых по Европе меньше лимита (20)?
     pub fn famous_slot_free(&self, r: &RebelConst) -> bool {
         self.armies.iter().filter(|a| a.famous).count() < r.famous_max as usize
     }
+}
+
+/// Почему бунт не поднимается сейчас ([`RebelLedger::spawn_block`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnBlock {
+    /// Пауза после разгрома (5 минут).
+    Pause { ready_ms: u64 },
+    /// Одна армия на провинцию.
+    Province,
+    /// Пять армий на королевство.
+    Kingdom,
+    /// Лимит Европы (50 местных / 50 лоялистских).
+    Europe,
 }

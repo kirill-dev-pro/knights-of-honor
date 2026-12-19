@@ -33,6 +33,9 @@
 //!   13 квестов, 16 unite, минимальные отношения (`docs/EVENTS.md`);
 //! * [`elections`], [`elections_world`] — выборы императора Q19: плановые (2 кандидата, 5 выборщиков, две
 //!   трети), заявка на титул (7 выборщиков, единогласие), формула голоса `Vote*` (`docs/SIM-ELECTIONS.md`);
+//! * [`rebels`] — бунтовщики и лоялисты Q18: армии из записей учёта, риск с потолками `rconst RR*`,
+//!   знаменитые мятежники (опыт → звёзды → элита → государство), лоялисты, грабёж зон, входы Q13
+//!   (`docs/REBELS.md`);
 //! * [`religion`], [`religion_world`] — вера Q12: обращение, ассимиляция, смена веры, папство и отлучение,
 //!   походы, автокефалия, джихад (`docs/SIM-RELIGION.md`);
 //! * [`spies`], [`spies_world`], [`spies_ai`] — миссии шпионов Q13: 20 миссий, поимка, пытка и выкуп по
@@ -70,6 +73,7 @@ pub mod knights_skills;
 pub mod knights_spies;
 pub mod knights_world;
 pub mod power;
+pub mod rebels;
 pub mod religion;
 pub mod religion_world;
 pub mod rng;
@@ -105,6 +109,8 @@ mod events_tests;
 mod family_tests;
 #[cfg(test)]
 mod knights_tests;
+#[cfg(test)]
+mod rebels_tests;
 #[cfg(test)]
 mod religion_tests;
 #[cfg(test)]
