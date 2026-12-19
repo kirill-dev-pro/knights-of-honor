@@ -481,7 +481,10 @@ pub fn fill(
                     240.0,
                     90.0,
                     200.0,
-                    ru("titles;king"),
+                    // титул по культуре: король, князь, султан, царь… (kingdoms_<эпоха>.ini, Q4)
+                    data.campaign
+                        .king_title_ru(session.period, &k.key)
+                        .map_or_else(|| ru("titles;king"), str::to_owned),
                     "arial_10",
                     STONE_DIM,
                     Align::Left,

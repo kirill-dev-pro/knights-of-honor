@@ -43,7 +43,7 @@ use super::treasury::{Treasury, inflation_pct};
 use super::zones::{Zone, grow, start_zones};
 
 /// Провинция в симуляции.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceState {
     pub id: ProvinceId,
     pub key: String,
@@ -52,7 +52,8 @@ pub struct ProvinceState {
     /// Вера жителей (`religion_override` провинции, иначе вера владельца на старте).
     pub faith: Faith,
     /// Семья культур (`culture_family`), `None` — нейтральна.
-    pub culture: Option<&'static str>,
+    #[serde(with = "super::save::culture")]
+    pub culture: Option<super::save::StaticStr>,
     pub town: Town,
     pub zones: Vec<Zone>,
     pub features: FeatureSet,
@@ -66,12 +67,13 @@ pub struct ProvinceState {
 }
 
 /// Государство в симуляции.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KingdomState {
     pub key: String,
     pub suzerain: Option<usize>,
     pub religion: ReligionState,
-    pub culture: Option<&'static str>,
+    #[serde(with = "super::save::culture")]
+    pub culture: Option<super::save::StaticStr>,
     pub capital: Option<ProvinceId>,
     pub provinces: Vec<ProvinceId>,
     pub treasury: Treasury,
@@ -156,7 +158,7 @@ pub enum ActionError {
 }
 
 /// Состояние кампании.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SimWorld {
     pub period: Period,
     pub seed: u64,
@@ -173,6 +175,8 @@ pub struct SimWorld {
     pub wars: BTreeSet<(usize, usize)>,
     pub trade_agreements: BTreeSet<(usize, usize)>,
     pub rebels: RebelLedger,
+    /// Не сохраняется: события такта забирает UI (`take_events`).
+    #[serde(skip)]
     pub events: Vec<SimEvent>,
 }
 

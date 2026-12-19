@@ -23,7 +23,7 @@ pub const ZONE_MAX_LEVEL: u8 = 3;
 /// Интерим: игровых мс на один уровень роста зоны при скорости 100 %.
 pub const ZONE_GROW_MS: u64 = 300_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ZoneKind {
     Village,
     Farm,
@@ -99,7 +99,7 @@ impl ZoneKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Zone {
     pub kind: ZoneKind,
     /// 1…3.

@@ -30,6 +30,7 @@ pub mod knights_spies;
 pub mod knights_world;
 pub mod power;
 pub mod rng;
+pub mod save;
 pub mod tables;
 pub mod town;
 pub mod treasury;
@@ -44,4 +45,5 @@ pub use world::{ActionError, SimEvent, SimWorld};
 #[cfg(test)]
 mod knights_tests;
 #[cfg(test)]
+mod save_tests;
 mod tests;

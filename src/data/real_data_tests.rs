@@ -240,9 +240,8 @@ fn royal_families_and_names() {
     let ger = s.kingdom("Germany").unwrap().family.as_ref().unwrap();
     assert_eq!(ger.king.as_ref().unwrap().name, "Frederick I Barbarossa");
     assert_eq!(ger.princes.len(), 2);
-    // Семья ищется по имени файла `kings/<государство>;<эпоха>.txt` без учёта регистра (как в Windows).
-    // Файлов 50/54/69, но часть названа иначе, чем государство (Muskovy, teuton knights, ukraine…):
-    // такие файлы движок по имени не найдёт, у государства семьи из данных нет.
+    // Семья: файл `kings/<имя>;<эпоха>.txt` с тем же именем (47/50/64), иначе другое написание той же
+    // эпохи или файл соседней эпохи (crate::data::campaign) — 50/55/68, пробелы только у безземельных.
     let fams: Vec<usize> = Period::ALL
         .iter()
         .map(|&p| {
@@ -253,7 +252,7 @@ fn royal_families_and_names() {
                 .count()
         })
         .collect();
-    assert_eq!(fams, vec![47, 50, 64]);
+    assert_eq!(fams, vec![50, 55, 68]);
     // словари: профессия cleric на диске RU 1.05 — «миссионер»
     assert_eq!(
         w.names.get("knight_professions", "cleric").unwrap().ru,
@@ -499,4 +498,104 @@ fn declension_covers_provinces_and_kingdoms() {
         d.expand("Придворные рыцари <KINGDOM:gen>", Some(&england.key), None),
         "Придворные рыцари Англии"
     );
+}
+
+// --- Q4: старт кампании — семьи по содержанию, титулы, сложность, список выбора ---
+
+#[test]
+fn families_cover_every_landed_kingdom() {
+    use crate::data::campaign::FamilySource;
+    let w = world();
+    let mut by_source = [[0usize; 4]; 3];
+    for p in Period::ALL {
+        let s = w.period(p);
+        for k in &s.kingdoms {
+            let slot = match k.family_source {
+                FamilySource::Exact => 0,
+                FamilySource::Alias(_) => 1,
+                FamilySource::OtherPeriod(..) => 2,
+                FamilySource::Gap => 3,
+            };
+            by_source[p.index()][slot] += 1;
+            assert_eq!(k.family.is_some(), k.family_source != FamilySource::Gap, "{}", k.key);
+            // пробел допустим только у безземельных
+            if k.family_source == FamilySource::Gap {
+                assert!(k.provinces.is_empty(), "{} {} без семьи", p.key(), k.key);
+            }
+        }
+    }
+    // точные / другое написание / соседняя эпоха / пробел
+    assert_eq!(by_source[0], [47, 1, 2, 0]);
+    assert_eq!(by_source[1], [50, 4, 1, 2]);
+    assert_eq!(by_source[2], [64, 2, 2, 1]);
+    let high = w.period(Period::High);
+    let fam = |s: &crate::data::world::PeriodSetup, key: &str| {
+        s.kingdom(key).unwrap().family.as_ref().unwrap().king.as_ref().unwrap().name.clone()
+    };
+    // по содержанию: Киев 1000 — файл ukraine (князь Ростислав), Тевтонский орден — teuton knights
+    assert_eq!(
+        high.kingdom("Kiev").unwrap().family_source,
+        FamilySource::Alias("ukraine")
+    );
+    assert!(fam(high, "Kiev").contains("Rostislav"));
+    assert_eq!(
+        high.kingdom("Teuton order").unwrap().family_source,
+        FamilySource::Alias("teuton knights")
+    );
+    assert_eq!(
+        w.period(Period::Early).kingdom("Suzdal").unwrap().family_source,
+        FamilySource::OtherPeriod(Period::Late, "suzdal")
+    );
+    for gap in ["Damask", "Syria"] {
+        assert_eq!(high.kingdom(gap).unwrap().family_source, FamilySource::Gap);
+    }
+}
+
+fn campaign() -> crate::data::campaign::CampaignData {
+    crate::data::campaign::CampaignData::from_json(&asset("data/campaign.json")).expect("campaign.json")
+}
+
+#[test]
+fn titles_descriptions_and_difficulty_labels() {
+    use crate::data::campaign::{StartDifficulty, playable};
+    let w = world();
+    let c = campaign();
+    // титулы по культуре: султан, император, царь, князь; по умолчанию — король
+    assert_eq!(c.king_title_ru(Period::High, "England"), Some("король"));
+    assert_eq!(c.king_title_ru(Period::High, "Muscovy"), Some("князь"));
+    let ru_titles: Vec<&str> = Period::ALL
+        .iter()
+        .flat_map(|&p| w.period(p).kingdoms.iter().map(move |k| (p, k)))
+        .filter_map(|(p, k)| c.king_title_ru(p, &k.key))
+        .collect();
+    for t in ["султан", "император", "царь", "халиф", "хан"] {
+        assert!(ru_titles.contains(&t), "нет титула {t}");
+    }
+    // у каждого государства каждой эпохи есть титулы
+    for p in Period::ALL {
+        for k in &w.period(p).kingdoms {
+            assert!(c.titles(p, &k.key).is_some(), "{} {}", p.key(), k.key);
+        }
+    }
+    assert!(c.description("England").unwrap().starts_with("Государство Англия"));
+    assert!(c.description("Epir").unwrap().starts_with("С падением"));
+    // diff_levels.ini: normal = 3,4
+    assert_eq!(c.difficulty(1), StartDifficulty::Hard);
+    assert_eq!(c.difficulty(2), StartDifficulty::Hard);
+    assert_eq!(c.difficulty(3), StartDifficulty::Normal);
+    assert_eq!(c.difficulty(4), StartDifficulty::Normal);
+    assert_eq!(c.difficulty(5), StartDifficulty::Easy);
+    let eng = w.period(Period::High).kingdom("England").unwrap();
+    assert_eq!(c.difficulty(eng.provinces.len()), StartDifficulty::Easy); // 8 провинций
+    assert_eq!(c.ru("mainwnd;main_single"), Some("Один игрок"));
+    assert_eq!(c.ru("singlewnd;europe"), Some("НОВАЯ КАМПАНИЯ"));
+    // список выбора: все с землёй, кроме Папства; кадр VM 19 — 53 строки в 1000, первая «Анатолия»
+    let high = w.period(Period::High);
+    let list = playable(high);
+    assert_eq!(list.len(), 53);
+    assert_eq!(high.kingdoms[list[0]].name.ru, "Анатолия");
+    assert_eq!(high.kingdoms[list[1]].name.ru, "Англия");
+    assert_eq!(high.kingdoms[*list.last().unwrap()].name.ru, "Эпир");
+    let n: Vec<usize> = Period::ALL.iter().map(|&p| playable(w.period(p)).len()).collect();
+    assert_eq!(n, vec![47, 53, 60]);
 }

@@ -31,7 +31,7 @@ pub enum SpeedKey {
     Normal,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SimClock {
     /// Игровое время от старта кампании, мс.
     pub game_ms: u64,

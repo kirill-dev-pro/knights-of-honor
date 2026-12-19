@@ -35,7 +35,7 @@ use super::tables::{HappinessConst, RebelConst, SimTables};
 pub const Q23A_CLERGY_PIETY: i64 = 1;
 
 /// Ставка налога (`Texts/ui/taxratedlg.ini`: notax / nortax / tyrtax; `econst Tax0/1/4`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum TaxRate {
     None,
     #[default]
@@ -63,7 +63,7 @@ impl TaxRate {
 }
 
 /// Значение, которое со временем возвращается к нулю на `step` каждые `period_ms`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Drift {
     pub value: i64,
     acc_ms: u64,
@@ -112,7 +112,7 @@ pub enum DynastyEvent {
 }
 
 /// Факторы уровня государства (действуют во всех его провинциях).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KingdomMood {
     pub war_exhaustion: Drift,
     war_acc_ms: u64,
@@ -152,7 +152,7 @@ impl KingdomMood {
 }
 
 /// Факторы уровня провинции.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceMood {
     pub plunder: Drift,
     pub battles: Drift,
@@ -179,7 +179,7 @@ impl ProvinceMood {
 }
 
 /// Разбивка настроения провинции — строки окна «Настроение» (`Texts/economy/happiness.ini`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Happiness {
     pub war_exhaustion: i64,
     pub plunder: i64,
@@ -272,7 +272,7 @@ pub fn loyalist_squads(r: &RebelConst, pct: i64) -> Option<u32> {
 }
 
 /// Армия бунтовщиков (абстрактно: армии на карте — M5/Q18).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RebelArmy {
     pub province: u16,
     /// Государство, в котором бунт.
@@ -283,7 +283,7 @@ pub struct RebelArmy {
 }
 
 /// Учёт бунтов по Европе с лимитами `rconst`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RebelLedger {
     pub armies: Vec<RebelArmy>,
     /// По провинциям (индекс = id − 1): раньше этого игрового времени новых бунтовщиков нет.

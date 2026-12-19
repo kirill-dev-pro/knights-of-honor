@@ -1,6 +1,7 @@
 //! Данные игры: декодеры форматов и загрузчики таблиц. Без Bevy — тестируются headless.
 
 pub mod bft;
+pub mod campaign;
 pub mod declension;
 pub mod defs;
 pub mod politmap;

@@ -26,14 +26,14 @@ pub const INSTANT_BUILD_GOLD_PER_WORKER: i64 = 30;
 /// Население хранится в тысячных долях человека (рост за такт дробный).
 pub const POP_SCALE: i64 = 1000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Construction {
     pub building: BuildingId,
     /// Вложено молотов.
     pub progress: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Town {
     /// 0 — города нет (не бывает на старте), 1…12.
     pub level: u32,

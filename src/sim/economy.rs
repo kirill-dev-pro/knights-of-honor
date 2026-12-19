@@ -30,7 +30,7 @@ use super::town::{Town, base_max_pop};
 use super::zones::{Zone, ZoneKind, count_for, count_kind};
 
 /// Настройки ядра: всё, что не записано в данных и ждёт калибровки Q23b, переключается здесь.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SimConfig {
     /// Длина экономического такта, игровые мс (Q23b: 5870; PLAN: 5000).
     pub tick_ms: u64,
@@ -49,6 +49,7 @@ pub struct SimConfig {
     pub clergy_base_piety: i64,
     /// Провинция престола православной церкви (Константинополь = `Thrace`): её владелец получает
     /// `OrthodoxHQTotalIncPerc` % базы подчинённых церквей (флаг `ORTHODOX_HQ`).
+    #[serde(skip, default = "super::save::orthodox_hq")]
     pub orthodox_hq_province: &'static str,
 }
 
@@ -69,7 +70,7 @@ impl Default for SimConfig {
 }
 
 /// Книга благочестия (кадр Q23a `43`: Церкви, Соборы, Монастыри, Города, Священнослужители, Религия %).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PietyBook {
     pub churches: i64,
     pub cathedrals: i64,
@@ -97,7 +98,7 @@ impl PietyBook {
 }
 
 /// Выход провинции за такт.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceOutput {
     /// gold → «Дань с городов», food → склад, workers → стройка, piety/books → казна.
     pub yield_: Yield,
@@ -312,7 +313,7 @@ pub fn province_output(
 }
 
 /// Книга баланса державы за такт (строки F6).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Balance {
     pub taxes: i64,
     pub town_tributes: i64,

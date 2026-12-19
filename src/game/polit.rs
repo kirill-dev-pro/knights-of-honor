@@ -12,6 +12,7 @@ use bevy::shader::ShaderRef;
 use bevy::sprite::Anchor;
 use bevy::sprite_render::{Material2d, MeshMaterial2d};
 
+use super::campaign::PeriodBound;
 use super::load::{GameData, PolitFilter, Politmap, Session};
 use super::map::{Hovered, MapCam, MapRoot, POLITMAP_SIZE};
 use super::text::BitmapText;
@@ -38,7 +39,7 @@ pub struct PolitMaterial {
 pub struct PolitParams {
     /// x: раскраска по владельцам, y: туман, z: штриховка вассалов, w: время.
     pub flags: Vec4,
-    /// xy: размер карты в текселях, z: зум.
+    /// xy: размер карты в текселях, z: зум, w: 1 — карта экрана выбора державы (Q4, `start.rs`).
     pub view: Vec4,
 }
 
@@ -194,14 +195,15 @@ pub fn update_polit_layer(
     }
 }
 
-/// Гербы государств на столицах (и у всех замков при приближении), подписи государств и провинций.
-pub fn spawn_markers(
-    mut commands: Commands,
-    data: Res<GameData>,
-    pm: Res<Politmap>,
-    session: Res<Session>,
-    assets: Res<AssetServer>,
-    root: Single<Entity, With<MapRoot>>,
+/// Гербы государств на столицах (и у всех замков при приближении), подписи государств и провинций —
+/// для эпохи партии; ставит `campaign` при старте (метка [`PeriodBound`]: при смене партии снимаются).
+pub fn spawn_period_markers(
+    commands: &mut Commands,
+    data: &GameData,
+    pm: &Politmap,
+    period: crate::data::world::Period,
+    assets: &AssetServer,
+    root: Entity,
 ) {
     let atlas_img: Handle<Image> = assets
         .load_builder()
@@ -209,7 +211,7 @@ pub fn spawn_markers(
         .load("ui/shields_small.png");
     let w = &data.world;
     let grid = w.shield_atlas.small;
-    let setup = w.period(session.period);
+    let setup = w.period(period);
     let cell = Vec2::new(grid.cell[0] as f32, grid.cell[1] as f32);
     for p in &w.provinces {
         let Some(ki) = setup.owner_index(p.id) else {
@@ -217,7 +219,7 @@ pub fn spawn_markers(
         };
         let k = &setup.kingdoms[ki];
         let capital = k.capital == Some(p.id);
-        let at = map_local(castle_px(&pm, p.castle_pt));
+        let at = map_local(castle_px(pm, p.castle_pt));
         let (col, row) = (k.shield as u32 % grid.cols, k.shield as u32 / grid.cols);
         let rect = Rect::new(
             col as f32 * cell.x,
@@ -226,7 +228,8 @@ pub fn spawn_markers(
             (row + 1) as f32 * cell.y,
         );
         commands.spawn((
-            ChildOf(*root),
+            ChildOf(root),
+            PeriodBound,
             MapMarker {
                 min_zoom: if capital { 0.0 } else { 1.6 },
             },
@@ -245,7 +248,8 @@ pub fn spawn_markers(
             (p.name.ru.clone(), "polit_realm", 1.2, 2.0)
         };
         commands.spawn((
-            ChildOf(*root),
+            ChildOf(root),
+            PeriodBound,
             MapMarker { min_zoom },
             BitmapText::new(text, font)
                 .color(Color::BLACK)
@@ -254,6 +258,10 @@ pub fn spawn_markers(
             Transform::from_translation((at - Vec2::new(0.0, dy)).extend(1.5)),
         ));
     }
+}
+
+/// Подпись провинции под курсором (одна на всё время).
+pub fn spawn_hover_name(mut commands: Commands, root: Single<Entity, With<MapRoot>>) {
     commands.spawn((
         ChildOf(*root),
         HoverName,

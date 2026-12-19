@@ -12,7 +12,7 @@
 
 use super::tables::SimTables;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Treasury {
     pub gold: i64,
     pub piety: i64,

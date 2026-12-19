@@ -70,7 +70,7 @@ fn err<T>(s: impl Into<String>) -> Result<T, TableError> {
 
 /// Выход за экономический такт (или цена). Буквы дефов: `g` золото, `f` еда, `s` рабочие («молоты»),
 /// `a` благочестие, `w` книги. Слава (`m`) в экономике 1.05 не участвует.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Yield {
     pub gold: i64,
     pub food: i64,
@@ -229,7 +229,7 @@ impl Feature {
 }
 
 /// Набор особенностей провинции (биты [`Feature`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct FeatureSet(pub u8);
 
 impl FeatureSet {
@@ -254,7 +254,7 @@ impl FeatureSet {
 }
 
 /// Вера (id в `realms_religion.ini`/`kingdoms_*.ini`: 0 orthodox, 1 catholic, 2 muslim, 3 pagan).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Faith {
     Catholic,
     Orthodox,
@@ -284,7 +284,7 @@ impl Faith {
 }
 
 /// Состояние веры государства — ключ `religion/modifiers.in2`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ReligionState {
     Catholic,
     CatholicExcommunicated,
@@ -505,7 +505,7 @@ pub struct GoodDef {
 }
 
 /// Набор товаров королевства — флажки «есть / нет» (биты [`GoodId`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct GoodSet(pub u32);
 
 impl GoodSet {
@@ -580,7 +580,7 @@ impl Advantage {
 }
 
 /// Набор действующих преимуществ (биты [`Advantage`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct AdvantageSet(pub u16);
 
 impl AdvantageSet {
@@ -615,7 +615,7 @@ pub struct AdvantageDef {
 // ---------------------------------------------------------------------------------------------
 
 /// Профессии рыцарей (`Defs/Knights/menu.in2`; id в `econst`: Marshal, Trader, Cleric, Farmer, Builder, Spy).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Profession {
     Marshal,
     Merchant,
@@ -809,7 +809,7 @@ impl KingEconomy {
 }
 
 /// Уровень сложности (`difficulty.in2`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Difficulty {
     Easy,
     Normal,

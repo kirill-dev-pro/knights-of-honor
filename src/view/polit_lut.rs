@@ -149,6 +149,7 @@ mod tests {
             ornament: 0,
             shield: 0,
             family: None,
+            family_source: Default::default(),
         }
     }
 

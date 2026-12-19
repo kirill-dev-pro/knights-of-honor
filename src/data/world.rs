@@ -15,8 +15,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
+use super::campaign::{FamilySource, resolve_family};
 use super::politmap::ProvinceId;
 
 /// Число провинций (`realms.ini`: `count = 169`, из них 168 настоящих, id 1…168).
@@ -40,7 +41,7 @@ impl LocalName {
 }
 
 /// Эпоха старта.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Period {
     /// Ключ `800`: Раннее Средневековье (≈1000 г.), RU «Темные века».
     Early,
@@ -154,6 +155,8 @@ pub struct Kingdom {
     /// Ячейка атласов `ui/shields_{big,small}.png`.
     pub shield: usize,
     pub family: Option<RoyalFamily>,
+    /// Откуда семья: файлы `kings/` названы не всегда как государства (`crate::data::campaign`).
+    pub family_source: FamilySource,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -468,7 +471,6 @@ impl WorldData {
                 .get(period.key())
                 .map(|v| v.iter().map(|a| (a.name.to_ascii_lowercase(), a)).collect())
                 .unwrap_or_default();
-            let fams = kings.periods.get(period.key());
             let mut kingdoms = Vec::with_capacity(raw.kingdoms.len());
             for k in &raw.kingdoms {
                 let a = arms.get(&k.name.to_ascii_lowercase()).ok_or_else(|| {
@@ -478,6 +480,7 @@ impl WorldData {
                     .get("kingdoms", &k.name)
                     .map(|n| n.en.clone())
                     .unwrap_or_else(|| k.name.clone());
+                let (family, family_source) = resolve_family(&kings.periods, period, &k.name);
                 kingdoms.push(Kingdom {
                     id: k.id,
                     key: k.name.clone(),
@@ -497,7 +500,8 @@ impl WorldData {
                     color2: a.color2,
                     ornament: a.ornament,
                     shield: a.shield,
-                    family: fams.and_then(|f| f.get(&k.name.to_ascii_lowercase()).cloned()),
+                    family,
+                    family_source,
                 });
             }
             for (vassal, lord) in &raw.vassals {

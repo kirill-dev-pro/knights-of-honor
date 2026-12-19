@@ -2,13 +2,16 @@
 
 pub mod army;
 pub mod assets;
+pub mod campaign;
 pub mod court;
+pub mod front;
 pub mod hud;
 pub mod load;
 pub mod map;
 pub mod polit;
 pub mod screen;
 pub mod sim;
+pub mod start;
 pub mod strat;
 pub mod text;
 pub mod town;
@@ -31,6 +34,8 @@ impl Plugin for KohPlugin {
             .add_plugins((sim::SimPlugin, town::TownPlugin))
             // двор (Q9)
             .add_plugins(court::CourtPlugin)
+            // старт кампании, меню, сохранения (Q4)
+            .add_plugins((front::FrontPlugin, campaign::CampaignPlugin))
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::GroundMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::TreesMaterial>::default())
@@ -55,10 +60,10 @@ impl Plugin for KohPlugin {
                     screen::fit_viewport,
                     hud::build_hud_mask,
                     load::finish_loading,
-                    (polit::spawn_polit_layer, polit::spawn_markers, ui::spawn_ui)
+                    (polit::spawn_polit_layer, polit::spawn_hover_name, ui::spawn_ui)
                         .run_if(resource_added::<load::GameData>),
                     strat::strat_loading,
-                    army::spawn_armies.run_if(resource_added::<strat::StratWorld>),
+                    army::spawn_armies.run_if(campaign::armies_due),
                     ui::update_pointer,
                     ui::hotkeys,
                     ui::ui_clicks,

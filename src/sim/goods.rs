@@ -17,13 +17,13 @@ use super::court::KnightId;
 use super::tables::{Advantage, AdvantageSet, GoodId, GoodSet, SimTables};
 
 /// Режим торговца: возит золото или ввозит один товар партнёра (не то и другое сразу).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TradeMode {
     Gold,
     Import(GoodId),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TradeRoute {
     /// Индекс государства-партнёра.
     pub partner: usize,
@@ -32,7 +32,7 @@ pub struct TradeRoute {
 }
 
 /// Заказ заморского товара через адмиралтейство провинции.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExoticImport {
     pub good: GoodId,
     pub province: u16,
@@ -47,7 +47,7 @@ impl ExoticImport {
 }
 
 /// Модель содержания заморских товаров.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ExoticUpkeepModel {
     /// `UpkeepExotic` × число товаров (бриф Q5, разбор).
     #[default]

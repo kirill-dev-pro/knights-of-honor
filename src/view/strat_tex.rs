@@ -323,6 +323,7 @@ mod tests {
             ornament: 0,
             shield: 0,
             family: None,
+            family_source: Default::default(),
         };
         let mut owner = vec![None; 256];
         owner[34] = Some(0);

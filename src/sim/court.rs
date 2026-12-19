@@ -26,7 +26,7 @@ pub const COURT_SLOTS: usize = 9;
 pub type Portrait = u16;
 
 /// Особый статус рыцаря поверх профессии (`menu.in2`: pope, patriarch, crusader).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Special {
     #[default]
     None,
@@ -39,7 +39,7 @@ pub enum Special {
 }
 
 /// Кто из королевской семьи служит при дворе (бесплатно; отзывается и назначается заново с опытом).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum RoyalRole {
     King,
     /// Принц № 0…2 (Q10).
@@ -47,7 +47,7 @@ pub enum RoyalRole {
 }
 
 /// Где рыцарь сейчас. Наместничество и торговый путь хранятся у провинции и у пути, не здесь.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Task {
     #[default]
     Court,
@@ -59,7 +59,7 @@ pub enum Task {
     Imprisoned { by: usize },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Knight {
     pub profession: Profession,
     /// Звёзды образования 0…5 (наместники, купцы, шпионы, клирики). У маршала — 0: его рост —
@@ -141,7 +141,7 @@ impl Knight {
 }
 
 /// Чужой рыцарь в нашей тюрьме (занимает место двора).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Prisoner {
     /// Каким его видим: имя, профессия, звёзды (у пойманного шпиона — его личина).
     pub knight: Knight,
@@ -156,14 +156,14 @@ pub struct Prisoner {
 }
 
 /// Чужой шпион, который ждёт найма при нашем дворе (нам не виден).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Infiltrator {
     pub kingdom: usize,
     pub knight: KnightId,
     pub since_ms: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Court {
     pub knights: BTreeMap<KnightId, Knight>,
     next_id: KnightId,

@@ -9,13 +9,14 @@ use bevy::prelude::*;
 
 use super::assets::RawBytes;
 use super::text::{FONT_KEYS, Fonts};
+use crate::data::campaign::CampaignData;
 use crate::data::declension::Declension;
 use crate::data::politmap::{PoliticalMap, ProvinceId};
 use crate::data::screens::WindowLayout;
 use crate::data::world::{Period, PeriodSetup, WorldData, WorldSources};
 
 /// `web/assets/data/*.json`.
-pub const DATA_FILES: [&str; 8] = [
+pub const DATA_FILES: [&str; 9] = [
     "kingdoms_provinces",
     "names_en_ru",
     "buildings",
@@ -24,6 +25,7 @@ pub const DATA_FILES: [&str; 8] = [
     "kings",
     "ui_texts",
     "declension",
+    "campaign",
 ];
 
 /// `web/assets/ui/screens/*.in2` (копии `Defs/Screens/**` под короткими именами, см. prepare_assets.py).
@@ -62,6 +64,8 @@ pub struct GameData {
     pub layouts: HashMap<String, WindowLayout>,
     /// Падежи названий для `<KINGDOM:gen>` и т. п.
     pub declension: Declension,
+    /// Старт кампании (Q4): титулы, описания государств, строки меню, порог сложности.
+    pub campaign: CampaignData,
 }
 
 impl GameData {
@@ -275,6 +279,7 @@ fn build(
             world,
             layouts,
             declension: Declension::from_json(json("declension")?)?,
+            campaign: CampaignData::from_json(json("campaign")?)?,
         },
         fonts,
     ))

@@ -21,7 +21,7 @@ use super::rng::{SimRng, Stream};
 use super::tables::{Profession, SimTables};
 
 /// 23 навыка маршала (`Defs/Knights/skills.in2`), в порядке файла.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Skill {
     Leadership,
     Dread,

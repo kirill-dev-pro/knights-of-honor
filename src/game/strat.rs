@@ -31,7 +31,12 @@ use super::map::{Hovered, MapCam, MapRoot, POLITMAP_SIZE};
 use super::polit::MapMarker;
 use super::screen::ScreenFit;
 use super::text::{Align, BitmapText};
+use super::campaign::PeriodBound;
+use crate::data::politmap::ProvinceId;
 use crate::data::strat::StratDefs;
+use crate::data::world::{Period, PeriodSetup};
+use crate::sim::SimWorld;
+use crate::sim::zones::ZoneKind;
 use crate::data::worldmap::{CELLS, VERTS, WORLD_FILES, WorldGrids};
 use crate::view::MapView;
 use crate::view::raster::{Rgba, ramps_from};
@@ -179,6 +184,11 @@ pub struct KingdomArt {
     pub army_layout: Option<Handle<TextureAtlasLayout>>,
     /// Лист армии (RGBA и карта W) и рампы `colorization` — на CPU для перекраски новых армий.
     pub army_sheets: Option<(Rgba, Rgba)>,
+    /// Лист флагов (RGBA и карта W) — на CPU для перекраски при старте партии (Q4).
+    pub flag_sheets: Option<(Rgba, Rgba)>,
+    /// Атласы городов и зон (для расстановки при старте партии).
+    pub towns_img: Handle<Image>,
+    pub zones_img: Handle<Image>,
     pub ramps: Vec<Vec<[u8; 3]>>,
 }
 
@@ -514,71 +524,10 @@ pub fn strat_loading(
         ));
     }
 
-    // --- зоны: деревни, фермы, монастыри, гавани, лес, каменоломни, литейные
-    let era = session.period.key();
-    let dev = defs.devlevels.get(era).cloned();
-    let zones_img = handle(&defs.zones_atlas);
-    let religion_of = |pid: u8| -> String {
-        let p = data.world.province(pid);
-        p.and_then(|p| p.religion.clone())
-            .or_else(|| setup.owner_of(pid).map(|k| k.religion.clone()))
-            .unwrap_or_else(|| "catholic".into())
-    };
-    for (i, z) in defs.zone_list.iter().enumerate() {
-        let level = dev.as_ref().map_or(0, |d| zone_level(i as u32, d));
-        let Some((_, s)) = defs.zone(zone_culture(&religion_of(z.3)), &z.0, level) else {
-            continue;
-        };
-        let at = world_to_strat(Vec2::new(z.1 as f32, z.2 as f32));
-        commands.spawn((
-            ChildOf(root),
-            atlas_sprite(&zones_img, s.rect),
-            anchor(s.origin, s.rect),
-            Transform::from_translation(strat_local(at).extend(Z_OBJECT + depth(at) * Z_DEPTH)),
-        ));
-    }
-
-    // --- перекраска флагов и армий в цвета государств
+    // --- раскладки атласов флагов и армий (перекраска в цвета государств — `recolor_flags`, при старте
+    // партии: индексы государств у каждой эпохи свои)
     let mut art = KingdomArt::default();
     let fl = &defs.flags;
-    let castle_row = (
-        fl.castle.y,
-        fl.castle.frame[0],
-        fl.castle.frame[1] * fl.castle.frames,
-        fl.castle.count,
-    );
-    let army_row = (
-        fl.army.y,
-        fl.army.frame[0],
-        fl.army.frame[1] * fl.army.frames,
-        fl.army.count,
-    );
-    for (ki, k) in setup.kingdoms.iter().enumerate() {
-        if k.provinces.is_empty() {
-            continue;
-        }
-        let castle = kingdom_flag(
-            &flags_rgba.0,
-            &flags_rgba.1,
-            castle_row,
-            &ramps,
-            k.color1,
-            k.color2,
-            k.ornament,
-        );
-        let banner = kingdom_flag(
-            &flags_rgba.0,
-            &flags_rgba.1,
-            army_row,
-            &ramps,
-            k.color1,
-            k.color2,
-            k.ornament,
-        );
-        art.castle_flags
-            .insert(ki, images.add(sprite_image(castle)));
-        art.army_flags.insert(ki, images.add(sprite_image(banner)));
-    }
     let flag_layout = layouts.add(TextureAtlasLayout::from_grid(
         UVec2::new(fl.castle.frame[0], fl.castle.frame[1]),
         1,
@@ -602,63 +551,6 @@ pub fn strat_loading(
         None,
         None,
     )));
-
-    // --- города, флаги на башнях, подписи
-    let towns_img = handle(&defs.towns_atlas);
-    for p in &data.world.provinces {
-        let at = world_to_strat(castle_world(p.castle_pt));
-        let culture = castle_culture(&religion_of(p.id));
-        let level = dev.as_ref().map_or(0, |d| town_level(p.id as u32, d));
-        let Some(t) = defs.town(culture, level) else {
-            continue;
-        };
-        let z = Z_OBJECT + depth(at) * Z_DEPTH;
-        commands.spawn((
-            ChildOf(root),
-            atlas_sprite(&towns_img, t.rect),
-            anchor(t.origin, t.rect),
-            Transform::from_translation(strat_local(at).extend(z)),
-        ));
-        if let Some(ki) = setup.owner_index(p.id)
-            && let Some(img) = art.castle_flags.get(&ki)
-        {
-            for (fi, f) in t.flags.iter().enumerate() {
-                let fat = at + Vec2::new(f[0] as f32, f[1] as f32);
-                commands.spawn((
-                    ChildOf(root),
-                    Sprite::from_atlas_image(
-                        img.clone(),
-                        TextureAtlas {
-                            layout: flag_layout.clone(),
-                            index: 0,
-                        },
-                    ),
-                    anchor(
-                        fl.castle.origin,
-                        [0, 0, fl.castle.frame[0], fl.castle.frame[1]],
-                    ),
-                    FrameAnim {
-                        frames: fl.castle.frames as usize,
-                        fps: FLAG_FPS,
-                        phase: (p.id as f32 * 0.37 + fi as f32 * 0.21).fract(),
-                    },
-                    Transform::from_translation(strat_local(fat).extend(z + 0.0001)),
-                ));
-            }
-        }
-        let title = at + Vec2::new(t.title[0] as f32, t.title[1] as f32);
-        commands.spawn((
-            ChildOf(root),
-            MapMarker {
-                min_zoom: LABEL_MIN_ZOOM,
-            },
-            BitmapText::new(p.name.ru.clone(), "tooltips")
-                .color(LABEL_COLOR)
-                .shadow(LABEL_SHADOW)
-                .align(Align::Center),
-            Transform::from_translation(strat_local(title).extend(Z_LABEL)),
-        ));
-    }
 
     // --- облака вокруг стартового вида
     let clouds_img = handle(&defs.clouds_atlas);
@@ -694,16 +586,17 @@ pub fn strat_loading(
     session.political = false;
 
     info!(
-        "стратегическая карта готова: мир {}×{} клеток, текстур земли {}, объектов {}, зон {}, городов {} ({} мс)",
+        "стратегическая карта готова: мир {}×{} клеток, текстур земли {}, объектов {} ({} мс)",
         CELLS,
         CELLS,
         defs.terrain.len(),
         defs.objects.len(),
-        defs.zone_list.len(),
-        data.world.provinces.len(),
         started.elapsed().as_millis()
     );
     art.army_sheets = Some(army_rgba);
+    art.flag_sheets = Some(flags_rgba);
+    art.towns_img = handle(&defs.towns_atlas);
+    art.zones_img = handle(&defs.zones_atlas);
     art.ramps = ramps;
     commands.insert_resource(art);
     commands.insert_resource(StratLayer {
@@ -713,6 +606,191 @@ pub fn strat_loading(
     });
     commands.insert_resource(StratWorld { grids, defs });
     commands.remove_resource::<StratPending>();
+}
+
+/// Перекраска флагов замков и знамён армий в цвета государств эпохи. Индексы государств у каждой эпохи
+/// свои, поэтому при старте партии кэш фигур армий тоже сбрасывается.
+pub fn recolor_flags(
+    art: &mut KingdomArt,
+    defs: &StratDefs,
+    setup: &PeriodSetup,
+    images: &mut Assets<Image>,
+) {
+    for h in art
+        .castle_flags
+        .drain()
+        .chain(art.army_flags.drain())
+        .chain(art.armies.drain())
+        .map(|(_, h)| h)
+    {
+        images.remove(&h);
+    }
+    let Some((rgba, w)) = art.flag_sheets.as_ref() else {
+        return;
+    };
+    let fl = &defs.flags;
+    let castle_row = (
+        fl.castle.y,
+        fl.castle.frame[0],
+        fl.castle.frame[1] * fl.castle.frames,
+        fl.castle.count,
+    );
+    let army_row = (
+        fl.army.y,
+        fl.army.frame[0],
+        fl.army.frame[1] * fl.army.frames,
+        fl.army.count,
+    );
+    for (ki, k) in setup.kingdoms.iter().enumerate() {
+        if k.provinces.is_empty() {
+            continue;
+        }
+        let castle = kingdom_flag(rgba, w, castle_row, &art.ramps, k.color1, k.color2, k.ornament);
+        let banner = kingdom_flag(rgba, w, army_row, &art.ramps, k.color1, k.color2, k.ornament);
+        art.castle_flags
+            .insert(ki, images.add(sprite_image(castle)));
+        art.army_flags.insert(ki, images.add(sprite_image(banner)));
+    }
+}
+
+/// Город провинции на стратегической карте: где подпись (страт-px) — для ряда фигурок населения.
+pub struct TownSite {
+    pub province: ProvinceId,
+    pub title: Vec2,
+    pub z: f32,
+}
+
+/// Зоны, города, флаги на башнях и подписи провинций эпохи — с уровнями из партии (Q4): город —
+/// `Town::level` 1…12 → спрайт `castle_<культура>_<уровень−1>`, зона — `Zone::level` 1…3 → спрайт
+/// уровня 0…2; зоны `zones.ini` сопоставляются с зонами ядра по провинции и типу в порядке файла.
+/// Без мира (`None`) — прежняя заглушка Q3b по долям `devlevels.ini`. Всё помечено [`PeriodBound`].
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_period_objects(
+    commands: &mut Commands,
+    root: Entity,
+    data: &GameData,
+    period: Period,
+    world: Option<&SimWorld>,
+    defs: &StratDefs,
+    art: &KingdomArt,
+) -> Vec<TownSite> {
+    let setup = data.world.period(period);
+    let dev = defs.devlevels.get(period.key()).cloned();
+    let owner_of = |pid: ProvinceId| -> Option<usize> {
+        match world {
+            Some(w) => w.provinces.get(pid as usize - 1).and_then(|p| p.owner),
+            None => setup.owner_index(pid),
+        }
+    };
+    let religion_of = |pid: ProvinceId| -> String {
+        let p = data.world.province(pid);
+        p.and_then(|p| p.religion.clone())
+            .or_else(|| owner_of(pid).map(|k| setup.kingdoms[k].religion.clone()))
+            .unwrap_or_else(|| "catholic".into())
+    };
+
+    // --- зоны: деревни, фермы, монастыри, гавани, лес, каменоломни, литейные
+    let mut seen: HashMap<(ProvinceId, ZoneKind), usize> = HashMap::new();
+    for (i, z) in defs.zone_list.iter().enumerate() {
+        let kind = ZoneKind::from_key(z.0.split("_zone").next().unwrap_or_default());
+        let sim_level = world.zip(kind).and_then(|(w, kind)| {
+            let n = seen.entry((z.3, kind)).or_insert(0);
+            *n += 1;
+            w.provinces
+                .get(z.3 as usize - 1)?
+                .zones
+                .iter()
+                .filter(|sz| sz.kind == kind)
+                .nth(*n - 1)
+                .map(|sz| sz.level.saturating_sub(1).min(2))
+        });
+        let level = sim_level
+            .or_else(|| dev.as_ref().map(|d| zone_level(i as u32, d)))
+            .unwrap_or(0);
+        let Some((_, s)) = defs.zone(zone_culture(&religion_of(z.3)), &z.0, level) else {
+            continue;
+        };
+        let at = world_to_strat(Vec2::new(z.1 as f32, z.2 as f32));
+        commands.spawn((
+            ChildOf(root),
+            PeriodBound,
+            atlas_sprite(&art.zones_img, s.rect),
+            anchor(s.origin, s.rect),
+            Transform::from_translation(strat_local(at).extend(Z_OBJECT + depth(at) * Z_DEPTH)),
+        ));
+    }
+
+    // --- города, флаги на башнях, подписи
+    let fl = &defs.flags;
+    let mut sites = Vec::new();
+    for p in &data.world.provinces {
+        let at = world_to_strat(castle_world(p.castle_pt));
+        let culture = castle_culture(&religion_of(p.id));
+        let level = world
+            .and_then(|w| w.provinces.get(p.id as usize - 1))
+            .map(|sp| sp.town.level.saturating_sub(1).min(11) as u8)
+            .or_else(|| dev.as_ref().map(|d| town_level(p.id as u32, d)))
+            .unwrap_or(0);
+        let Some(t) = defs.town(culture, level) else {
+            continue;
+        };
+        let z = Z_OBJECT + depth(at) * Z_DEPTH;
+        commands.spawn((
+            ChildOf(root),
+            PeriodBound,
+            atlas_sprite(&art.towns_img, t.rect),
+            anchor(t.origin, t.rect),
+            Transform::from_translation(strat_local(at).extend(z)),
+        ));
+        if let Some(ki) = owner_of(p.id)
+            && let Some(img) = art.castle_flags.get(&ki)
+            && let Some(layout) = art.flag_layout.clone()
+        {
+            for (fi, f) in t.flags.iter().enumerate() {
+                let fat = at + Vec2::new(f[0] as f32, f[1] as f32);
+                commands.spawn((
+                    ChildOf(root),
+                    PeriodBound,
+                    Sprite::from_atlas_image(
+                        img.clone(),
+                        TextureAtlas {
+                            layout: layout.clone(),
+                            index: 0,
+                        },
+                    ),
+                    anchor(
+                        fl.castle.origin,
+                        [0, 0, fl.castle.frame[0], fl.castle.frame[1]],
+                    ),
+                    FrameAnim {
+                        frames: fl.castle.frames as usize,
+                        fps: FLAG_FPS,
+                        phase: (p.id as f32 * 0.37 + fi as f32 * 0.21).fract(),
+                    },
+                    Transform::from_translation(strat_local(fat).extend(z + 0.0001)),
+                ));
+            }
+        }
+        let title = at + Vec2::new(t.title[0] as f32, t.title[1] as f32);
+        commands.spawn((
+            ChildOf(root),
+            PeriodBound,
+            MapMarker {
+                min_zoom: LABEL_MIN_ZOOM,
+            },
+            BitmapText::new(p.name.ru.clone(), "tooltips")
+                .color(LABEL_COLOR)
+                .shadow(LABEL_SHADOW)
+                .align(Align::Center),
+            Transform::from_translation(strat_local(title).extend(Z_LABEL)),
+        ));
+        sites.push(TownSite {
+            province: p.id,
+            title,
+            z: Z_LABEL,
+        });
+    }
+    sites
 }
 
 fn spawn_cloud(

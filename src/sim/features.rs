@@ -24,7 +24,7 @@ use crate::data::world::ProvinceInfo;
 
 pub const MAX_FEATURES: u32 = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum FeatureMode {
     /// Только сид (по умолчанию: Q23b — раскладка случайная на каждую партию).
     #[default]

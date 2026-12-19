@@ -19,7 +19,7 @@ use super::tables::{Faith, Profession, SimTables};
 use super::world::{ActionError, SimEvent, SimWorld};
 
 /// Почему рыцарь погиб.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DeathCause {
     /// Пал в бою (Q15).
     Battle,
