@@ -303,19 +303,31 @@ pub fn spawn_hover_name(mut commands: Commands, root: Single<Entity, With<MapRoo
     ));
 }
 
-/// Метки сохраняют экранный размер (обратный масштаб к зуму) и прячутся на мелком зуме.
+/// Метки сохраняют экранный размер (обратный масштаб к зуму) и прячутся на мелком зуме и при
+/// выключенном слое карты (`map_layers`: «Значки», «Названия»).
 pub fn scale_markers(
     cam: Res<MapCam>,
-    mut markers: Query<(&MapMarker, &mut Transform, &mut Visibility)>,
+    layers: Option<Res<super::map_layers::MapLayers>>,
+    mut markers: Query<(
+        &MapMarker,
+        Option<&super::map_layers::Layer>,
+        &mut Transform,
+        &mut Visibility,
+    )>,
     added: Query<(), Added<MapMarker>>,
 ) {
-    if !cam.is_changed() && added.is_empty() {
+    let layers_moved = layers.as_ref().is_some_and(|l| l.is_changed());
+    if !cam.is_changed() && added.is_empty() && !layers_moved {
         return;
     }
     let z = cam.0.zoom;
-    for (m, mut t, mut vis) in &mut markers {
+    for (m, layer, mut t, mut vis) in &mut markers {
         t.scale = Vec3::new(1.0 / z, 1.0 / z, 1.0);
-        *vis = if z >= m.min_zoom {
+        let shown = match (layer, layers.as_ref()) {
+            (Some(l), Some(ls)) => ls.get(*l),
+            _ => true,
+        };
+        *vis = if z >= m.min_zoom && shown {
             Visibility::Inherited
         } else {
             Visibility::Hidden

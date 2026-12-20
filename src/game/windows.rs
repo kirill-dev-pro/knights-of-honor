@@ -9,7 +9,10 @@ use bevy::sprite::Anchor;
 use super::load::{GameData, Session};
 use super::text::{Align, BitmapText, Fonts};
 use super::ui::WinKind;
-use crate::data::world::{AtlasGrid, Kingdom, ProvinceInfo};
+use crate::data::politmap::ProvinceId;
+use crate::data::world::{AtlasGrid, Kingdom, PeriodSetup, ProvinceInfo};
+use crate::sim::SimWorld;
+use crate::sim::tables::Faith;
 
 const INK: Color = Color::srgb(59.0 / 255.0, 54.0 / 255.0, 24.0 / 255.0);
 const DIM: Color = Color::srgb(0.35, 0.31, 0.22);
@@ -141,13 +144,62 @@ fn climate_ru(c: Option<&str>) -> &'static str {
     }
 }
 
+/// Владелец провинции для окна «Провинция».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerView {
+    /// Индекс в [`PeriodSetup::kingdoms`] (тот же, что в `SimWorld::kingdoms`).
+    pub kingdom: usize,
+    pub suzerain: Option<usize>,
+    pub capital: bool,
+    /// Ключ веры государства (`relig;<key>`).
+    pub faith: &'static str,
+    /// Вера жителей провинции, если известна (живая — из мира).
+    pub province_faith: Option<&'static str>,
+}
+
+/// Живой владелец провинции `id`: из мира кампании (взятие замка Q17, мятеж, наследство, задания),
+/// пока мира нет — из данных эпохи. Сюзерен, столица и вера — тоже живые.
+pub fn province_owner(
+    setup: &PeriodSetup,
+    world: Option<&SimWorld>,
+    id: ProvinceId,
+) -> Option<OwnerView> {
+    match world {
+        Some(w) => {
+            let p = w.province(id)?;
+            let k = p.owner?;
+            let ks = w.kingdoms.get(k)?;
+            Some(OwnerView {
+                kingdom: k,
+                suzerain: ks.suzerain,
+                capital: ks.capital == Some(id),
+                faith: ks.religion.faith().id(),
+                province_faith: Some(p.faith.id()),
+            })
+        }
+        None => {
+            let k = setup.owner_index(id)?;
+            let ks = &setup.kingdoms[k];
+            Some(OwnerView {
+                kingdom: k,
+                suzerain: ks.suzerain,
+                capital: ks.capital == Some(id),
+                faith: Faith::parse(&ks.religion).map_or("catholic", |f| f.id()),
+                province_faith: None,
+            })
+        }
+    }
+}
+
 /// Пересобирает содержимое окна `kind` в контейнере `parent`.
+#[allow(clippy::too_many_arguments)]
 pub fn fill(
     commands: &mut Commands,
     parent: Entity,
     kind: WinKind,
     data: &GameData,
     session: &Session,
+    world: Option<&SimWorld>,
     fonts: &Fonts,
     assets: &AssetServer,
 ) {
@@ -193,10 +245,15 @@ pub fn fill(
                 super::hud::HUD_GOLD,
                 Align::Center,
             );
-            let owner = setup.owner_of(p.id);
+            // живой владелец (после взятия замка — новый), а не стартовый эпохи
+            let owner = province_owner(setup, world, p.id);
             let mut y = 96.0;
             let x = 104.0;
-            if let Some(k) = owner {
+            if let Some(o) = owner
+                && let Some(k) = setup.kingdoms.get(o.kingdom)
+            {
+                // для смоука (web/smoke_q17.cjs): владелец в окне после взятия
+                info!("окно провинции: {} — владелец {}", p.name.ru, k.name.ru);
                 pen.shield(k, 30.0, 94.0);
                 y = pen.text(
                     x,
@@ -208,18 +265,18 @@ pub fn fill(
                     Align::Left,
                 );
                 y = pen.text(x, y, 460.0, k.name.en.clone(), "arial_10", DIM, Align::Left) + 4.0;
-                if let Some(s) = k.suzerain {
+                if let Some(s) = o.suzerain.and_then(|s| setup.kingdoms.get(s)) {
                     y = pen.text(
                         x,
                         y,
                         460.0,
-                        format!("Вассал государства {}", setup.kingdoms[s].name.ru),
+                        format!("Вассал государства {}", s.name.ru),
                         "mon_cor_14",
                         INK,
                         Align::Left,
                     );
                 }
-                if k.capital == Some(p.id) {
+                if o.capital {
                     y = pen.text(
                         x,
                         y,
@@ -232,9 +289,13 @@ pub fn fill(
                 }
                 let mut faith = format!(
                     "Вера государства: {}",
-                    data.ru(&format!("relig;{}", k.religion))
+                    data.ru(&format!("relig;{}", o.faith))
                 );
-                if let Some(r) = p.religion.as_deref().filter(|r| *r != k.religion) {
+                let pf = o.province_faith.or(p
+                    .religion
+                    .as_deref()
+                    .and_then(|r| Faith::parse(r).map(|f| f.id())));
+                if let Some(r) = pf.filter(|r| *r != o.faith) {
                     faith += &format!("; провинции: {}", data.ru(&format!("relig;{r}")));
                 }
                 y = pen.text(x, y, 460.0, faith, "mon_cor_14", INK, Align::Left);
@@ -578,5 +639,94 @@ pub fn fill(
         WinKind::Army | WinKind::Recruit | WinKind::Battle | WinKind::BattleResult => {}
         WinKind::Menu | WinKind::Legend | WinKind::LegendReligion => {}
         WinKind::Diplomacy | WinKind::Rumors | WinKind::Election | WinKind::Religion => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::OnceLock;
+
+    use super::*;
+    use crate::data::world::{Period, WorldData, WorldSources};
+    use crate::sim::{SimConfig, SimSources, SimTables};
+
+    fn read(rel: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/web/assets/data/{rel}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    fn tables() -> &'static SimTables {
+        static T: OnceLock<SimTables> = OnceLock::new();
+        T.get_or_init(|| {
+            let b: Vec<Vec<u8>> = SimSources::FILES.iter().map(|f| read(f)).collect();
+            SimTables::from_sources(&SimSources {
+                constants: &b[0],
+                buildings: &b[1],
+                goods: &b[2],
+                advantages: &b[3],
+                happiness_rebels: &b[4],
+                religion: &b[5],
+                skills: &b[6],
+                units: &b[7],
+                kingdoms_provinces: &b[8],
+            })
+            .expect("SimTables")
+        })
+    }
+
+    fn world_data() -> &'static WorldData {
+        static W: OnceLock<WorldData> = OnceLock::new();
+        W.get_or_init(|| {
+            let f = |n: &str| read(&format!("{n}.json"));
+            let (kp, names, b, pr, her, kings, texts) = (
+                f("kingdoms_provinces"),
+                f("names_en_ru"),
+                f("buildings"),
+                f("provinces"),
+                f("heraldry"),
+                f("kings"),
+                f("ui_texts"),
+            );
+            WorldData::from_sources(&WorldSources {
+                kingdoms_provinces: &kp,
+                names_en_ru: &names,
+                buildings: &b,
+                provinces: &pr,
+                heraldry: &her,
+                kings: &kings,
+                ui_texts: &texts,
+            })
+            .expect("WorldData")
+        })
+    }
+
+    /// Окно провинции после взятия: владелец — живой из мира, а не стартовый эпохи.
+    #[test]
+    fn province_window_owner_is_live_after_capture() {
+        let (wd, t) = (world_data(), tables());
+        let setup = wd.period(Period::High);
+        let mut w = SimWorld::new(wd, t, Period::High, 0, SimConfig::default());
+        let de = setup.kingdom_index("Germany").expect("Германия");
+        let en = setup.kingdom_index("England").expect("Англия");
+        let id = setup.kingdoms[de].capital.expect("столица Германии");
+        // до мира и до взятия — владелец эпохи
+        let before = province_owner(setup, None, id).expect("владелец");
+        assert_eq!(before.kingdom, de);
+        assert!(before.capital);
+        let live = province_owner(setup, Some(&w), id).expect("живой владелец");
+        assert_eq!((live.kingdom, live.capital), (de, true));
+        w.conquer(t, id, en).expect("взятие");
+        let after = province_owner(setup, Some(&w), id).expect("владелец после взятия");
+        assert_eq!(after.kingdom, en, "живой владелец — Англия");
+        assert!(
+            !after.capital,
+            "чужая столица не становится столицей захватчика"
+        );
+        assert_eq!(after.faith, "catholic");
+        // данные эпохи не тронуты
+        assert_eq!(setup.owner_index(id), Some(de));
     }
 }

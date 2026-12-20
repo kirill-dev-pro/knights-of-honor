@@ -825,6 +825,7 @@ pub fn spawn_period_objects(
             MapMarker {
                 min_zoom: LABEL_MIN_ZOOM,
             },
+            super::map_layers::Layer::Names,
             BitmapText::new(p.name.ru.clone(), "tooltips")
                 .color(LABEL_COLOR)
                 .shadow(LABEL_SHADOW)

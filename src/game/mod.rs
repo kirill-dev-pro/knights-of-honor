@@ -21,6 +21,7 @@ pub mod front;
 pub mod hud;
 pub mod load;
 pub mod map;
+pub mod map_layers;
 pub mod polit;
 pub mod rebels;
 pub mod religion;
@@ -86,6 +87,8 @@ impl Plugin for KohPlugin {
             .add_plugins(endgame::EndgamePlugin)
             // HUD-рама: таблички Силы/казны, кнопки миникарты, курсоры .ani, HD-сэмплеры (Q25)
             .add_plugins((tablets::TabletsPlugin, cursor::CursorPlugin))
+            // слои карты «Портреты / Значки / Названия» (кнопки миникарты)
+            .add_plugins(map_layers::MapLayersPlugin)
             .add_plugins(Material2dPlugin::<polit::PolitMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::GroundMaterial>::default())
             .add_plugins(Material2dPlugin::<strat::TreesMaterial>::default())

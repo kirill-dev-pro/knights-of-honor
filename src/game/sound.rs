@@ -33,7 +33,7 @@ use super::front::{Front, FrontInput, PrefRadio, PrefThumb, Screen};
 use super::sim::{SimLog, SimTablesRes, SimWorldRes};
 use super::ui::{OpenWindows, WinKind};
 use crate::data::politmap::ProvinceId;
-use crate::data::sounds::{ClipRef, SoundCatalog, ogg_duration_secs};
+use crate::data::sounds::{ClipRef, SoundCatalog, Track, ogg_duration_secs};
 use crate::sim::SimEvent;
 use crate::sim::army::{ArmyEvent, ArmyState, BattleId, BattleKind, Side, Target};
 use crate::sim::battle::{Density, FState, FormKind};
@@ -50,6 +50,8 @@ use crate::view::sound::{
     profession_role, siege_cue, slider_thumb_x, slider_value_at, threshold_cues, voice_counts,
 };
 
+/// Сколько реплика комментатора ждёт свободной очереди голосов, с.
+const COMMENT_HOLD_SECS: f32 = 4.0;
 /// Перекрёстное затухание музыки при смене состояния, с.
 pub const MUSIC_FADE_SECS: f32 = 1.5;
 /// Сколько голосов ждут в очереди (лишнее — отбрасывается).
@@ -223,12 +225,12 @@ impl VoiceQueue {
         what: &str,
         low: bool,
         now: f32,
-    ) {
+    ) -> bool {
         let Some(clip) = rng.pick(clips) else {
-            return;
+            return false;
         };
         if self.q.len() >= VOICE_QUEUE_CAP || (low && !self.q.is_empty()) {
-            return;
+            return false;
         }
         self.prefetch(assets, cat, clip);
         self.q.push_back(VoiceItem {
@@ -236,6 +238,7 @@ impl VoiceQueue {
             what: what.to_owned(),
             queued: now,
         });
+        true
     }
 
     fn prefetch(&mut self, assets: &AssetServer, cat: &SoundCatalog, clip: &str) {
@@ -485,14 +488,23 @@ fn music_director(
     {
         commands.entity(e).insert(MusicTrack { out: true });
     }
-    let list = data.0.tracks(want.key());
+    // экраны концовок — свой трек из каталога состояния; остальные — случайный трек каталога
+    let list: Vec<&Track> = match want.fixed_track() {
+        Some((dir, path)) => data
+            .0
+            .tracks(dir)
+            .iter()
+            .filter(|t| t.path == path)
+            .collect(),
+        None => data.0.tracks(want.key()).iter().collect(),
+    };
     let seed = world.as_ref().map_or(0, |w| w.seed);
     let Some(i) = pick_track(seed, want, *nth, list.len(), last) else {
         *cur = None;
         return;
     };
     *nth += 1;
-    let t = &list[i];
+    let t = list[i];
     // новое состояние — с затуханием, следующий трек того же — сразу
     let fade = if same { 1.0 } else { 0.0 };
     let e = commands
@@ -1080,6 +1092,8 @@ struct BattleTrack {
     round: u32,
     fired: BTreeMap<&'static str, bool>,
     last_comment: f32,
+    /// Реплика, ждущая свободной очереди голосов (клич и подтверждения идут раньше): (событие, когда).
+    pending_comment: Option<(&'static str, f32)>,
     phase: Option<Phase>,
     sel: Option<(usize, Vec2, crate::sim::battle::Formation)>,
 }
@@ -1362,11 +1376,19 @@ fn battle_sounds(
             _ => {}
         }
     }
-    if let Some(cue) = cues.first()
-        && (now - t.last_comment) * 1000.0 >= COMMENT_GAP_MS as f32
+    // реплика низкого приоритета: пока очередь голосов занята, ждёт (не дольше `COMMENT_HOLD_SECS`),
+    // а не пропадает вместе с паузой `COMMENT_GAP_MS` — иначе в коротком бою комментатор мог молчать
+    if let Some(cue) = cues.first() {
+        t.pending_comment = Some((cue, now));
+    }
+    if t.pending_comment
+        .is_some_and(|(_, at)| now - at > COMMENT_HOLD_SECS)
     {
-        t.last_comment = now;
-        voices.push(
+        t.pending_comment = None;
+    }
+    if let Some((cue, _)) = t.pending_comment
+        && (now - t.last_comment) * 1000.0 >= COMMENT_GAP_MS as f32
+        && voices.push(
             &mut rng,
             &assets,
             cat,
@@ -1374,7 +1396,10 @@ fn battle_sounds(
             &format!("комментатор {voice}: {cue}"),
             true,
             now,
-        );
+        )
+    {
+        t.last_comment = now;
+        t.pending_comment = None;
     }
 }
 
@@ -1496,24 +1521,28 @@ fn take_requests(
     for c in req.0.drain(..) {
         match c {
             SoundCue::Sfx(k, ch) => sfx.0.push((k, ch, 0.8)),
-            SoundCue::Herald(h) => voices.push(
-                &mut rng,
-                &assets,
-                &data.0,
-                data.0.herald(&h),
-                &format!("вестник: {h}"),
-                false,
-                now,
-            ),
-            SoundCue::Mentor(m) => voices.push(
-                &mut rng,
-                &assets,
-                &data.0,
-                data.0.mentor(&m),
-                &format!("наставник: {m}"),
-                false,
-                now,
-            ),
+            SoundCue::Herald(h) => {
+                voices.push(
+                    &mut rng,
+                    &assets,
+                    &data.0,
+                    data.0.herald(&h),
+                    &format!("вестник: {h}"),
+                    false,
+                    now,
+                );
+            }
+            SoundCue::Mentor(m) => {
+                voices.push(
+                    &mut rng,
+                    &assets,
+                    &data.0,
+                    data.0.mentor(&m),
+                    &format!("наставник: {m}"),
+                    false,
+                    now,
+                );
+            }
         }
     }
 }

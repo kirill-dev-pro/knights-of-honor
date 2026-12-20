@@ -779,12 +779,22 @@ pub fn refresh_windows(
     mut wins: Query<(&UiWindow, &mut Visibility)>,
     contents: Query<(Entity, &WindowContent)>,
     mut view_title: Query<&mut BitmapText, With<ViewTitle>>,
+    world: Option<Res<super::sim::SimWorldRes>>,
+    mut shown_owner: Local<Option<windows::OwnerView>>,
 ) {
     let (Some(data), Some(session), Some(fonts)) = (data, session, fonts) else {
         return;
     };
+    let world = world.as_deref().map(|w| &w.0);
+    // окно провинции следит за живым владельцем: взятие замка меняет его при открытом окне
+    let owner = session
+        .selected
+        .filter(|_| open.is_open(WinKind::Province))
+        .and_then(|id| windows::province_owner(session.setup(&data.world), world, id));
+    let owner_moved = owner != *shown_owner;
+    *shown_owner = owner;
     let fresh = data.is_added();
-    if !fresh && !open.is_changed() && !session.is_changed() {
+    if !fresh && !open.is_changed() && !session.is_changed() && !owner_moved {
         return;
     }
     for (w, mut vis) in &mut wins {
@@ -797,7 +807,16 @@ pub fn refresh_windows(
     for (e, c) in &contents {
         commands.entity(e).despawn_children();
         if open.is_open(c.0) {
-            windows::fill(&mut commands, e, c.0, &data, &session, &fonts, &assets);
+            windows::fill(
+                &mut commands,
+                e,
+                c.0,
+                &data,
+                &session,
+                world,
+                &fonts,
+                &assets,
+            );
         }
     }
     let title = if session.political {
@@ -826,7 +845,10 @@ mod tests {
     /// каждая открывает своё окно, все внутри полосы 0…789 нижней рамки.
     #[test]
     fn bottom_panel_six_f_buttons() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/web/assets/ui/screens/main_world.in2");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/web/assets/ui/screens/main_world.in2"
+        );
         let text = crate::data::defs::decode_text(&std::fs::read(path).unwrap());
         let main = WindowLayout::parse(&text).unwrap();
         let named: Vec<&str> = main
@@ -868,7 +890,11 @@ mod tests {
         assert_eq!(hotkey("polit_map"), "F10");
         for c in main.controls.iter().filter(|c| c.tooltip.is_some()) {
             let r = c.rect.offset(main.rect.x, main.rect.y);
-            assert!(r.x >= 0 && r.x + r.w <= 789 && r.y >= 700 && r.y + r.h <= 769, "{}: {r:?}", c.name);
+            assert!(
+                r.x >= 0 && r.x + r.w <= 789 && r.y >= 700 && r.y + r.h <= 769,
+                "{}: {r:?}",
+                c.name
+            );
         }
     }
 

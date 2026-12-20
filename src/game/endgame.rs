@@ -37,6 +37,7 @@ use super::events::EventEngineRes;
 use super::front::{Front, FrontInput, PrefRadio, Screen, Z_FRONT, nearest, screen_sprite};
 use super::load::GameData;
 use super::sim::{SimTablesRes, SimWorldRes};
+use super::sound::{MusicOverride, SoundCue, SoundRequests};
 use super::text::{Align, BitmapText, Fonts};
 use super::ui::OpenWindows;
 use crate::data::screens::{IRect, WindowLayout};
@@ -45,6 +46,7 @@ use crate::sim::endgame::{
 };
 use crate::sim::events::{Outcome, Phase};
 use crate::sim::tables::Profession;
+use crate::view::sound::{MusicState, end_herald, end_music as end_track};
 use crate::view::virtual_to_world;
 
 /// Ключ настроек в хранилище (отдельно от сохранений).
@@ -274,6 +276,7 @@ impl Plugin for EndgamePlugin {
                     end_input,
                     build_end_screens,
                     sync_autosave_radios,
+                    end_music,
                 )
                     .chain()
                     .after(super::campaign::apply_requests),
@@ -411,6 +414,36 @@ fn watch_ending(
     ui.rev += 1;
     open.0.clear();
     front.open(Screen::End);
+}
+
+/// Музыка экранов концовок (Q24 [`MusicOverride`]): картина — трек по заголовку (победа / поражение /
+/// отставка), «Счёт игры» — свой; окна сохранения и уход с экранов — снова музыка по экрану и бою.
+/// Открытие картины вестник объявляет репликой концовки ([`SoundRequests`]).
+fn end_music(
+    front: Res<Front>,
+    ui: Res<EndUi>,
+    music: Option<ResMut<MusicOverride>>,
+    requests: Option<ResMut<SoundRequests>>,
+    mut announced: Local<Option<Ending>>,
+) {
+    let (Some(mut music), Some(mut requests)) = (music, requests) else {
+        return;
+    };
+    let screen = front.screen();
+    let want = match screen {
+        Some(Screen::End) => ui.shown.map(|e| end_track(e.kind.title())),
+        Some(Screen::Score) => Some(MusicState::Score),
+        _ => None,
+    };
+    if music.0 != want {
+        music.0 = want;
+    }
+    if screen == Some(Screen::End) && ui.shown.is_some() && ui.shown != *announced {
+        *announced = ui.shown;
+        if let Some(h) = ui.shown.and_then(|e| end_herald(e.kind)) {
+            requests.0.push(SoundCue::Herald(h.into()));
+        }
+    }
 }
 
 /// Задания планировщика событий (Q20): принятые (идут) и выполненные — в счётчики ядра.
