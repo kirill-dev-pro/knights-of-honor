@@ -187,6 +187,11 @@ impl OpenWindows {
         self.0.push(k);
     }
 
+    /// Открыт центральный диалог (он вытесняет свободные окна боя — свиток, панель).
+    pub fn center_open(&self) -> bool {
+        self.0.iter().any(|k| k.slot() == Slot::Center)
+    }
+
     pub fn close(&mut self, k: WinKind) {
         if self.is_open(k) {
             self.0.retain(|&o| o != k);

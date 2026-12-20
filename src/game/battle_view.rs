@@ -698,43 +698,59 @@ fn exit_scene(
 // свиток «I'll Lead»
 // ---------------------------------------------------------------------------------------------
 
-/// Бой игрока начался и свиток ещё не отвечен — предлагаем «Веду сам» / «Наблюдать».
+/// Бой игрока начался и свиток ещё не отвечен — предлагаем «Веду сам» / «Наблюдать». Свитки
+/// боёв — по одному; пока свиток не отвечен, сим держит раунды боя (`SimWorld::lead_pending`).
+/// Закрыт без ответа (крестик, Esc) — «Наблюдать»; вытеснен центральным диалогом — вернётся,
+/// когда диалог закроют.
 fn scene_offer(
-    world: Option<Res<SimWorldRes>>,
+    world: Option<ResMut<SimWorldRes>>,
     mut offer: ResMut<Offer>,
     mut open: ResMut<OpenWindows>,
     view: Res<Scene>,
-    mut last: Local<BTreeSet<BattleId>>,
+    mut displaced: Local<bool>,
 ) {
-    let Some(world) = world else { return };
+    let Some(mut world) = world else { return };
+    // свиток показывает этот вид — бой игрока ждёт ответа (после загрузки флаг ставится снова)
+    if !world.0.combat.lead_scroll {
+        world.0.combat.lead_scroll = true;
+    }
+    if let Some(bid) = offer.0 {
+        let w = &world.0;
+        if !w.armies.battles.contains_key(&bid) || w.combat.lead.contains_key(&bid) {
+            offer.0 = None;
+            *displaced = false;
+            open.close(WinKind::Lead);
+        } else if !open.is_open(WinKind::Lead) {
+            if open.center_open() {
+                *displaced = true;
+            } else if *displaced {
+                *displaced = false;
+                open.open(WinKind::Lead);
+            } else {
+                info!("бой Q16: свиток {bid} закрыт без ответа — «Наблюдать»");
+                world.0.battle_lead(bid, LeadChoice::Watch);
+                offer.0 = None;
+            }
+        }
+        return;
+    }
     let w = &world.0;
-    let Some(k) = w.player else { return };
-    for (&bid, b) in &w.armies.battles {
-        if view.battle == Some(bid) || last.contains(&bid) {
-            continue;
-        }
-        let mine = b
-            .attackers
-            .iter()
-            .chain(&b.defenders)
-            .any(|a| w.armies.get(*a).is_some_and(|x| x.owner == Some(k)));
-        // Q17: осада — гонка запасов без поля боя; свиток — на штурме или вылазке (Town Assault)
-        if !mine || w.combat.lead.contains_key(&bid) || b.kind == BattleKind::Siege {
-            continue;
-        }
-        last.insert(bid);
-        offer.0 = Some(bid);
-        open.open(WinKind::Lead);
-        info!("бой Q16: свиток {bid} — «Веду сам» / «Наблюдать»");
+    // Q17: осада — гонка запасов без поля боя; свиток — на штурме или вылазке (Town Assault)
+    let Some(bid) = w
+        .armies
+        .battles
+        .keys()
+        .copied()
+        .find(|&bid| view.battle != Some(bid) && w.lead_pending(bid))
+    else {
+        return;
+    };
+    if open.center_open() {
+        return;
     }
-    let alive: BTreeSet<BattleId> = w.armies.battles.keys().copied().collect();
-    last.retain(|b| alive.contains(b));
-    if let Some(bid) = offer.0
-        && (!alive.contains(&bid) || w.combat.lead.contains_key(&bid))
-    {
-        offer.0 = None;
-        open.close(WinKind::Lead);
-    }
+    offer.0 = Some(bid);
+    open.open(WinKind::Lead);
+    info!("бой Q16: свиток {bid} — «Веду сам» / «Наблюдать»");
 }
 
 /// Кнопки свитка: «Веду сам» — боевой вид, «Наблюдать» — авторасчёт Q15.
