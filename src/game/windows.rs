@@ -252,6 +252,8 @@ pub fn fill(
             if let Some(o) = owner
                 && let Some(k) = setup.kingdoms.get(o.kingdom)
             {
+                // для смоука (web/smoke_q17.cjs): владелец в окне после взятия
+                info!("окно провинции: {} — владелец {}", p.name.ru, k.name.ru);
                 pen.shield(k, 30.0, 94.0);
                 y = pen.text(
                     x,

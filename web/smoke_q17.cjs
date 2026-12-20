@@ -5,7 +5,8 @@
 // штурм: свиток «Веду сам», боевой вид со стенами по участкам, воротами, башнями, лестницами и
 // машинами; Space — бой: машины ломают стену / таран — ворота (пролом), город взят — табличка исхода
 // «Город взят — взятие власти», карта: фиолетовый знак взятия власти над замком с отсчётом, полит-карта
-// (F10): провинция фиолетовая со штриховкой цветом нового хозяина.
+// (F10): провинция фиолетовая со штриховкой цветом нового хозяина. Окно взятой провинции (щелчок по её земле
+// рядом с армией короля) пишет живого владельца — «Владелец: Франция», а не хозяина эпохи (кадр 09b).
 //
 //   python3 web/serve.py 8117 web/dist
 //   URL=http://127.0.0.1:8117/ node web/smoke_q17.cjs docs/smoke/q17
@@ -142,6 +143,26 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await page.mouse.move(...at(900, 600));
   await page.waitForTimeout(900);
   await shot('09_authority_map');
+  // 7b. окно взятой провинции: щелчок по её земле рядом с армией короля (Tab — камера на армию);
+  // владелец — живой (Франция), а не стартовый эпохи
+  const taken = (logs.map((l) => l.match(/осада Q17: осада \d+ — ([^,]+),/)).find(Boolean) || [])[1];
+  if (!taken) throw new Error('нет имени осаждённой провинции в журнале');
+  await key('Tab', 1500);
+  const want = `окно провинции: ${taken} — владелец`;
+  const c = [512, 384];
+  for (const [dx, dy] of [[-90, 0], [0, 90], [0, -90], [-150, 60], [-60, -140], [-140, -60], [60, 140], [-200, 0]]) {
+    const from = logs.length;
+    await click(c[0] + dx, c[1] + dy, 1200);
+    if (has(want, from)) break;
+  }
+  const line = logs.filter((l) => l.includes(want)).pop();
+  if (!line) throw new Error(`окно провинции «${taken}» не открылось`);
+  console.log(line.replace(/^\w+: /, ''));
+  if (!line.includes('владелец Франция')) throw new Error(`владелец не живой: ${line}`);
+  await page.mouse.move(...at(200, 600));
+  await page.waitForTimeout(600);
+  await shot('09b_province_window_live_owner');
+  await key('Escape', 600);
   // 8. полит-карта (F10): взятая провинция — фиолетовая «взятия власти» со штриховкой цветом Франции
   await key('F10', 1500);
   await shot('10_authority_polit');
