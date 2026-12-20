@@ -75,12 +75,18 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await shot('01_king_army_ready');
 
   // 2. Shift+B — мятежники у армии; свиток «Веду сам» / «Наблюдать» (свиток боя, отчёт 957)
+  // (повторы, как у Shift+G ниже: на медленном headless нажатие иногда не попадает в кадр Bevy)
   const b0 = logs.length;
-  await page.keyboard.down('Shift');
-  await page.waitForTimeout(120);
-  await page.keyboard.press('KeyB');
-  await page.waitForTimeout(120);
-  await page.keyboard.up('Shift');
+  for (let attempt = 0; attempt < 4 && !has('бой Q15: отладочный бой', b0); attempt++) {
+    await page.keyboard.down('Shift');
+    await page.waitForTimeout(250);
+    await page.keyboard.press('KeyB');
+    await page.waitForTimeout(250);
+    await page.keyboard.up('Shift');
+    for (let i = 0; i < 16 && !has('бой Q15: отладочный бой', b0); i++) {
+      await page.waitForTimeout(250);
+    }
+  }
   await waitLog('бой Q15: отладочный бой', b0, 20);
   await waitLog('бой Q16: свиток', b0, 20);
   await page.waitForTimeout(600);
@@ -138,10 +144,26 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await waitLog('бой Q16: боевой вид', b1, 20);
   await page.waitForTimeout(1200);
   await shot('10_debug_scene');
+  // 9. Shift+W в развёртывании (бой стоит) — погода боя ясно → дождь → снег: листы particles.in2,
+  // как над картой (Q26); бой мог выпасть уже с дождём — жмём, пока не встанет нужная
+  for (const [name, want] of [['10a_battle_rain', 'Rain'], ['10b_battle_snow', 'Snow']]) {
+    const w0 = logs.length;
+    for (let attempt = 0; attempt < 8 && !has(`— ${want} (Shift+W)`, w0); attempt++) {
+      const n = logs.length;
+      await page.keyboard.down('Shift');
+      await page.waitForTimeout(250);
+      await page.keyboard.press('KeyW');
+      await page.waitForTimeout(250);
+      await page.keyboard.up('Shift');
+      for (let i = 0; i < 12 && !has('погода боя', n); i++) await page.waitForTimeout(250);
+    }
+    await waitLog(`— ${want} (Shift+W)`, w0, 10);
+    await page.waitForTimeout(1500);
+    await shot(name);
+  }
   await key('Space', 900);
   await page.waitForTimeout(2500);
   await shot('11_debug_battle');
-
   if (process.env.SMOKE_LOGS) console.log(logs.join('\n'));
   const bad = logs.filter((l) => /pageerror|panicked|error:/.test(l));
   if (bad.length) console.log('ошибки консоли:\n' + bad.join('\n'));

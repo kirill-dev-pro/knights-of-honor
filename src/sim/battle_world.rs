@@ -97,11 +97,13 @@ impl SimWorld {
                 self.combat.fights.insert(bid, f);
             }
         }
+        // свиток боя игрока не отвечен — раунды (и с ними ворота `RAM_APPROACH`) ждут ответа
+        let waiting = self.lead_pending(bid);
         let due = self
             .combat
             .fights
             .get(&bid)
-            .is_some_and(|f| f.deployed && now >= f.next_ms);
+            .is_some_and(|f| f.deployed && !waiting && now >= f.next_ms);
         if due {
             self.fight_round(t, bid);
             // Q17: стена, ворота, машины и башни — после раунда штурма
@@ -112,6 +114,24 @@ impl SimWorld {
     // -----------------------------------------------------------------------------------------
     // боевой вид (Q16): свиток «I'll Lead», развёртывание, построения
     // -----------------------------------------------------------------------------------------
+
+    /// Бой игрока ждёт ответа на свиток «Веду сам» / «Наблюдать»: свиток показывают
+    /// (`Combat.lead_scroll`), в бою армия игрока, ответа (`Combat.lead`) нет, бой — не гонка
+    /// осады (свиток там не показывают, Q17). Пока ждёт,
+    /// раунды стоят: иначе бой шёл бы, пока свиток висит, и «Веду сам» открывал бы бой с середины
+    /// (тараны у ворот после `RAM_APPROACH`). Это же условие показывает свиток (`battle_view`).
+    pub fn lead_pending(&self, bid: BattleId) -> bool {
+        let (Some(k), Some(b)) = (self.player, self.armies.battles.get(&bid)) else {
+            return false;
+        };
+        self.combat.lead_scroll
+            && b.kind != BattleKind::Siege
+            && !self.combat.lead.contains_key(&bid)
+            && b.attackers
+                .iter()
+                .chain(&b.defenders)
+                .any(|a| self.armies.get(*a).is_some_and(|x| x.owner == Some(k)))
+    }
 
     /// Ответ на свиток боя (отчёт 957): «Наблюдать» — авторасчёт на карте, «Веду сам» —
     /// боевой вид: раунды ждут [`fight_deploy`]. Выбор один на бой — вернуться нельзя.

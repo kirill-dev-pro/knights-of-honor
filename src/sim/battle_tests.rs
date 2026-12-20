@@ -963,3 +963,197 @@ fn night_and_weather_roll_per_battle() {
     let bt = &w2.armies.battles[&id];
     assert_eq!((bt.night, bt.weather), rolls[0]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// бой с мятежниками: сторона и исход (табличка «Победа» / «Поражение» и «Победил:»)
+// ---------------------------------------------------------------------------------------------
+
+/// Мятежники против Англии `k` у её столицы (в пользу Англии или нет — по числу отрядов).
+fn rebels_vs(w: &mut SimWorld, t: &SimTables, k: usize, cap: ProvinceId, squads: u32) -> ArmyId {
+    w.spawn_rebel_army(
+        t,
+        cap,
+        squads,
+        super::army::RebelTag {
+            against: k,
+            loyalist: false,
+            famous: false,
+            patron: None,
+        },
+    )
+    .unwrap()
+}
+
+/// Сторона отчёта, которую табличка считает стороной игрока (как `battle_ui::report_lines`).
+fn player_side(r: &super::battle::BattleReport, k: usize) -> Option<usize> {
+    [0, 1].into_iter().find(|&i| r.sides[i].kingdom == Some(k))
+}
+
+#[test]
+fn rebels_attack_side_has_no_kingdom_and_player_wins() {
+    let t = t();
+    let (mut w, k, _, cap, _, a, _) = live_war();
+    w.player = Some(k);
+    add_squads(&mut w, a, &["feudal knight"; 6]);
+    let r = rebels_vs(&mut w, t, k, cap, 1);
+    let id = w
+        .request_battle(t, BattleKind::OpenField, cap, vec![r], vec![a])
+        .unwrap();
+    let b = &w.armies.battles[&id];
+    assert_eq!(b.attacker_kingdom, None, "мятежники — сторона без державы");
+    assert_eq!(b.defender_kingdom, Some(k));
+    // подкрепление игрока встаёт к своей армии, а не к мятежникам (`rebel.against` больше не
+    // делает сторону мятежников английской)
+    w.kingdoms[k].treasury.gold = 100_000;
+    let m = w.hire(t, k, super::tables::Profession::Marshal, 0).unwrap();
+    let c = w.create_army(t, kt(), k, m, cap).unwrap();
+    assert_eq!(w.battle_side_for(id, c), Some(Side::Defender));
+    run_battle(&mut w, t, id, 200);
+    let rep = w.combat.reports.last().unwrap().clone();
+    assert_eq!(rep.battle, id);
+    assert!(rep.sides[0].rebels && rep.sides[0].kingdom.is_none());
+    assert_eq!(rep.winner, Side::Defender, "рыцари разбили мятежников");
+    // табличка и «Победил:» сходятся: сторона игрока — победитель, и это сторона Англии
+    let mine = player_side(&rep, k).expect("сторона игрока в отчёте");
+    assert_eq!(mine, super::battle::side_index(rep.winner));
+    assert_eq!(rep.sides[mine].kingdom, Some(k));
+}
+
+#[test]
+fn rebels_beat_player_army_report_says_rebels_won() {
+    let t = t();
+    let (mut w, k, _, cap, _, a, _) = live_war();
+    w.player = Some(k);
+    let r = rebels_vs(&mut w, t, k, cap, 9);
+    add_squads(&mut w, r, &["feudal knight"; 9]);
+    let id = w
+        .request_battle(t, BattleKind::OpenField, cap, vec![r], vec![a])
+        .unwrap();
+    run_battle(&mut w, t, id, 300);
+    let rep = w.combat.reports.last().unwrap().clone();
+    assert_eq!(rep.battle, id);
+    assert_eq!(rep.winner, Side::Attacker, "мятежники разбили армию");
+    // «Победил:» — мятежники (сторона без державы), табличка игрока — «Поражение»
+    let win = &rep.sides[super::battle::side_index(rep.winner)];
+    assert!(win.rebels && win.kingdom.is_none());
+    let mine = player_side(&rep, k).expect("сторона игрока в отчёте");
+    assert_ne!(mine, super::battle::side_index(rep.winner));
+    // игрок напал сам и проиграл: та же картина с другой стороны
+    let (mut w, k, _, cap, _, a, _) = live_war();
+    w.player = Some(k);
+    let r = rebels_vs(&mut w, t, k, cap, 9);
+    add_squads(&mut w, r, &["feudal knight"; 9]);
+    let id = w
+        .request_battle(t, BattleKind::OpenField, cap, vec![a], vec![r])
+        .unwrap();
+    assert_eq!(w.armies.battles[&id].defender_kingdom, None);
+    run_battle(&mut w, t, id, 300);
+    let rep = w.combat.reports.last().unwrap().clone();
+    assert_eq!(rep.winner, Side::Defender);
+    assert_eq!(player_side(&rep, k), Some(0));
+    assert!(rep.sides[1].rebels && rep.sides[1].kingdom.is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// свиток «Веду сам» / «Наблюдать»: раунды ждут ответа
+// ---------------------------------------------------------------------------------------------
+
+/// Шагать мир по 100 мс `ms` миллисекунд (бой может и кончиться).
+fn steps(w: &mut SimWorld, t: &SimTables, ms: u64) {
+    for _ in 0..ms / 100 {
+        w.advance(t, 100);
+    }
+}
+
+#[test]
+fn rounds_wait_for_the_lead_scroll_answer() {
+    let t = t();
+    let (mut w, k, _, cap, _, a, b) = live_war();
+    w.player = Some(k);
+    w.combat.lead_scroll = true;
+    // «Наблюдать»: без ответа раунды стоят, после — идут
+    let id = open_field(&mut w, t, cap, a, b);
+    assert!(w.lead_pending(id));
+    steps(&mut w, t, 5000);
+    assert_eq!(
+        w.combat.fights[&id].round, 0,
+        "свиток не отвечен — раунды ждут"
+    );
+    w.battle_lead(id, LeadChoice::Watch);
+    assert!(!w.lead_pending(id));
+    steps(&mut w, t, 2000);
+    assert!(w.combat.fights[&id].round > 0, "после ответа раунды идут");
+    // «Веду сам»: ждут и ответа, и развёртывания
+    let (mut w, k, _, cap, _, a, b) = live_war();
+    w.player = Some(k);
+    w.combat.lead_scroll = true;
+    let id = open_field(&mut w, t, cap, a, b);
+    steps(&mut w, t, 3000);
+    assert_eq!(w.combat.fights[&id].round, 0);
+    w.battle_lead(id, LeadChoice::Lead);
+    steps(&mut w, t, 3000);
+    assert_eq!(w.combat.fights[&id].round, 0, "развёртывание держит");
+    w.fight_deploy(id);
+    steps(&mut w, t, 2000);
+    assert!(w.combat.fights[&id].round > 0);
+    // без свитка (headless) и в чужом бою — не ждут
+    let (mut w, k, _, cap, _, a, b) = live_war();
+    w.player = Some(k);
+    let id = open_field(&mut w, t, cap, a, b);
+    assert!(!w.lead_pending(id), "свиток не показывают — бой не ждёт");
+    steps(&mut w, t, 2000);
+    assert!(w.combat.fights[&id].round > 0);
+    let (mut w, k, fr, cap, _, a, b) = live_war();
+    let other = (0..w.kingdoms.len()).find(|&x| x != k && x != fr).unwrap();
+    w.player = Some(other);
+    w.combat.lead_scroll = true;
+    let id = open_field(&mut w, t, cap, a, b);
+    assert!(!w.lead_pending(id), "бой без армии игрока не ждёт");
+    steps(&mut w, t, 2000);
+    assert!(w.combat.fights[&id].round > 0);
+}
+
+#[test]
+fn assault_gate_holds_until_the_scroll_is_answered() {
+    let t = t();
+    let (mut w, k, _, _, paris, a, b) = live_war();
+    w.player = Some(k);
+    w.combat.lead_scroll = true;
+    w.disband_army(b).unwrap();
+    if !w.provinces[paris as usize - 1].town.has_id(t, "palisade") {
+        w.provinces[paris as usize - 1]
+            .town
+            .complete(t, t.b("palisade"));
+    }
+    // гарнизон держит стену, пока таран подходит: штурм не кончается за пару раундов
+    let g = &mut w.armies.garrisons[paris as usize - 1].squads;
+    g.clear();
+    for _ in 0..6 {
+        g.push(Squad::full(&t.army, t.army.u("feudal knight")));
+    }
+    add_squads(&mut w, a, &["swordsman"; 6]);
+    w.armies
+        .armies
+        .get_mut(&a)
+        .unwrap()
+        .engines
+        .push(Squad::full(&t.army, t.army.u("battering ram")));
+    let id = w
+        .request_battle(t, BattleKind::TownAssault, paris, vec![a], vec![])
+        .unwrap();
+    let gate0 = w.siege_works(id).unwrap().gate;
+    // свиток висит: ни раундов, ни тарана у ворот (`RAM_APPROACH` считает раунды)
+    steps(&mut w, t, 10_000);
+    assert_eq!(w.combat.fights[&id].round, 0);
+    assert_eq!(w.siege_works(id).unwrap().gate, gate0, "ворота целы");
+    w.battle_lead(id, LeadChoice::Watch);
+    let approach = w.sieges.rules.ram_approach_rounds;
+    let ms = (approach as u64 + 2) * w.combat.rules.round_ms + 100;
+    steps(&mut w, t, ms);
+    assert!(w.armies.battles.contains_key(&id), "штурм идёт");
+    assert!(w.combat.fights[&id].round >= approach);
+    assert!(
+        w.siege_works(id).unwrap().gate < gate0,
+        "после ответа таран у ворот"
+    );
+}

@@ -36,7 +36,7 @@ const Z_ATMO: f32 = 5.0;
 /// Всплесков одновременно (пул).
 const SPLASHES: usize = 90;
 /// Кадров всплеска в секунду.
-const SPLASH_FPS: f32 = 22.0;
+pub(crate) const SPLASH_FPS: f32 = 22.0;
 /// Скорость падения капель, виртуальных px/с: крупные (ближние) → мелкие (дальние).
 const RAIN_SPEED: [f32; 3] = [820.0, 640.0, 470.0];
 /// Сколько секунд видна строка отладки Shift+W.
@@ -146,14 +146,15 @@ pub struct WeatherNow {
 #[derive(Resource)]
 struct AtmoPending(Handle<RawBytes>);
 
+/// Листы `particles.in2` и их картинки (загружены — ресурс есть). Берёт и боевой вид (Q16).
 #[derive(Resource)]
-struct AtmoAssets {
-    defs: ParticleDefs,
+pub(crate) struct AtmoAssets {
+    pub(crate) defs: ParticleDefs,
     images: HashMap<String, Handle<Image>>,
 }
 
 impl AtmoAssets {
-    fn image(&self, file: &str) -> Handle<Image> {
+    pub(crate) fn image(&self, file: &str) -> Handle<Image> {
         self.images.get(file).cloned().unwrap_or_default()
     }
 }
@@ -368,24 +369,23 @@ fn update_weather(
 // ---------------------------------------------------------------- частицы
 
 /// Простой генератор для разброса частиц (вид, не симуляция — детерминизм не нужен).
-fn rnd(state: &mut u64) -> f32 {
+pub(crate) fn rnd(state: &mut u64) -> f32 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
     *state ^= *state << 17;
     (*state >> 40) as f32 / (1u64 << 24) as f32
 }
 
-fn spawn_particle(
-    commands: &mut Commands,
-    root: Entity,
-    a: &AtmoAssets,
+/// Скорость (виртуальные px/с, y вниз), кадр листа и покачивание частицы. Дождь: столбец листа —
+/// наклон струи по ветру облаков, скорость по размеру (0 — крупные, ближние); снег — снос ветром
+/// и покачивание. Общее для карты и поля боя (Q16).
+pub(crate) fn particle_motion(
     sheet: &ParticleSheet,
     size: usize,
     snow: bool,
     seed: &mut u64,
-) {
-    let pos = Vec2::new(rnd(seed) * BASE_W, rnd(seed) * BASE_H);
-    let (vel, rect, sway) = if snow {
+) -> (Vec2, [u32; 4], f32) {
+    if snow {
         let fall = 38.0 + rnd(seed) * 46.0;
         (
             Vec2::new(WIND.x * 0.8, fall),
@@ -401,7 +401,20 @@ fn spawn_particle(
             sheet.frame_rect(col, (rnd(seed) * sheet.rows as f32) as u32),
             0.0,
         )
-    };
+    }
+}
+
+fn spawn_particle(
+    commands: &mut Commands,
+    root: Entity,
+    a: &AtmoAssets,
+    sheet: &ParticleSheet,
+    size: usize,
+    snow: bool,
+    seed: &mut u64,
+) {
+    let pos = Vec2::new(rnd(seed) * BASE_W, rnd(seed) * BASE_H);
+    let (vel, rect, sway) = particle_motion(sheet, size, snow, seed);
     let mut sprite = atlas_sprite(&a.image(&sheet.file), rect);
     sprite.color = Color::srgba(1.0, 1.0, 1.0, sheet.opacity());
     commands.spawn((
@@ -540,7 +553,7 @@ fn move_particles(
     }
 }
 
-fn rect(r: [u32; 4]) -> Rect {
+pub(crate) fn rect(r: [u32; 4]) -> Rect {
     Rect::new(
         r[0] as f32,
         r[1] as f32,

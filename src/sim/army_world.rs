@@ -1051,7 +1051,10 @@ impl SimWorld {
             .and_then(|&a| self.armies.get(a))
             .ok_or(ArmyError::NoArmy)?;
         let pos = first.pos;
-        let attacker_kingdom = first.owner.or(first.rebel.map(|r| r.against));
+        // мятежники держав не держат: сторона без державы (`None`), как у защитника-мятежника ниже.
+        // `rebel.against` здесь давал стороне мятежников державу их цели — игрока, — и табличка
+        // исхода читала сторону мятежников как державу игрока («Поражение» при «Победил: Франция»)
+        let attacker_kingdom = first.owner;
         let plunder_bonus = first.bonus.plunder_speed_pct;
         let defender_kingdom = match defenders.first().and_then(|&d| self.armies.get(d)) {
             Some(d) => d.owner,
