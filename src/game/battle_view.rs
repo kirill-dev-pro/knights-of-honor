@@ -21,7 +21,8 @@
 //!   `Defs/Misc/particles.in2`, что над картой (Q26: капли трёх размеров с наклоном по ветру,
 //!   снежинки, всплески `plok_z` / `plok_w` по местности), и пелена непогоды; переключатель
 //!   «Облака / дождь» гасит их и здесь.
-//! * **Shift+G** — отладочный бой сразу в боевом виде (как Shift+B для панели Q15).
+//! * **Shift+G** — отладочный бой сразу в боевом виде (как Shift+B для панели Q15); **Shift+W** в
+//!   боевом виде — погода боя ясно → дождь → снег (отладка листов `particles.in2`).
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -1019,6 +1020,17 @@ fn scene_input(
         return;
     };
     let w = &mut world.0;
+    // Shift+W — отладка: погода боя ясно → дождь → снег (как Shift+W над картой, Q26); клин — W
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let debug_weather = shift && keys.just_pressed(KeyCode::KeyW);
+    if debug_weather && let Some(b) = w.armies.battles.get_mut(&bid) {
+        b.weather = match b.weather {
+            Weather::Clear => Weather::Rain,
+            Weather::Rain => Weather::Snow,
+            Weather::Snow => Weather::Clear,
+        };
+        info!("бой Q16: погода боя {bid} — {:?} (Shift+W)", b.weather);
+    }
     // клавиши: построения, плотность, разворот, особые приказы, фильтры, развёртывание, выход
     for (key, act) in [
         (KeyCode::KeyI, Act::Form(FormKind::Line)),
@@ -1031,7 +1043,7 @@ fn scene_input(
         (KeyCode::KeyG, Act::Stand),
         (KeyCode::KeyF, Act::Hold),
     ] {
-        if keys.just_pressed(key) {
+        if keys.just_pressed(key) && !(debug_weather && key == KeyCode::KeyW) {
             apply_act(w, &mut scene, act);
         }
     }
@@ -2125,6 +2137,9 @@ fn rebuild_decor(
     }
 }
 
+/// Что пересобирает эффекты поля: бой, его погода, листы загружены, «Облака / дождь».
+type FxKey = (Option<BattleId>, Option<Weather>, bool, bool);
+
 /// Погода и ночь: частицы листов `particles.in2` (те же, что над картой, Q26) и тёмная пелена
 /// ночи. Переключатель «Облака / дождь» (`AtmoSettings`) гасит и капли над полем.
 #[allow(clippy::too_many_arguments)]
@@ -2146,7 +2161,7 @@ fn scene_fx(
         ),
         Without<Drop>,
     >,
-    mut last: Local<Option<(Option<BattleId>, bool, bool)>>,
+    mut last: Local<Option<FxKey>>,
     mut seed: Local<u64>,
     mut next: Local<usize>,
 ) {
@@ -2156,8 +2171,12 @@ fn scene_fx(
     }
     let bid = scene.battle;
     let rain_on = settings.as_deref().is_none_or(|s| s.clouds_rain);
-    // листы грузятся в фоне: пришли — пересобрать
-    let key = (bid, atmo.is_some(), rain_on);
+    // листы грузятся в фоне: пришли — пересобрать; погода боя меняется отладкой Shift+W
+    let weather = bid
+        .zip(world.as_deref())
+        .and_then(|(bid, w)| w.armies.battles.get(&bid))
+        .map(|b| b.weather);
+    let key = (bid, weather, atmo.is_some(), rain_on);
     if *last != Some(key) {
         *last = Some(key);
         commands.entity(*fx_root).despawn_children();

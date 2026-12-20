@@ -137,6 +137,8 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
     await waitLog('бой Q15: исход', s2, 60);
     // табличка встаёт не в тот же кадр, что строка исхода: «Хорошо» — с запасом
     await page.waitForTimeout(2000);
+    // лоялисты напали на армию игрока: табличка «Победа!» / «Поражение» сходится с «Победил:»
+    await shot('08b_loyalists_plaque');
     await click(272 + 240, 170 + 330 - 24, 1500);
   }
   await page.mouse.move(...at(900, 600));

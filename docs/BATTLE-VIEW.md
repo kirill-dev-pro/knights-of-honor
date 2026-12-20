@@ -16,7 +16,7 @@ F5–F9, медальоны маршалов и полосы морали, ка�
 | `src/sim/battle_tests.rs` | 6 тестов Q16: построения в шансах удара, слом клином и мораль, Stand Ground, Hold Fire, свиток и сохранение, ночь и погода |
 | `src/game/battle_view.rs` | сцена: свиток `WinKind::Lead`, фигурки отрядов, построения перетаскиванием, фильтры, HUD, миникарта ромбом, день/ночь и погода, Shift+G |
 | `src/game/ui.rs` | `WinKind::Lead` (слот `Free`), глушение глобальных хоткеев при активном виде |
-| `web/smoke_q16.cjs` | смоук: старт → свиток → «Веду сам» → развёртывание → перетаскивание → квадрат → бой → фильтры → табличка исхода → карта → Shift+G; кадры `docs/smoke/q16/` |
+| `web/smoke_q16.cjs` | смоук: старт → свиток → «Веду сам» → развёртывание → перетаскивание → квадрат → бой → фильтры → табличка исхода → карта → Shift+G → Shift+W (дождь, снег); кадры `docs/smoke/q16/` |
 
 ## Свиток и развёртывание
 
@@ -152,6 +152,8 @@ Town Assault, Siege, River Cross, Camp Assault, Fortified Camp Assault; **Sea Ba
   `ui::ui_clicks` (кнопки панели), `ui::hud_buttons_hover`, `battle_ui::draw_news/battle_input`
   (вести под сценой). Пауза и скорость (`sim_keys`) работают.
 * **Shift+G** — отладочный бой сразу в боевом виде (мятежники, как Shift+B для панели Q15).
+* **Shift+W** в боевом виде — погода боя ясно → дождь → снег (отладка листов `particles.in2`;
+  меняет `Battle.weather`, а с ней и штраф стрелкам). Клин — по-прежнему W без Shift.
 * Сохранение: `Combat.lead`, `Fight.deployed`, `Fighter.formation/shock` — `serde(default)`;
   старые сохранения грузятся с развёрнутым боем и шеренгами (тест `lead_scroll_deploys_and_saves`).
 
