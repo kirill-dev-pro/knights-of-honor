@@ -330,13 +330,20 @@ function session(page, logs, out) {
   const ui3 = session(p3, logs3, out);
   await ui3.start();
   await ui3.key('Space', 1200);
-  await ui3.key('Escape', 600);
   const r0 = logs3.length;
   await ui3.shiftKey('KeyN', 'q18: бунт', r0);
   await p3.waitForTimeout(1500);
   await ui3.key('KeyP', 600);
-  await ui3.key('Tab', 1500);
-  const sw = await ui3.shotCursor('27_cursor_strat_sword_rebels', ['sword'], MAP, 16);
+  // поверх карты — панель провинции и семейные уведомления («Родился принц»): Enter снимает уведомления,
+  // Esc — верхнее окно; если Esc открыл меню (окон уже не было), следующий круг его закроет
+  let sw = null;
+  for (let round = 0; round < 3 && !sw; round++) {
+    await ui3.key('Enter', 500);
+    await ui3.key('Enter', 500);
+    await ui3.key('Escape', 600);
+    await ui3.key('Tab', 1500);
+    sw = await ui3.shotCursor('27_cursor_strat_sword_rebels', ['sword'], MAP, 16);
+  }
   console.log(logs3.filter((l) => /q18: /.test(l)).join('\n'));
   if (!sw) throw new Error('стратегический sword не найден');
   logs.push(...logs3.filter((l) => /pageerror|panicked|error:/.test(l)));
