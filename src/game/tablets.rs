@@ -22,6 +22,7 @@ use super::front::Front;
 use super::hud::{Z_HUD, Z_HUD_TEXT};
 use super::load::{GameData, Session};
 use super::map::MapCam;
+use super::map_layers::{self, Layer, MapLayers};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::text::{Align, BitmapText, Fonts};
 use super::ui::{OpenWindows, UiPointer, UiWindow, WinKind};
@@ -63,6 +64,16 @@ impl MiniBtn {
         MiniBtn::Map,
     ];
 
+    /// Слой карты, который переключает кнопка (`map_layers`).
+    pub fn layer(self) -> Option<Layer> {
+        match self {
+            MiniBtn::Portraits => Some(Layer::Portraits),
+            MiniBtn::Icons => Some(Layer::Icons),
+            MiniBtn::Labels => Some(Layer::Names),
+            _ => None,
+        }
+    }
+
     /// Ключ подсказки `ui_help;08WVInterface;<key>[_0|_1]`.
     fn help(self) -> &'static str {
         match self {
@@ -83,6 +94,7 @@ pub enum HotAct {
     Open(WinKind),
     TogglePolitical,
     CycleZoom,
+    ToggleLayer(Layer),
 }
 
 /// Окно миникарты `square_minimap.in2` и шаг кнопок (`[child_N]` x = 18, 58, …, 218; y = 5).
@@ -128,6 +140,7 @@ pub fn hot_action(h: Hot) -> Option<HotAct> {
         Hot::Books | Hot::Gold => HotAct::Open(WinKind::Economy),
         Hot::Minimap(MiniBtn::Politmap) => HotAct::TogglePolitical,
         Hot::Minimap(MiniBtn::Zoom) => HotAct::CycleZoom,
+        Hot::Minimap(b) if b.layer().is_some() => HotAct::ToggleLayer(b.layer()?),
         _ => return None,
     })
 }
@@ -329,6 +342,12 @@ pub fn mini_frame(hovered: bool, toggled: bool) -> Option<i32> {
     }
 }
 
+/// Кадр кнопки слоя карты: включённый слой и наведение — кадр 1 (сверено с оригиналом: так кнопка
+/// выглядит и без мыши, пока слой показан), выключенный — как на запечённой раме.
+pub fn layer_frame(hovered: bool, on: bool) -> Option<i32> {
+    (hovered || on).then_some(1)
+}
+
 /// Подсказка места `h` с живыми числами.
 fn tip_text(
     h: Hot,
@@ -336,6 +355,7 @@ fn tip_text(
     w: Option<&crate::sim::SimWorld>,
     cost: Option<(i64, i64)>,
     political: bool,
+    layers: &MapLayers,
 ) -> String {
     let k = w.and_then(|w| w.player.map(|p| &w.kingdoms[p]));
     let help = |key: &str| t.get(&format!("ui_help;08WVInterface;{key}"));
@@ -383,7 +403,12 @@ fn tip_text(
                     "view_shorthelp_0"
                 }),
                 MiniBtn::Zoom | MiniBtn::Map => help(b.help()),
-                _ => help(&format!("{}_0", b.help())),
+                // «_0» — «Показать…» (слой скрыт), «_1» — «Скрыть…»
+                _ => help(&format!(
+                    "{}_{}",
+                    b.help(),
+                    b.layer().is_some_and(|l| layers.get(l)) as u8
+                )),
             };
             let mut s = format!("{title}\n{}", help(&format!("{}_d", b.help())));
             if hot_action(h).is_none() {
@@ -423,6 +448,7 @@ fn tablets_input(
     mut hot: ResMut<HudHotspots>,
     mut msg: Local<Option<(String, f64)>>,
     mut minis: Query<(&MiniOverlay, &mut Sprite, &mut Visibility)>,
+    mut layers: ResMut<MapLayers>,
 ) {
     let political = session.as_ref().is_some_and(|s| s.political);
     // панели под боевой сценой (Q16) и под меню не работают
@@ -436,10 +462,11 @@ fn tablets_input(
     });
     let h = v.and_then(hot_at);
     for (m, mut sprite, mut vis) in &mut minis {
-        let frame = mini_frame(
-            h == Some(Hot::Minimap(m.0)),
-            m.0 == MiniBtn::Politmap && political && !blocked,
-        );
+        let hovered = h == Some(Hot::Minimap(m.0));
+        let frame = match m.0.layer() {
+            Some(l) => layer_frame(hovered, layers.get(l)),
+            None => mini_frame(hovered, m.0 == MiniBtn::Politmap && political && !blocked),
+        };
         if let Some(f) = frame {
             let x = (f * MINI_BTN) as f32;
             let y = (m.0 as i32 * MINI_BTN) as f32;
@@ -483,6 +510,10 @@ fn tablets_input(
                 hot.tip = None;
                 return;
             }
+            Some(HotAct::ToggleLayer(l)) => {
+                layers.toggle(l);
+                info!("{}", map_layers::layers_log(&layers));
+            }
             Some(HotAct::CycleZoom) => {
                 let c = &mut cam.0;
                 c.zoom = next_zoom(c.zoom, c.min_zoom, c.max_zoom);
@@ -503,7 +534,7 @@ fn tablets_input(
         _ => None,
     };
     let mut s = match texts.as_ref() {
-        Some(t) => tip_text(h, t, world.as_ref().map(|w| &w.0), cost, political),
+        Some(t) => tip_text(h, t, world.as_ref().map(|w| &w.0), cost, political, &layers),
         None => String::new(),
     };
     if let Some((m, _)) = msg
@@ -632,7 +663,20 @@ mod tests {
             hot_action(Hot::Minimap(MiniBtn::Politmap)),
             Some(HotAct::TogglePolitical)
         );
-        assert_eq!(hot_action(Hot::Minimap(MiniBtn::Labels)), None);
+        // «Портреты», «Значки», «Названия» — слои карты
+        assert_eq!(
+            hot_action(Hot::Minimap(MiniBtn::Labels)),
+            Some(HotAct::ToggleLayer(Layer::Names))
+        );
+        assert_eq!(
+            hot_action(Hot::Minimap(MiniBtn::Portraits)),
+            Some(HotAct::ToggleLayer(Layer::Portraits))
+        );
+        assert_eq!(
+            hot_action(Hot::Minimap(MiniBtn::Icons)),
+            Some(HotAct::ToggleLayer(Layer::Icons))
+        );
+        assert_eq!(hot_action(Hot::Minimap(MiniBtn::Map)), None);
         // кнопки миникарты над самой миникартой (794,641) и правее нижней панели (до 789)
         for (h, r) in &all {
             if matches!(h, Hot::Minimap(_)) {
@@ -662,6 +706,10 @@ mod tests {
         assert_eq!(mini_frame(false, true), Some(2));
         assert_eq!(mini_frame(true, true), Some(2));
         assert_eq!(MiniBtn::Zoom as i32, 4);
+        // слой карты: показан — кадр 1 и без мыши, скрыт — запечённый
+        assert_eq!(layer_frame(false, true), Some(1));
+        assert_eq!(layer_frame(true, false), Some(1));
+        assert_eq!(layer_frame(false, false), None);
     }
 
     #[test]

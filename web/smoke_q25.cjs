@@ -3,7 +3,10 @@
 // золото (F6) и вера (C) с верхней панели → 6 кнопок нижней панели F1, F5–F9 → кнопки миникарты (политический
 // обзор, масштаб) → курсоры по состоянию: свой город (deploy), поход (hand-anim), перетаскивание (hand.bmp),
 // (Shift+S) осада вражеского замка, штурм «Веду сам»: развёртывание, ворота, стена (лестницы / пролом), враг → вторая партия:
-// грабёж деревни, приказ «Атака» над вражеской землёй (assault) → HD ×2 (deviceScaleFactor 2).
+// грабёж деревни, приказ «Атака» над вражеской землёй (assault) → третья партия: бунтовщики (Shift+N) у
+// столицы, своя армия выбрана — стратегический sword над вражеской армией → HD ×2 (deviceScaleFactor 2).
+// Слои миникарты «Портреты / Значки / Названия» (кнопки 2–4 над миникартой, `koh.layers=` в консоли): портреты
+// маршалов с полоской морали над армиями, без рядов населения и подписей городов — кадры 19c–19e.
 // Курсор — спрайт в канвасе (на кадрах виден), его смену ремейк пишет в консоль `koh.cursor=<имя>`: цели на
 // карте (вражеский замок, деревня, свой город) смоук находит, обводя мышью сетку точек.
 // Запуск как у web/smoke.cjs (PWCORE, CHROME, URL; SMOKE_LOGS=1 — консоль):
@@ -217,6 +220,28 @@ function session(page, logs, out) {
   await page.waitForTimeout(500);
   await key('Tab', 1500);
 
+  // 6b. слои карты (кнопки миникарты 2–4: x 775 + 18 + 40 · i + 13): «Портреты» вкл. — портрет маршала и
+  // полоска морали над армией; «Значки» и «Названия» выкл. — без рядов населения и подписей; затем назад
+  const layer = async (i, expect) => {
+    const from = logs.length;
+    await click(775 + 18 + 40 * i + 13, 621, 900);
+    await waitLog(expect, from, 10);
+  };
+  await layer(1, 'koh.layers=portraits:1,icons:1,names:1');
+  await move(500, 420, 600);
+  await shot('19c_layers_portraits_on');
+  await cursorAt(775 + 18 + 40 * 2 + 13, 621, 'hand-anim');
+  await page.waitForTimeout(500);
+  await shot('19d_layers_icons_tooltip_hide');
+  await layer(2, 'koh.layers=portraits:1,icons:0,names:1');
+  await layer(3, 'koh.layers=portraits:1,icons:0,names:0');
+  await move(500, 420, 600);
+  await shot('19e_layers_no_icons_no_names');
+  await layer(1, 'koh.layers=portraits:0,icons:0,names:0');
+  await layer(2, 'koh.layers=portraits:0,icons:1,names:0');
+  await layer(3, 'koh.layers=portraits:0,icons:1,names:1');
+  await move(500, 420, 300);
+
   // 7. Shift+S — война и осада ближайшего чужого города; панель осады (по центру) закрыть крестиком,
   // Tab — камера на армию: над вражеским замком — курсор осады
   const s0 = logs.length;
@@ -294,6 +319,28 @@ function session(page, logs, out) {
   await ui2.key('Escape', 500);
   logs.push(...logs2.filter((l) => /pageerror|panicked|error:/.test(l)));
   await p2.close();
+
+  // 9b. третья партия: Space — столица выбрана, Esc — панель провинции закрыть; Shift+N — бунт в столице
+  // (Q18), пауза P; Tab — армия короля выбрана: над армией бунтовщиков — стратегический sword (приказ Attack)
+  const p3 = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const logs3 = [];
+  p3.on('console', (m) => logs3.push(m.type() + ': ' + m.text()));
+  p3.on('pageerror', (e) => logs3.push('pageerror: ' + e.message));
+  await p3.goto(url, { waitUntil: 'load' });
+  const ui3 = session(p3, logs3, out);
+  await ui3.start();
+  await ui3.key('Space', 1200);
+  await ui3.key('Escape', 600);
+  const r0 = logs3.length;
+  await ui3.shiftKey('KeyN', 'q18: бунт', r0);
+  await p3.waitForTimeout(1500);
+  await ui3.key('KeyP', 600);
+  await ui3.key('Tab', 1500);
+  const sw = await ui3.shotCursor('27_cursor_strat_sword_rebels', ['sword'], MAP, 16);
+  console.log(logs3.filter((l) => /q18: /.test(l)).join('\n'));
+  if (!sw) throw new Error('стратегический sword не найден');
+  logs.push(...logs3.filter((l) => /pageerror|panicked|error:/.test(l)));
+  await p3.close();
 
   // 10. HD ×2: тот же экран при deviceScaleFactor 2 — физический канвас 2048×1536, множитель 2
   const hd = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 2 });

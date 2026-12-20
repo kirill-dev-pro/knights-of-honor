@@ -599,6 +599,7 @@ fn spawn_pop_rows(
                 MapMarker {
                     min_zoom: POP_MIN_ZOOM,
                 },
+                super::map_layers::Layer::Icons,
                 Transform::from_translation(at.extend(s.z)),
                 Visibility::Inherited,
             ))
