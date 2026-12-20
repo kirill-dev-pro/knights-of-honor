@@ -158,7 +158,22 @@ impl Session {
 #[derive(Component)]
 pub struct LoadingLabel;
 
+/// Стадия загрузки на заставке: атрибут `data-koh-stage` у `<html>`, подпись обновляет
+/// `web/index.html`. На телефоне видно, на чём стоит старт (данные → карта → меню → готово).
+pub fn stage(name: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(root) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    {
+        let _ = root.set_attribute("data-koh-stage", name);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = name;
+}
+
 pub fn start_loading(mut commands: Commands, assets: Res<AssetServer>) {
+    stage("данные");
     let mut files: Vec<String> = vec!["maps/realms.bmp".into()];
     files.extend(DATA_FILES.iter().map(|f| format!("data/{f}.json")));
     files.extend(SCREEN_FILES.iter().map(|f| format!("ui/screens/{f}.in2")));
@@ -199,6 +214,7 @@ pub fn finish_loading(
     commands.remove_resource::<Pending>();
     match build(&bytes, &mut images) {
         Ok((pm, data, fonts)) => {
+            stage("карта");
             info!(
                 "политкарта {}×{}, провинций в таблице: {}",
                 pm.map.width(),

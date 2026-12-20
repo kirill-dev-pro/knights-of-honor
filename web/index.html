@@ -42,7 +42,7 @@
   </script>
 </head>
 <body>
-  <div id="koh-title"><span>Knights of Honor — загрузка…</span></div>
+  <div id="koh-title"><span id="koh-stage">Knights of Honor — загрузка…</span></div>
   <div id="koh-movie"><video playsinline preload="auto"></video>
     <div>щелчок, пробел — следующий ролик · Esc — пропустить все</div></div>
   <canvas id="koh-canvas" tabindex="0"></canvas>
@@ -64,6 +64,21 @@
       };
       new MutationObserver(() => ready() && !movieOn && dropTitle())
         .observe(document.documentElement, { attributes: true, attributeFilter: ['data-koh-ready'] });
+
+      // подпись на заставке: стадия из игры (`data-koh-stage`: load.rs, front.rs) и число ресурсов —
+      // на телефоне видно, на чём стоит старт
+      const stageEl = document.getElementById('koh-stage');
+      const setStage = () => {
+        if (!stageEl.isConnected) return;
+        const s = document.documentElement.getAttribute('data-koh-stage') || 'wasm';
+        const n = performance.getEntriesByType('resource').length;
+        stageEl.textContent = 'Knights of Honor — загрузка… · ' + s + (n > 40 ? ' · ' + n + ' ресурсов' : '');
+      };
+      new MutationObserver(setStage).observe(document.documentElement, { attributes: true, attributeFilter: ['data-koh-stage'] });
+      const stageTick = setInterval(() => {
+        if (!stageEl.isConnected) { clearInterval(stageTick); return; }
+        setStage();
+      }, 2000);
 
       const box = document.getElementById('koh-movie');
       const video = box.querySelector('video');

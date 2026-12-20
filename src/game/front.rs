@@ -226,6 +226,7 @@ fn finish_front_loading(
         return;
     };
     commands.insert_resource(FrontLayouts { start, prefs });
+    super::load::stage("меню");
     commands.remove_resource::<FrontPending>();
 }
 
