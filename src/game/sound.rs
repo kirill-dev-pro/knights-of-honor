@@ -33,7 +33,7 @@ use super::front::{Front, FrontInput, PrefRadio, PrefThumb, Screen};
 use super::sim::{SimLog, SimTablesRes, SimWorldRes};
 use super::ui::{OpenWindows, WinKind};
 use crate::data::politmap::ProvinceId;
-use crate::data::sounds::{ClipRef, SoundCatalog, ogg_duration_secs};
+use crate::data::sounds::{ClipRef, SoundCatalog, Track, ogg_duration_secs};
 use crate::sim::SimEvent;
 use crate::sim::army::{ArmyEvent, ArmyState, BattleId, BattleKind, Side, Target};
 use crate::sim::battle::{Density, FState, FormKind};
@@ -485,14 +485,23 @@ fn music_director(
     {
         commands.entity(e).insert(MusicTrack { out: true });
     }
-    let list = data.0.tracks(want.key());
+    // экраны концовок — свой трек из каталога состояния; остальные — случайный трек каталога
+    let list: Vec<&Track> = match want.fixed_track() {
+        Some((dir, path)) => data
+            .0
+            .tracks(dir)
+            .iter()
+            .filter(|t| t.path == path)
+            .collect(),
+        None => data.0.tracks(want.key()).iter().collect(),
+    };
     let seed = world.as_ref().map_or(0, |w| w.seed);
     let Some(i) = pick_track(seed, want, *nth, list.len(), last) else {
         *cur = None;
         return;
     };
     *nth += 1;
-    let t = &list[i];
+    let t = list[i];
     // новое состояние — с затуханием, следующий трек того же — сразу
     let fade = if same { 1.0 } else { 0.0 };
     let e = commands

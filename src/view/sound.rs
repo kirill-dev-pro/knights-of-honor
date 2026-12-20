@@ -17,16 +17,51 @@ use serde::{Deserialize, Serialize};
 use crate::data::sounds::{BisSituation, SoundCatalog};
 use crate::sim::army::{BattleKind, Fate, Side};
 use crate::sim::battle::Note;
+use crate::sim::endgame::{EndKind, EndTitle};
 use crate::sim::rng::{SimRng, Stream};
 use crate::sim::tables::Profession;
 
-/// Состояние музыки (`[music]` в `sounds.in2`).
+/// Состояние музыки (`[music]` в `sounds.in2`) и экраны концовок Q22 (`MusicOverride`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MusicState {
     Menu,
     World,
     Battle,
+    /// Картина концовки «Победа!» (военная, императорская, малая).
+    Victory,
+    /// Картина концовки «Поражение!» (военное поражение, признание чужого императора).
+    Defeat,
+    /// Картина концовки «Отставка!».
+    Retire,
+    /// Окно «Счёт игры».
+    Score,
 }
+
+/// Треки экранов концовок: в `sounds.in2` 1.05 только menu/world/battle, своей музыки у `CEndGameWnd` /
+/// `CScoreWnd` нет (в exe строк о ней нет) — флаг ремейка: подобраны из 18 треков игры
+/// (состояние-каталог, путь файла в `data/sounds.json`).
+pub const END_MUSIC: [(MusicState, &str, &str); 4] = [
+    (
+        MusicState::Victory,
+        "battle",
+        "sound/music/battle/12_march_of_honor.ogg",
+    ),
+    (
+        MusicState::Defeat,
+        "world",
+        "sound/music/world/06_knights_fall.ogg",
+    ),
+    (
+        MusicState::Retire,
+        "world",
+        "sound/music/world/08_echo_in_eternity.ogg",
+    ),
+    (
+        MusicState::Score,
+        "battle",
+        "sound/music/battle/09_pride_or_pain.ogg",
+    ),
+];
 
 impl MusicState {
     pub fn key(self) -> &'static str {
@@ -34,7 +69,42 @@ impl MusicState {
             MusicState::Menu => "menu",
             MusicState::World => "world",
             MusicState::Battle => "battle",
+            MusicState::Victory => "victory",
+            MusicState::Defeat => "defeat",
+            MusicState::Retire => "retire",
+            MusicState::Score => "score",
         }
+    }
+
+    /// Свой трек экрана концовки: (каталог `sounds.in2`, путь файла); `None` — случайный трек каталога
+    /// [`MusicState::key`].
+    pub fn fixed_track(self) -> Option<(&'static str, &'static str)> {
+        END_MUSIC
+            .iter()
+            .find(|(s, _, _)| *s == self)
+            .map(|&(_, dir, path)| (dir, path))
+    }
+}
+
+/// Музыка картины концовки по её заголовку.
+pub fn end_music(title: EndTitle) -> MusicState {
+    match title {
+        EndTitle::Victory => MusicState::Victory,
+        EndTitle::Defeat => MusicState::Defeat,
+        EndTitle::Retire => MusicState::Retire,
+    }
+}
+
+/// Реплика вестника при открытии картины концовки (`Voice/Messages`): «Европа покорена», «вы император»,
+/// «императором стал другой», «держава уничтожена». Малую победу вестник уже объявил событием ядра
+/// (`kingdom advantages`), отставка — без реплики.
+pub fn end_herald(kind: EndKind) -> Option<&'static str> {
+    match kind {
+        EndKind::MilitaryVictory => Some("coquer europe"),
+        EndKind::Emperor => Some("won emperor"),
+        EndKind::OtherEmperor => Some("loose emperor"),
+        EndKind::MilitaryDefeat => Some("kingdom destroyed"),
+        EndKind::Minor | EndKind::Retirement => None,
     }
 }
 
@@ -492,6 +562,41 @@ mod tests {
     use super::*;
     use crate::data::sounds::BisPart;
 
+    /// Экраны концовок (Q22): у каждого заголовка свой трек, у счёта — свой; треки есть в каталоге игры
+    /// и звучат файлом с диска; вестник — существующие реплики `Voice/Messages`.
+    #[test]
+    fn end_screens_have_own_music_and_herald() {
+        let b = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/web/assets/data/sounds.json"
+        ))
+        .expect("sounds.json");
+        let c = SoundCatalog::from_json(&b).expect("каталог");
+        let mut seen = std::collections::BTreeSet::new();
+        for kind in EndKind::ALL {
+            let m = end_music(kind.title());
+            let (dir, path) = m.fixed_track().expect("свой трек");
+            assert!(
+                c.tracks(dir).iter().any(|t| t.path == path),
+                "{path} нет в music.{dir}"
+            );
+            assert!(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("web/assets")
+                    .join(path)
+                    .exists()
+            );
+            seen.insert(path);
+            if let Some(h) = end_herald(kind) {
+                assert!(!c.herald(h).is_empty(), "реплики «{h}» нет");
+            }
+        }
+        assert_eq!(seen.len(), 3, "победа, поражение и отставка — разные треки");
+        let (_, score) = MusicState::Score.fixed_track().unwrap();
+        assert!(!seen.contains(score), "у счёта игры свой трек");
+        assert_eq!(end_music(EndTitle::Victory).key(), "victory");
+    }
+
     #[test]
     fn music_state_rules() {
         assert_eq!(music_state(true, false, false), Some(MusicState::Menu));
@@ -500,6 +605,7 @@ mod tests {
         assert_eq!(music_state(false, true, false), Some(MusicState::World));
         assert_eq!(music_state(false, true, true), Some(MusicState::Battle));
         assert_eq!(MusicState::World.key(), "world");
+        assert_eq!(MusicState::World.fixed_track(), None);
     }
 
     #[test]

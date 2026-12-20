@@ -4,6 +4,8 @@
 // 15 мин → Shift+A (автосохранение сейчас) → «Отставка» с подтверждением → картина «Отставка!» → «Далее...» →
 // «Счёт игры» (Всего, Армия, Знать) → «Выход» в главное меню → загрузка сохранения со стартового экрана →
 // Shift+Z (все провинции игроку) → картина военной победы → счёт (Экономика) → главное меню.
+// Музыка экранов (Q24 `MusicOverride`): отставка — «Echo in Eternity», победа — «March of Honor» + вестник
+// «coquer europe», счёт — «Pride or Pain», главное меню — снова menu (`data-koh-music`).
 // Запуск как у web/smoke.cjs (PWCORE, CHROME, URL; SMOKE_LOGS=1 — консоль):
 //
 //   URL=http://127.0.0.1:8123/ node web/smoke_q22.cjs docs/smoke/q22
@@ -29,6 +31,19 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
       await page.waitForTimeout(250);
     }
     throw new Error(`нет «${s}» в консоли:\n` + logs.join('\n'));
+  };
+  // музыка экранов (Q24 `data-koh-music` = «состояние:трек», `data-koh-voice` — последняя реплика)
+  const attr = (name) => page.evaluate((n) => document.documentElement.getAttribute(n) || '', name);
+  const waitAttr = async (name, prefix, secs = 20) => {
+    for (let i = 0; i < secs * 4; i++) {
+      const v = await attr(name);
+      if (v.startsWith(prefix) || (name === 'data-koh-voice' && v.includes(prefix))) {
+        console.log(`${name} = ${v}`);
+        return v;
+      }
+      await page.waitForTimeout(250);
+    }
+    throw new Error(`${name}: нет «${prefix}», сейчас «${await attr(name)}»`);
   };
   const print = (from, re) => logs.slice(from).filter((l) => re.test(l)).forEach((l) => console.log(l));
   await waitLog('стратегическая карта готова');
@@ -146,8 +161,10 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   print(n, /концовка:|счёт:/);
   await page.waitForTimeout(1500);
   await shot('13_end_retire');
+  await waitAttr('data-koh-music', 'retire:Echo in Eternity');
   await click(465 + 50, 662 + 10, 1500);
   await shot('14_score_total');
+  await waitAttr('data-koh-music', 'score:Pride or Pain');
   await click(102 + 42, 187 + 42, 900); // «Армия»
   await shot('15_score_military');
   await click(844 + 42, 297 + 42, 900); // «Знать»
@@ -156,6 +173,7 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await click(861 + 63, 687 + 26, 1500); // «Выход»
   await waitLog('счёт: выход в главное меню', n, 10);
   await shot('17_main_menu');
+  await waitAttr('data-koh-music', 'menu:');
 
   // 6. «Один игрок» → «Сохраненные игры» → первое (новейшее — автосохранение) → Shift+Z → военная победа
   await click(890, 271, 900);
@@ -172,8 +190,11 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   print(n, /отладка: Shift\+Z|концовка:|счёт:/);
   await page.waitForTimeout(1500);
   await shot('19_end_military_victory');
+  await waitAttr('data-koh-music', 'victory:March of Honor');
+  await waitAttr('data-koh-voice', 'вестник: coquer europe');
   await key('Enter', 1500);
   await shot('20_score_victory_total');
+  await waitAttr('data-koh-music', 'score:Pride or Pain');
   await click(102 + 42, 297 + 42, 900); // «Экономика»
   await shot('21_score_economy');
   await click(844 + 42, 187 + 42, 900); // «Держава»
