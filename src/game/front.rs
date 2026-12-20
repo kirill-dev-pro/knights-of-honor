@@ -152,6 +152,8 @@ enum Action {
     Toggle(String),
     /// Ползунок громкости окна настроек (Q24): имя `CBScrollBar`, щелчок — стрелки ±шаг или место в полосе.
     Slider(String),
+    /// Корень меню: Esc закрывает меню и возвращает на карту (Esc с карты его открывает — симметрия).
+    Close,
 }
 
 /// Бегунок ползунка громкости: имя контрола и его левый край/ширина в окне (сдвигает `sound::sync_pref_sound`).
@@ -689,6 +691,7 @@ fn menu_input(
     mut atmo: ResMut<super::atmosphere::AtmoSettings>,
     mut sound: ResMut<super::sound::SoundSettings>,
     mut autosave: ResMut<super::endgame::AutosavePrefs>,
+    session: Option<Res<super::load::Session>>,
 ) {
     let Some(screen) = front.screen else { return };
     if super::endgame::own_screen(screen) || screen == Screen::Select {
@@ -713,6 +716,9 @@ fn menu_input(
     }
     if input.keys.contains(&KeyCode::Escape) {
         chosen = Some(match screen {
+            // корень с идущей партией: Esc с карты открывает меню, из корня закрывает его обратно;
+            // с титульного экрана (партии нет) — как было, ничего
+            Screen::Main if session.is_some() => Action::Close,
             Screen::Main => return,
             Screen::Alone | Screen::Credits => Action::Open(Screen::Main),
             _ => Action::Back,
@@ -740,6 +746,7 @@ fn menu_input(
                 super::sound::click_slider(&mut sound, &name, cur.x - r.x as f32, r.w as f32);
             }
         }
+        Some(Action::Close) => front.close(),
         Some(Action::Exit) => {
             // в браузере выйти некуда — вкладку закрывает игрок
             if cfg!(not(target_arch = "wasm32")) {
