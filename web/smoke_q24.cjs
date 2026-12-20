@@ -168,7 +168,13 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await key('Space', 700);
   await waitLog('бой Q16: бой начат', b, 20);
   await waitLog('ack_charge', b, 30);
-  await waitLog('комментатор', b, 120);
+  // комментатор: бой идёт 15–20 с, реплика (заметка, порог потерь/морали, бегство) может прийти и к самому
+  // концу — ждём её или исхода боя, а после исхода ещё 20 с (реплика из очереди голосов доигрывает)
+  for (let i = 0; i < 180 * 4 && !has('комментатор', b) && !has('бой Q15: исход', b); i++) {
+    if (logs.some((l) => /pageerror|panicked/.test(l))) break;
+    await page.waitForTimeout(250);
+  }
+  if (!has('комментатор', b)) await waitLog('комментатор', b, 20);
   await page.waitForTimeout(800);
   a = await note('бой, комментатор');
   await shot('07_battle_commentator');
