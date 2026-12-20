@@ -11,6 +11,7 @@
 
 use bevy::math::Vec2;
 
+use crate::sim::army::Weather;
 use crate::sim::rng::{SimRng, Stream};
 
 /// Длина эпохи погоды, мс игрового времени (2 игровые минуты; в данных оригинала не нашлось — подобрано).
@@ -117,6 +118,21 @@ pub fn particle_count(weather: MapWeather) -> usize {
     }
 }
 
+/// Погода над полем боя (Q16, `Battle.weather`) на языке погоды карты: те же листы `particles.in2`,
+/// пасмурность и пелена, что над стратегической картой.
+pub fn battle_weather(w: Weather) -> MapWeather {
+    match w {
+        Weather::Clear => MapWeather::Clear,
+        Weather::Rain => MapWeather::Rain,
+        Weather::Snow => MapWeather::Snow,
+    }
+}
+
+/// Частиц над полем боя высотой `field_h` px: та же плотность, что на экране карты 1024×768.
+pub fn field_particle_count(weather: MapWeather, field_h: f32) -> usize {
+    (particle_count(weather) as f32 * field_h / crate::view::BASE_H).round() as usize
+}
+
 /// Столбец листа капель (наклоны −0,7, −0,33, 0, 0,33, 0,7) для отношения ветра vx/vy.
 pub fn rain_column(slope: f32) -> u32 {
     ((slope / 0.33).round() as i32 + 2).clamp(0, 4) as u32
@@ -159,6 +175,21 @@ pub fn shore_wave<const N: usize>(water: &[[bool; N]; N]) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battle_weather_uses_map_sheets_on_field_area() {
+        assert_eq!(battle_weather(Weather::Clear), MapWeather::Clear);
+        assert_eq!(battle_weather(Weather::Rain), MapWeather::Rain);
+        assert_eq!(battle_weather(Weather::Snow), MapWeather::Snow);
+        // поле 1024×576 — три четверти экрана карты
+        assert_eq!(field_particle_count(MapWeather::Rain, 576.0), 315);
+        assert_eq!(field_particle_count(MapWeather::Snow, 576.0), 195);
+        assert_eq!(field_particle_count(MapWeather::Clear, 576.0), 0);
+        assert_eq!(
+            field_particle_count(MapWeather::Rain, crate::view::BASE_H),
+            particle_count(MapWeather::Rain)
+        );
+    }
 
     #[test]
     fn weather_cycle_covers_all() {

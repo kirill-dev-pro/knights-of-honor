@@ -17,8 +17,10 @@
 //!   slightly)», щиты боевых бонусов; справа фильтры и медальон день/ночь; снизу карточка
 //!   отряда, команды построений, значки отрядов и ромбовидная миникарта.
 //! * **День/ночь и погода**: `Battle.night` / `Battle.weather` (бросок от `Stream::BattleView`);
-//!   ночь — тёмная пелена и лунный медальон, дождь и снег — падающие частицы
-//!   (`Defs/Misc/particles.in2`).
+//!   ночь — тёмная пелена и лунный медальон, дождь и снег — частицы тех же листов
+//!   `Defs/Misc/particles.in2`, что над картой (Q26: капли трёх размеров с наклоном по ветру,
+//!   снежинки, всплески `plok_z` / `plok_w` по местности), и пелена непогоды; переключатель
+//!   «Облака / дождь» гасит их и здесь.
 //! * **Shift+G** — отладочный бой сразу в боевом виде (как Shift+B для панели Q15).
 
 use std::collections::{BTreeSet, HashMap};
@@ -27,14 +29,17 @@ use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
 use super::assets::RawBytes;
+use super::atmosphere::{AtmoAssets, AtmoSettings, SPLASH_FPS, particle_motion, rect, rnd};
 use super::load::{GameData, Session};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::strat::{KingdomArt, StratWorld, anchor, atlas_sprite, sprite_image};
 use super::text::{Align, BitmapText};
 use super::ui::{OpenWindows, UiPointer, UiWindow, WinKind};
+use crate::data::particles::ParticleSheet;
 use crate::data::screens::IRect;
-use crate::sim::army::{BattleId, BattleKind, Side, Terrain, Weather};
+use crate::sim::army::{Battle, BattleId, BattleKind, Side, Terrain, Weather};
 use crate::sim::battle::{Density, FState, FormKind, LeadChoice, Src};
+use crate::view::atmosphere::{MapWeather, battle_weather, field_particle_count, haze};
 use crate::view::raster::recolor;
 use crate::view::strat::{dir8, percent_hash};
 use crate::view::virtual_to_world;
@@ -62,8 +67,8 @@ const SPEED: f32 = 90.0;
 /// Радиус выбора фигурки и зазор клика, px.
 const PICK: f32 = 30.0;
 const CLICK_SLOP: f32 = 4.0;
-/// Капель дождя и снежинок.
-const DROPS: usize = 130;
+/// Всплесков над полем одновременно (пул).
+const FIELD_SPLASHES: usize = 60;
 /// Рампа мятежников и лагерей (серая), как у фигур Q14.
 const NEUTRAL_COLOR: u8 = 0;
 
@@ -290,8 +295,29 @@ struct FigBanner;
 #[derive(Component)]
 struct FigRing;
 
+/// Капля или снежинка над полем (виртуальные px экрана, y вниз) — лист `particles.in2`.
 #[derive(Component)]
-struct Drop(f32, f32);
+struct Drop {
+    pos: Vec2,
+    vel: Vec2,
+    /// Снег: амплитуда и фаза покачивания.
+    sway: f32,
+    phase: f32,
+    /// Дождь: где капля «долетает» до земли (y), там — всплеск.
+    land_y: f32,
+    splash: bool,
+}
+
+/// Всплеск из пула поля: кадр столбика `plok_z` (суша) или `plok_w` (вода).
+#[derive(Component)]
+struct FieldSplash {
+    t: f32,
+    sheet: usize,
+}
+
+/// Пелена непогоды (пасмурность), как над картой.
+#[derive(Component)]
+struct WeatherVeil;
 
 #[derive(Component)]
 struct DragRect;
@@ -2099,82 +2125,207 @@ fn rebuild_decor(
     }
 }
 
-/// Погода и ночь: падающие частицы (`particles.in2`) и тёмная пелена ночи.
+/// Погода и ночь: частицы листов `particles.in2` (те же, что над картой, Q26) и тёмная пелена
+/// ночи. Переключатель «Облака / дождь» (`AtmoSettings`) гасит и капли над полем.
 #[allow(clippy::too_many_arguments)]
 fn scene_fx(
     mut commands: Commands,
     time: Res<Time>,
     world: Option<Res<SimWorldRes>>,
     scene: Res<Scene>,
+    atmo: Option<Res<AtmoAssets>>,
+    settings: Option<Res<AtmoSettings>>,
     fx_root: Option<Single<Entity, With<FxRoot>>>,
-    mut drops: Query<(&mut Transform, &Drop)>,
-    mut last: Local<Option<BattleId>>,
+    mut drops: Query<(&mut Drop, &mut Transform), Without<FieldSplash>>,
+    mut splashes: Query<
+        (
+            &mut FieldSplash,
+            &mut Sprite,
+            &mut Transform,
+            &mut Visibility,
+        ),
+        Without<Drop>,
+    >,
+    mut last: Local<Option<(Option<BattleId>, bool, bool)>>,
+    mut seed: Local<u64>,
+    mut next: Local<usize>,
 ) {
     let Some(fx_root) = fx_root else { return };
+    if *seed == 0 {
+        *seed = 0x51f1_5eed_0b47_71e5;
+    }
     let bid = scene.battle;
-    if *last != bid {
-        *last = bid;
+    let rain_on = settings.as_deref().is_none_or(|s| s.clouds_rain);
+    // листы грузятся в фоне: пришли — пересобрать
+    let key = (bid, atmo.is_some(), rain_on);
+    if *last != Some(key) {
+        *last = Some(key);
         commands.entity(*fx_root).despawn_children();
         if let (Some(bid), Some(world)) = (bid, world.as_deref())
             && let Some(b) = world.armies.battles.get(&bid)
         {
-            if b.night {
-                commands.spawn((
-                    ChildOf(*fx_root),
-                    NightVeil,
-                    Sprite::from_color(
-                        Color::srgba(0.05, 0.07, 0.16, 0.48),
-                        Vec2::new(1024.0, 576.0),
-                    ),
-                    Anchor::TOP_LEFT,
-                    Transform::from_xyz(0.0, -64.0, 1.4),
-                    Visibility::Inherited,
-                ));
-            }
-            if b.weather != Weather::Clear {
-                let snow = b.weather == Weather::Snow;
-                for i in 0..DROPS {
-                    let x = percent_hash(i as u32, 31) as f32 % 1024.0;
-                    let y = 64.0 + percent_hash(i as u32, 37) as f32 % 576.0;
-                    let sp = if snow {
-                        50.0 + percent_hash(i as u32, 41) as f32 % 60.0
-                    } else {
-                        260.0 + percent_hash(i as u32, 43) as f32 % 160.0
-                    };
-                    commands.spawn((
-                        ChildOf(*fx_root),
-                        Drop(
-                            sp,
-                            percent_hash(i as u32, 47) as f32 % std::f32::consts::TAU,
-                        ),
-                        Sprite::from_color(
-                            if snow {
-                                Color::srgba(1.0, 1.0, 1.0, 0.8)
-                            } else {
-                                Color::srgba(0.72, 0.82, 0.95, 0.45)
-                            },
-                            Vec2::new(if snow { 3.0 } else { 2.0 }, if snow { 3.0 } else { 13.0 }),
-                        ),
-                        Anchor::TOP_LEFT,
-                        Transform::from_translation(Vec2::new(x, y).extend(1.3)),
-                    ));
-                }
-            }
+            spawn_field_fx(
+                &mut commands,
+                *fx_root,
+                b,
+                atmo.as_deref().filter(|_| rain_on),
+                &mut seed,
+            );
         }
     }
+    let Some(a) = atmo.as_deref() else { return };
+    let dt = time.delta_secs().min(0.1);
     let t = time.elapsed_secs();
-    let dt = time.delta_secs();
-    for (mut tf, d) in &mut drops {
-        let (pos, z) = (tf.translation.truncate(), tf.translation.z);
-        let mut q = pos;
-        q.y += d.0 * dt;
-        q.x += (t + d.1).sin() * 12.0 * dt;
-        if q.y > 640.0 {
-            q.y = 64.0;
+    let (top, h) = (FIELD.y as f32, FIELD.h as f32);
+    let mut land: Vec<Vec2> = Vec::new();
+    for (mut p, mut tf) in &mut drops {
+        let v = p.vel;
+        p.pos += v * dt;
+        let mut x = p.pos.x;
+        if p.sway > 0.0 {
+            x += (t * 1.3 + p.phase).sin() * p.sway;
         }
-        q.x = q.x.rem_euclid(1024.0);
-        tf.translation = Vec3::new(q.x, -q.y, z);
+        if p.vel.y > 200.0 && p.pos.y > p.land_y {
+            if p.splash {
+                land.push(p.pos + Vec2::new(4.0, 12.0));
+            }
+            p.pos.y = top + rnd(&mut seed) * 16.0;
+            p.pos.x = rnd(&mut seed) * FIELD.w as f32;
+            p.land_y = field_land_y(&mut seed);
+        } else if p.pos.y > top + h {
+            p.pos.y -= h;
+        }
+        p.pos.x = p.pos.x.rem_euclid(FIELD.w as f32);
+        tf.translation = Vec3::new(x.rem_euclid(FIELD.w as f32), -p.pos.y, tf.translation.z);
     }
+    // всплески: пул по кругу (лист выбран по местности при сборке)
+    let total = splashes.iter().count();
+    for at in land {
+        if total == 0 {
+            break;
+        }
+        let idx = *next % total;
+        *next += 1;
+        if let Some((mut s, mut sprite, mut tf, mut vis)) = splashes.iter_mut().nth(idx) {
+            let d = &a.defs.drop_images[s.sheet];
+            s.t = 0.0;
+            sprite.rect = Some(rect(d.frame_rect(0, 0)));
+            tf.translation = Vec3::new(at.x, -at.y.min(top + h - 2.0), tf.translation.z);
+            *vis = Visibility::Inherited;
+        }
+    }
+    for (mut s, mut sprite, _, mut vis) in &mut splashes {
+        if *vis == Visibility::Hidden {
+            continue;
+        }
+        let d = &a.defs.drop_images[s.sheet];
+        s.t += dt;
+        let frame = (s.t * SPLASH_FPS) as u32;
+        if frame >= d.rows {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        sprite.rect = Some(rect(d.frame_rect(0, frame)));
+    }
+}
+
+/// Где капля долетает до земли поля (y экрана).
+fn field_land_y(seed: &mut u64) -> f32 {
+    FIELD.y as f32 + 40.0 + rnd(seed) * (FIELD.h as f32 - 40.0)
+}
+
+/// Ночь, пелена непогоды и частицы боя `b`; `atmo` — листы `particles.in2` (нет — без капель:
+/// ещё грузятся или «Облака / дождь» выключены).
+fn spawn_field_fx(
+    commands: &mut Commands,
+    root: Entity,
+    b: &Battle,
+    atmo: Option<&AtmoAssets>,
+    seed: &mut u64,
+) {
+    let field = Vec2::new(FIELD.w as f32, FIELD.h as f32);
+    let top = FIELD.y as f32;
+    if b.night {
+        commands.spawn((
+            ChildOf(root),
+            NightVeil,
+            Sprite::from_color(Color::srgba(0.05, 0.07, 0.16, 0.48), field),
+            Anchor::TOP_LEFT,
+            Transform::from_xyz(0.0, -top, 1.4),
+            Visibility::Inherited,
+        ));
+    }
+    let mw = battle_weather(b.weather);
+    if !mw.precipitation() {
+        return;
+    }
+    commands.spawn((
+        ChildOf(root),
+        WeatherVeil,
+        Sprite::from_color(Color::srgba(0.80, 0.82, 0.85, haze(mw)), field),
+        Anchor::TOP_LEFT,
+        Transform::from_xyz(0.0, -top, 1.2),
+        Visibility::Inherited,
+    ));
+    let Some(a) = atmo else { return };
+    let snow = mw == MapWeather::Snow;
+    let sheets: Vec<&ParticleSheet> = a.defs.air(snow).collect();
+    if sheets.is_empty() {
+        return;
+    }
+    let n = field_particle_count(mw, field.y);
+    for i in 0..n {
+        // дождь: поровну крупных, средних, мелких; снег — по записям particles.in2
+        let k = i % sheets.len();
+        let sheet = sheets[k];
+        let pos = Vec2::new(rnd(seed) * field.x, top + rnd(seed) * field.y);
+        let (vel, r, sway) = particle_motion(sheet, k, snow, seed);
+        let mut sprite = atlas_sprite(&a.image(&sheet.file), r);
+        sprite.color = Color::srgba(1.0, 1.0, 1.0, sheet.opacity());
+        commands.spawn((
+            ChildOf(root),
+            Drop {
+                pos,
+                vel,
+                sway,
+                phase: rnd(seed) * std::f32::consts::TAU,
+                land_y: field_land_y(seed),
+                splash: !snow && k == 0,
+            },
+            sprite,
+            Anchor::TOP_LEFT,
+            Transform::from_xyz(pos.x, -pos.y, 1.3 + 0.01 * (2 - k.min(2)) as f32),
+        ));
+    }
+    // всплески: суша (`plok_z`) или вода (`plok_w`) по местности боя
+    if !snow {
+        let water = b.terrain == Terrain::Water;
+        let mut want: Vec<usize> = (0..a.defs.drop_images.len())
+            .filter(|&i| a.defs.drop_images[i].on_water == water)
+            .collect();
+        if want.is_empty() {
+            want = (0..a.defs.drop_images.len()).collect();
+        }
+        // листов всплесков нет совсем — нет и пула
+        let pool = if want.is_empty() { 0 } else { FIELD_SPLASHES };
+        for i in 0..pool {
+            let sheet = want[i % want.len()];
+            let d = &a.defs.drop_images[sheet];
+            let mut sprite = atlas_sprite(&a.image(&d.file), d.frame_rect(0, 0));
+            sprite.color = Color::srgba(1.0, 1.0, 1.0, d.opacity());
+            commands.spawn((
+                ChildOf(root),
+                FieldSplash { t: 1.0, sheet },
+                sprite,
+                Transform::from_xyz(0.0, 0.0, 1.25),
+                Visibility::Hidden,
+            ));
+        }
+    }
+    info!(
+        "бой Q16: погода {} — частиц {n} по листам particles.in2",
+        mw.ru()
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
