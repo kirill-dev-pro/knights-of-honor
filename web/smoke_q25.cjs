@@ -334,16 +334,18 @@ function session(page, logs, out) {
   await ui3.shiftKey('KeyN', 'q18: бунт', r0);
   await p3.waitForTimeout(1500);
   await ui3.key('KeyP', 600);
-  // поверх карты — панель провинции и семейные уведомления («Родился принц»): Enter снимает уведомления,
-  // Esc — верхнее окно; если Esc открыл меню (окон уже не было), следующий круг его закроет
-  let sw = null;
-  for (let round = 0; round < 3 && !sw; round++) {
-    await ui3.key('Enter', 500);
-    await ui3.key('Enter', 500);
+  // семейные уведомления («Родился принц») — Enter; затем Esc до пустого стека окон (журнал
+  // `ui: esc → stack=` в ui.rs): панель провинции накрывает центр экрана, а король с мятежниками
+  // под ней — с открытой панелью наведения на фигуры нет и sword не появляется
+  await ui3.key('Enter', 500);
+  await ui3.key('Enter', 500);
+  for (let i = 0; i < 4; i++) {
+    const m = logs3.filter((l) => l.includes('ui: esc → stack=')).pop();
+    if (m && m.includes('stack=[]')) break;
     await ui3.key('Escape', 600);
-    await ui3.key('Tab', 1500);
-    sw = await ui3.shotCursor('27_cursor_strat_sword_rebels', ['sword'], MAP, 16);
   }
+  await ui3.key('Tab', 1500);
+  const sw = await ui3.shotCursor('27_cursor_strat_sword_rebels', ['sword'], MAP, 16);
   console.log(logs3.filter((l) => /q18: /.test(l)).join('\n'));
   if (!sw) throw new Error('стратегический sword не найден');
   logs.push(...logs3.filter((l) => /pageerror|panicked|error:/.test(l)));

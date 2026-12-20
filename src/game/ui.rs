@@ -627,6 +627,7 @@ pub fn hotkeys(
             Some(k) => open.close(k),
             None => open.open(WinKind::Menu),
         }
+        bevy::prelude::info!("ui: esc → stack={:?}", open.0);
     }
     if keys.any_just_pressed([KeyCode::F10, KeyCode::Numpad3]) {
         session.political = !session.political;
