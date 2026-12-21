@@ -72,6 +72,10 @@ pub enum WinKind {
     BattleResult,
     /// Свиток «Assault» / «I'll Lead» (Q16, `battle_view.rs`).
     Lead,
+    /// Панель чужой провинции и державы внизу экрана (`foreign.rs`).
+    Foreign,
+    /// Свиток этой панели: экономика, слухи, дипломатический статус.
+    ForeignScroll,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,7 +88,7 @@ enum Slot {
 }
 
 impl WinKind {
-    pub const ALL: [WinKind; 21] = [
+    pub const ALL: [WinKind; 23] = [
         WinKind::Province,
         WinKind::Economy,
         WinKind::Overview,
@@ -106,6 +110,8 @@ impl WinKind {
         WinKind::Battle,
         WinKind::BattleResult,
         WinKind::Lead,
+        WinKind::Foreign,
+        WinKind::ForeignScroll,
     ];
 
     /// Ключ фона `ui/windows/<key>.png` и раскладки `ui/screens/<key>.in2`.
@@ -130,7 +136,9 @@ impl WinKind {
             | WinKind::Recruit
             | WinKind::Battle
             | WinKind::BattleResult
-            | WinKind::Lead => "army",
+            | WinKind::Lead
+            | WinKind::Foreign
+            | WinKind::ForeignScroll => "army",
         }
     }
 
@@ -149,9 +157,11 @@ impl WinKind {
             WinKind::Province | WinKind::Legend | WinKind::LegendReligion | WinKind::Rumors => {
                 Slot::Right
             }
-            WinKind::Town | WinKind::Army => Slot::Left,
+            WinKind::Town | WinKind::Army | WinKind::Foreign => Slot::Left,
             WinKind::Recruit => Slot::Right,
-            WinKind::Battle | WinKind::BattleResult | WinKind::Lead => Slot::Free,
+            WinKind::Battle | WinKind::BattleResult | WinKind::Lead | WinKind::ForeignScroll => {
+                Slot::Free
+            }
             _ => Slot::Center,
         }
     }
@@ -341,6 +351,8 @@ pub fn spawn_ui(
                 | WinKind::Battle
                 | WinKind::BattleResult
                 | WinKind::Lead
+                | WinKind::Foreign
+                | WinKind::ForeignScroll
         ) {
             continue;
         }

@@ -8,6 +8,8 @@
 //!     непроходим (армия идёт в обход; отчёт §«Армия»: «горы непроходимы»);
 //!   * **большая река** (флаг `RIVER_BIG`): отрезок пересекает клетку `wrivers` medium / forks
 //!     (тайлы 17…52; thin 1…16 — броды) — переход `River`, враг на том берегу даёт бой на переправе;
+//! * сетка путей (`ArmyMap::nav`, клетка 64 px): вода (≥ половины клетки) скалы и пики (`obj_wmount*`) непроходимы, большие
+//!   реки — переправа, остальное — провинция клетки; по ней армия идёт к любой точке карты;
 //! * побережье — провинция, у которой есть клетка `wshores` (клетка 64 px) в пределах соседних 16-px
 //!   клеток суши;
 //! * местность провинции (для типа боя) — по текстурам и деревьям в квадрате 41 × 41 клетки у замка.
@@ -22,6 +24,7 @@ use crate::data::strat::StratDefs;
 use crate::data::worldmap::{CELL_PX, CELLS, WorldGrids};
 use crate::sim::army::Terrain;
 use crate::sim::army_map::{ArmyMap, LinkKind};
+use crate::sim::army_nav::{BLOCKED, NAV_PX, NO_PROVINCE, NavGrid};
 use crate::view::strat::castle_world;
 
 /// Смещение стоянки от точки замка, мировые px (страт-px 100 × 16 / 9).
@@ -30,6 +33,12 @@ pub const CAMP_DY: f32 = 178.0;
 const MOUNTAIN_SHARE_PCT: usize = 60;
 /// Тайлы `wrivers` больших рек (medium 17…28, forks 29…52).
 const RIVER_BIG: std::ops::RangeInclusive<u8> = 17..=52;
+
+/// Доля скальных вершин, с которой клетка сетки путей непроходима.
+const ROCK_CELL_PCT: usize = 60;
+
+/// Радиус подошвы нарисованной горы, мировые px (спрайт ≈ 130 страт-px шириной).
+const PEAK_R: f32 = 60.0;
 
 /// Готовый граф (строится один раз на карту).
 #[derive(Resource, Clone)]
@@ -44,6 +53,20 @@ fn rock_textures(defs: &StratDefs) -> Vec<u8> {
             (n.contains("rock") && !n.contains("grass")) || n.starts_with("snow")
         })
         .filter_map(|(k, _)| k.parse().ok())
+        .collect()
+}
+
+/// Нарисованные горы (`obj_wmount*`): точки объектов, мировые px.
+fn peaks(defs: &StratDefs) -> Vec<Vec2> {
+    let mount: Vec<bool> = defs
+        .object_names
+        .iter()
+        .map(|n| n.starts_with("obj_wmount"))
+        .collect();
+    defs.objects
+        .iter()
+        .filter(|o| mount.get(o[0] as usize).copied().unwrap_or(false))
+        .map(|o| Vec2::new(o[1] as f32, o[2] as f32))
         .collect()
 }
 
@@ -108,7 +131,63 @@ pub fn build(data: &GameData, pm: &Politmap, grids: &WorldGrids, defs: &StratDef
             map.terrain[p] = terrain_at(grids, &rock, *c);
         }
     }
+    map.nav = Some(nav_grid(grids, &rock, &peaks(defs)));
     map
+}
+
+/// Сетка путей: клетка 64 px = 4 × 4 клетки провинций, клетка `wrivers` той же стороны.
+fn nav_grid(grids: &WorldGrids, rock: &[u8], peaks: &[Vec2]) -> NavGrid {
+    let k = NAV_PX as usize / CELL_PX as usize;
+    let side = CELLS / k;
+    let mut prov = Vec::with_capacity(side * side);
+    let mut river = Vec::with_capacity(side * side);
+    for y in 0..side {
+        for x in 0..side {
+            let (mut sea, mut rocky) = (0, 0);
+            let mut land: Vec<(ProvinceId, u32)> = Vec::new();
+            for dy in 0..k {
+                for dx in 0..k {
+                    let (cx, cy) = (x * k + dx, y * k + dy);
+                    if grids.realms.is_sea(cx as i64, cy as i64) {
+                        sea += 1;
+                    } else if let Some(p) = grids.realms.province(cx as i64, cy as i64) {
+                        match land.iter_mut().find(|l| l.0 == p) {
+                            Some(l) => l.1 += 1,
+                            None => land.push((p, 1)),
+                        }
+                    }
+                    if rock.contains(&grids.textures.get(cx, cy)) {
+                        rocky += 1;
+                    }
+                }
+            }
+            let all = k * k;
+            prov.push(if sea * 2 >= all || rocky * 100 >= all * ROCK_CELL_PCT {
+                BLOCKED
+            } else {
+                land.iter()
+                    .max_by_key(|l| (l.1, std::cmp::Reverse(l.0)))
+                    .map_or(NO_PROVINCE, |l| l.0)
+            });
+            river.push(RIVER_BIG.contains(&grids.rivers.get(x, y)));
+        }
+    }
+    // нарисованные горы: клетки под подошвой пика
+    let cell = NAV_PX as f32;
+    let reach = (PEAK_R / cell).ceil() as i64;
+    for &c in peaks {
+        let (px, py) = ((c.x / cell) as i64, (c.y / cell) as i64);
+        for y in py - reach..=py + reach {
+            for x in px - reach..=px + reach {
+                let mid = (Vec2::new(x as f32, y as f32) + 0.5) * cell;
+                let inside = (0..side as i64).contains(&x) && (0..side as i64).contains(&y);
+                if inside && mid.distance(c) < PEAK_R {
+                    prov[y as usize * side + x as usize] = BLOCKED;
+                }
+            }
+        }
+    }
+    NavGrid { side, prov, river }
 }
 
 /// Тип перехода по отрезку между замками.
@@ -223,5 +302,51 @@ mod tests {
         rock.sort();
         // Gray Rock, yellow rock, snow1…6; «… rock grass» — трава с камнями, проходима
         assert_eq!(rock, vec![13, 17, 51, 52, 53, 54, 55, 56]);
+    }
+
+    /// Настоящая карта: по сетке путей доходят от замка к соседнему замку.
+    #[test]
+    fn nav_grid_joins_neighbour_castles() {
+        let read = |rel: &str| {
+            std::fs::read(format!("{}/web/assets/{rel}", env!("CARGO_MANIFEST_DIR")))
+                .unwrap_or_else(|e| panic!("{rel}: {e}"))
+        };
+        let files: Vec<Vec<u8>> = crate::data::worldmap::WORLD_FILES
+            .iter()
+            .map(|f| read(&format!("maps/world/{f}.dt")))
+            .collect();
+        let grids = WorldGrids::from_files(std::array::from_fn(|i| files[i].as_slice())).unwrap();
+        let defs = StratDefs::from_json(&read("data/strat.json")).unwrap();
+        let rock = rock_textures(&defs);
+        let nav = nav_grid(&grids, &rock, &peaks(&defs));
+        let pm = crate::data::politmap::PoliticalMap::from_bmp(&read("maps/realms.bmp")).unwrap();
+        let provs: serde_json::Value =
+            serde_json::from_slice(&read("data/provinces.json")).unwrap();
+        let mut castle = std::collections::HashMap::new();
+        for p in provs["provinces"].as_array().unwrap() {
+            let g = |i: usize| p["castle_pt"][i].as_i64().unwrap() * 16 + 8;
+            castle.insert(p["id"].as_u64().unwrap() as ProvinceId, [g(0), g(1)]);
+        }
+        let m = crate::sim::army::MPX;
+        let camp = |p: ProvinceId| castle.get(&p).map(|c| [c[0] * m, (c[1] + 178) * m]);
+        let (mut all, mut lost) = (0, Vec::new());
+        for (a, nb) in pm.adjacency(3).iter().enumerate() {
+            for &b in nb.iter().filter(|&&b| b as usize > a) {
+                let (Some(pa), Some(pb)) = (camp(a as ProvinceId), camp(b)) else {
+                    continue;
+                };
+                all += 1;
+                match nav.path(pa, a as ProvinceId, pb, b, true, &|_| true) {
+                    Some(h) => {
+                        let last = h.last().unwrap();
+                        assert_eq!((last.to, last.pt), (b, pb));
+                    }
+                    None => lost.push((a, b)),
+                }
+            }
+        }
+        println!("пар {all}, без пути {}: {lost:?}", lost.len());
+        assert!(all > 300, "{all}");
+        assert!(lost.is_empty(), "{lost:?}");
     }
 }

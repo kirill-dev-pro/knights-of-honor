@@ -37,9 +37,9 @@ use crate::data::ani::{AniCursor, CursorFrame, parse_ani, parse_bmp_keyed};
 use crate::data::politmap::ProvinceId;
 use crate::data::strat::ZoneSite;
 use crate::sim::SimWorld;
-use crate::sim::army::{ArmyId, BattleKind, CampId, Order, Side, Target};
+use crate::sim::army::{ArmyId, BattleKind, CampId, MPX, Order, Side, Target};
 use crate::sim::zones::ZoneKind;
-use crate::view::strat::{castle_world, world_to_strat};
+use crate::view::strat::{castle_world, strat_to_world, world_to_strat};
 use crate::view::virtual_to_world;
 
 /// Курсор поверх окон, меню и подсказок (камера видит z до 1000).
@@ -149,6 +149,8 @@ pub struct MapHover {
     pub prov: Option<ProvinceId>,
     pub prov_hostile: bool,
     pub prov_own: bool,
+    /// Точка под курсором, мировые px × `MPX`.
+    pub at: [i64; 2],
 }
 
 /// ПКМ выбранной своей армией: приказ, цель и курсор. `pending` — приказ панели армии, ждущий цели.
@@ -181,7 +183,7 @@ pub fn rclick_plan(pending: Option<Order>, h: &MapHover) -> Option<(Order, Targe
             } else if h.prov_own && h.town {
                 (Order::March, Target::Province(p), CursorKind::Deploy)
             } else {
-                (Order::March, Target::Province(p), CursorKind::HandAnim)
+                (Order::March, Target::Point(p, h.at), CursorKind::HandAnim)
             })
         }
     }
@@ -367,6 +369,8 @@ pub fn map_hover(
         return h;
     };
     h.prov = Some(p);
+    let at = strat_to_world(s);
+    h.at = [(at.x * MPX as f32) as i64, (at.y * MPX as f32) as i64];
     let owner = w.province(p).and_then(|x| x.owner);
     h.prov_own = owner.is_some() && owner == mine.owner;
     h.prov_hostile = w.hostile_province(mine.owner, mine.rebel, p);
@@ -814,11 +818,16 @@ mod tests {
         let h = MapHover {
             army: Some((42, false)),
             prov: Some(3),
+            at: [7000, 9000],
             ..default()
         };
         assert_eq!(
             rclick_plan(None, &h),
-            Some((Order::March, Target::Province(3), CursorKind::HandAnim))
+            Some((
+                Order::March,
+                Target::Point(3, [7000, 9000]),
+                CursorKind::HandAnim
+            ))
         );
         // вражеский замок — осада, деревня — грабёж, земля — поход
         assert_eq!(

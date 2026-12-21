@@ -43,6 +43,8 @@ pub struct ArmyMap {
     /// Провинция у моря (есть береговые клетки): можно садиться на корабль и высаживаться.
     pub coastal: Vec<bool>,
     pub terrain: Vec<Terrain>,
+    /// Сетка путей: армии идут по земле к любой точке; `None` — только от замка к замку.
+    pub nav: Option<super::army_nav::NavGrid>,
 }
 
 impl ArmyMap {
@@ -67,6 +69,7 @@ impl ArmyMap {
             links,
             coastal: vec![false; n],
             terrain: vec![Terrain::Plain; n],
+            nav: None,
         }
     }
 

@@ -788,6 +788,12 @@ impl SimWorld {
             || self.kingdoms[k].suzerain == Some(o)
     }
 
+    /// Куда может идти армия по приказу. Игрок ходит и по нейтральной земле, как в оригинале (1.05
+    /// ведёт армию Москвы через мирную Ливонию); ИИ чужие границы без войны не нарушает.
+    fn may_enter(&self, owner: Option<usize>, p: ProvinceId) -> bool {
+        (owner.is_some() && owner == self.player) || self.passable(owner, p)
+    }
+
     // -----------------------------------------------------------------------------------------
     // приказы
     // -----------------------------------------------------------------------------------------
@@ -827,7 +833,7 @@ impl SimWorld {
         Ok(a)
     }
 
-    /// Поход к цели: путь по суше от замка к замку (горы в обход, чужая земля — только на войне);
+    /// Поход к цели: путь по суше (скалы, море — в обход; для ИИ чужая земля — только на войне);
     /// на море — напрямую к побережью.
     pub fn march(&mut self, _t: &SimTables, army: ArmyId, target: Target) -> Result<(), ArmyError> {
         let a = self.army_ready(army)?;
@@ -837,6 +843,7 @@ impl SimWorld {
             Target::Province(p) | Target::Town(p) | Target::Siege(p) | Target::Zone(p, _) => {
                 (p, map.camp_of(p))
             }
+            Target::Point(p, at) => (p, Some(at)),
             Target::Army(id) => {
                 let b = self.armies.get(id).ok_or(ArmyError::NoArmy)?;
                 if !self.hostile(a, b) {
@@ -875,34 +882,68 @@ impl SimWorld {
                 link: LinkKind::Sea,
             }]
         } else {
-            let pass = |p: ProvinceId| self.passable(owner, p);
-            let route = map.land_path(a.province, dest, &pass).ok_or_else(|| {
-                if map.land_path(a.province, dest, &|_| true).is_some() {
-                    ArmyError::NoPassage
-                } else {
-                    ArmyError::NoPath
-                }
-            })?;
-            let mut hops: Vec<Hop> = route
-                .into_iter()
-                .filter_map(|(p, link)| map.camp_of(p).map(|pt| Hop { to: p, pt, link }))
-                .collect();
-            // последняя точка — сама цель (армия, лагерь)
-            match hops.last_mut() {
-                Some(h) => h.pt = end_pt,
-                None => hops.push(Hop {
-                    to: dest,
-                    pt: end_pt,
-                    link: LinkKind::Land,
-                }),
-            }
-            hops
+            self.land_hops(a, dest, end_pt, matches!(target, Target::Point(..)))?
         };
         let a = self.armies.armies.get_mut(&army).unwrap();
         a.path = hops;
         a.target = Some(target);
         a.state = ArmyState::Marching;
         Ok(())
+    }
+
+    /// Путь по суше до точки `end_pt` провинции `dest`: по сетке, а где её нет — от замка к замку.
+    fn land_hops(
+        &self,
+        a: &Army,
+        dest: ProvinceId,
+        end_pt: [i64; 2],
+        field: bool,
+    ) -> Result<Vec<Hop>, ArmyError> {
+        let map = self.army_map();
+        let owner = a.owner;
+        let pass = |p: ProvinceId| self.may_enter(owner, p);
+        let mine = owner.is_some() && owner == self.player;
+        let route = map.land_path(a.province, dest, &pass);
+        if let Some(nav) = &map.nav {
+            let find = |ok: &dyn Fn(ProvinceId) -> bool| {
+                nav.path(a.pos, a.province, end_pt, dest, !field, ok)
+            };
+            // ИИ ищет в коридоре графа (быстро), игрок — по всей карте
+            let found = if mine {
+                find(&pass)
+            } else {
+                route
+                    .as_ref()
+                    .and_then(|r| find(&|p| r.iter().any(|&(q, _)| q == p)))
+            };
+            if let Some(hops) = found {
+                return Ok(hops);
+            }
+            if mine {
+                return Err(ArmyError::NoPath);
+            }
+        }
+        let route = route.ok_or_else(|| {
+            if map.land_path(a.province, dest, &|_| true).is_some() {
+                ArmyError::NoPassage
+            } else {
+                ArmyError::NoPath
+            }
+        })?;
+        let mut hops: Vec<Hop> = route
+            .into_iter()
+            .filter_map(|(p, link)| map.camp_of(p).map(|pt| Hop { to: p, pt, link }))
+            .collect();
+        // последняя точка — сама цель (армия, лагерь)
+        match hops.last_mut() {
+            Some(h) => h.pt = end_pt,
+            None => hops.push(Hop {
+                to: dest,
+                pt: end_pt,
+                link: LinkKind::Land,
+            }),
+        }
+        Ok(hops)
     }
 
     pub fn stop_army(&mut self, army: ArmyId) -> Result<(), ArmyError> {
@@ -1212,7 +1253,7 @@ impl SimWorld {
         let map = self.army_map.0.clone();
         let mut best: Option<(usize, ProvinceId)> = None;
         for &p in &self.kingdoms[k].provinces {
-            if let Some(route) = map.land_path(from, p, &|q| self.passable(Some(k), q))
+            if let Some(route) = map.land_path(from, p, &|q| self.may_enter(Some(k), q))
                 && best.is_none_or(|(n, _)| route.len() < n)
             {
                 best = Some((route.len(), p));
@@ -1577,7 +1618,8 @@ impl SimWorld {
             return;
         }
         let mut budget = a.map_speed(&t.army, &rules) * MPX * ARMY_STEP_MS as i64 / 1000;
-        let mut arrived: Vec<(ProvinceId, LinkKind)> = Vec::new();
+        // (провинция, переправа, событие «пришли»: новая провинция или конец пути)
+        let mut arrived: Vec<(ProvinceId, LinkKind, bool)> = Vec::new();
         while budget > 0 && !a.path.is_empty() {
             let h = a.path[0];
             let d = dist_mpx(a.pos, h.pt);
@@ -1587,9 +1629,10 @@ impl SimWorld {
                     a.heading = [h.pt[0] - a.pos[0], h.pt[1] - a.pos[1]];
                 }
                 a.pos = h.pt;
+                let entered = a.province != h.to;
                 a.province = h.to;
                 a.path.remove(0);
-                arrived.push((h.to, h.link));
+                arrived.push((h.to, h.link, entered || a.path.is_empty()));
             } else {
                 let (dx, dy) = (h.pt[0] - a.pos[0], h.pt[1] - a.pos[1]);
                 a.pos[0] += dx * budget / d.max(1);
@@ -1603,12 +1646,14 @@ impl SimWorld {
         if done {
             a.state = ArmyState::Idle;
         }
-        for &(p, link) in &arrived {
-            self.events.push(ev(ArmyEvent::Arrived {
-                army: id,
-                province: p,
-            }));
-            // враг у замка, куда пришли: бой (на переправе — River Cross)
+        for &(p, link, news) in &arrived {
+            if news {
+                self.events.push(ev(ArmyEvent::Arrived {
+                    army: id,
+                    province: p,
+                }));
+            }
+            // враг там, куда пришли: бой (на переправе — River Cross)
             if self.engage_at(t, id, p, link) {
                 return;
             }

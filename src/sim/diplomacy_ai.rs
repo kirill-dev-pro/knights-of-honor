@@ -51,7 +51,7 @@ impl SimWorld {
                 cands.push(o);
             }
         }
-        cands.retain(|&o| self.alive(o) && !self.is_vassal(o));
+        cands.retain(|&o| self.alive(o) && (!self.is_vassal(o) || self.player == Some(o)));
         if cands.is_empty() {
             return;
         }

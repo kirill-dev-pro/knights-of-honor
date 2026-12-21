@@ -101,7 +101,7 @@ pub fn spawn_hud(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn((
         HintLine(Timer::from_seconds(HINT_SECS, TimerMode::Once)),
         BitmapText::new(
-            "ЛКМ — провинция · перетаскивание — сдвиг · колесо, +/− — масштаб · F1 — клавиши",
+            "ЛКМ — город или войско · ПКМ — поход · перетаскивание — сдвиг · колесо, +/− — масштаб · F1 — клавиши",
             "arial_10",
         )
         .color(HUD_GOLD)

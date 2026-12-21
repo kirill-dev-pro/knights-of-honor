@@ -17,6 +17,7 @@ pub mod elections;
 pub mod endgame;
 pub mod events;
 pub mod family;
+pub mod foreign;
 pub mod front;
 pub mod hud;
 pub mod load;
@@ -68,6 +69,8 @@ impl Plugin for KohPlugin {
             .add_plugins(events::EventsPlugin)
             // армии на карте: граф, фигуры, панель армии и найм (Q14)
             .add_plugins(army_ui::ArmyUiPlugin)
+            // чужая провинция и держава: панель внизу, свитки, аудиенция по портрету короля
+            .add_plugins(foreign::ForeignPlugin)
             // бой на карте: панель, табличка исхода, вести, знаки боёв, Shift+B (Q15)
             .add_plugins(battle_ui::BattleUiPlugin)
             // боевой вид: свиток «I'll Lead», сцена, построения, фильтры, медальоны (Q16)
@@ -106,6 +109,7 @@ impl Plugin for KohPlugin {
                     hud::spawn_hud,
                     load::start_loading,
                     strat::start_strat_loading,
+                    army::load_path_art,
                 ),
             )
             .add_systems(
@@ -156,7 +160,7 @@ impl Plugin for KohPlugin {
                     hud::hide_hint,
                     strat::animate_frames,
                     strat::drift_clouds,
-                    army::sync_armies,
+                    (army::sync_armies, army::draw_path).chain(),
                 )
                     .after(map::hover_province),
             );

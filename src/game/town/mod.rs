@@ -150,11 +150,27 @@ const ART: &[&str] = &[
 /// Строки окна (`data/town_texts.json` — артефакт сборки `web/prepare_town_assets.py`: подписи, ui_help,
 /// настроения). Описания построек — из ядра (`SimTables::buildings[..].description`, Q5b).
 #[derive(Resource, Default)]
-struct TownTexts {
+pub(super) struct TownTexts {
     strings: HashMap<String, String>,
 }
 
 impl TownTexts {
+    /// RU-имя города по латинскому (`eu_towns.tsv`).
+    pub(super) fn town_ru(&self, town: &str) -> Option<&str> {
+        self.strings
+            .get(&format!("eu_towns;{}", town.to_lowercase()))
+            .map(String::as_str)
+    }
+
+    /// Название особенности провинции и её описание (`assets.ini`).
+    pub(super) fn feature_ru(&self, id: &str) -> (String, String) {
+        let get = |k: String| self.strings.get(&k).cloned().unwrap_or_default();
+        (
+            get(format!("assets;{id}")),
+            model::strip_markup(&get(format!("assets;{id}_desc"))),
+        )
+    }
+
     fn parse(texts: &[u8]) -> Result<Self, String> {
         let v: serde_json::Value = serde_json::from_slice(texts).map_err(|e| e.to_string())?;
         let strings = v["strings"]
@@ -782,12 +798,7 @@ impl Cx<'_> {
             .world
             .province(self.pid)
             .and_then(|p| p.town.as_ref())
-            .and_then(|town| {
-                self.texts
-                    .strings
-                    .get(&format!("eu_towns;{}", town.to_lowercase()))
-                    .cloned()
-            })
+            .and_then(|town| self.texts.town_ru(town).map(str::to_owned))
             .unwrap_or_else(|| self.province_ru())
     }
 

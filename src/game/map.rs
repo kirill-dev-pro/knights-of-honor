@@ -4,8 +4,10 @@
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 
+use super::foreign::ForeignUi;
 use super::hud::Z_MAP;
-use super::load::{Politmap, Session};
+use super::load::{GameData, Politmap, Session};
+use super::sim::SimWorldRes;
 use super::strat::{StratRoot, StratWorld};
 use super::ui::{OpenWindows, UiPointer, WinKind};
 use crate::data::politmap::ProvinceId;
@@ -21,6 +23,8 @@ const KEY_PAN_SPEED: f32 = 700.0;
 const CLICK_SLOP: f32 = 4.0;
 /// Левый край панели провинции (1024 − 594 − 6) с запасом и середина свободной части слева от неё.
 const PANEL_LEFT_EDGE: f32 = 410.0;
+/// Полуоси города на стратегической карте (страт-px): щелчок по нему открывает провинцию.
+const TOWN_AXES: Vec2 = Vec2::new(125.0, 90.0);
 pub const FREE_AREA_CENTER: f32 = 212.0;
 
 #[derive(Component)]
@@ -78,7 +82,7 @@ pub fn spawn_map(mut commands: Commands, assets: Res<AssetServer>) {
 }
 
 /// Перетаскивание (любая кнопка мыши), колесо (зум к курсору), стрелки/WASD, `+`/`-`.
-/// Клик левой без сдвига — выбор провинции (панель провинции), по морю — снять выбор.
+/// Клик левой без сдвига — выбор провинции: её город открывает панель, поле и море закрывают.
 #[allow(clippy::too_many_arguments)]
 pub fn map_input(
     pointer: Res<UiPointer>,
@@ -95,6 +99,8 @@ pub fn map_input(
     mut drag: Local<Option<Vec2>>,
     mut press: Local<Option<(Vec2, f32)>>,
     mut cam: ResMut<MapCam>,
+    (world, data): (Option<Res<SimWorldRes>>, Option<Res<GameData>>),
+    mut foreign_ui: ResMut<ForeignUi>,
 ) {
     // боевой вид занимает мышь целиком (Q16)
     if scene.is_some_and(|s| s.battle.is_some()) {
@@ -132,8 +138,33 @@ pub fn map_input(
             if session.selected != id {
                 session.selected = id;
             }
-            match id {
+            let owner = id.and_then(|p| match &world {
+                Some(w) => w.province(p).and_then(|x| x.owner),
+                None => None,
+            });
+            let me = world.as_ref().and_then(|w| w.player);
+            let foreign = owner.is_some() && owner != me;
+            // на стратегической карте провинцию открывает её город, а щелчок по полю закрывает панели
+            // (как в оригинале); на политической — любая земля
+            let in_town = session.political
+                || id
+                    .and_then(|p| data.as_ref()?.world.province(p))
+                    .is_some_and(|p| {
+                        let d = cam.0.virtual_to_map(v) - world_to_strat(castle_world(p.castle_pt));
+                        (d / TOWN_AXES).length() < 1.0
+                    });
+            match id.filter(|_| in_town) {
+                Some(_) if foreign => {
+                    windows.close(WinKind::Province);
+                    foreign_ui.reset(session.political);
+                    windows.open(WinKind::Foreign);
+                }
+                Some(_) if owner.is_some() && !session.political => {
+                    windows.close(WinKind::Province);
+                    windows.open(WinKind::Town);
+                }
                 Some(_) => {
+                    windows.close(WinKind::Foreign);
                     windows.open(WinKind::Province);
                     // панель провинции занимает правую часть экрана: если провинция под ней,
                     // сдвигаем карту так, чтобы точка клика оказалась в левой свободной части
@@ -141,7 +172,11 @@ pub fn map_input(
                         cam.0.drag(Vec2::new(FREE_AREA_CENTER - v.x, 0.0));
                     }
                 }
-                None => windows.close(WinKind::Province),
+                None => {
+                    for k in [WinKind::Province, WinKind::Foreign, WinKind::Town] {
+                        windows.close(k);
+                    }
+                }
             }
         }
         *press = None;

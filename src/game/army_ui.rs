@@ -605,7 +605,7 @@ fn rebuild_panel(
     ui: Res<ArmyUi>,
     content: Option<Single<Entity, With<PanelContent>>>,
     mut hits: ResMut<ArmyHits>,
-    mut last_food: Local<(i64, u32)>,
+    mut last_seen: Local<(i64, u32, ArmyState, bool)>,
 ) {
     let (Some(art), Some(kt), Some(tables), Some(world), Some(data), Some(session), Some(content)) =
         (art, kt, tables, world, data, session, content)
@@ -625,8 +625,10 @@ fn rebuild_panel(
     let sig = (
         a.food() * 1000 + a.squads.len() as i64,
         a.men() + a.province as u32 * 7,
+        a.state,
+        a.at_sea,
     );
-    let visible_changed = sig != *last_food;
+    let visible_changed = sig != *last_seen;
     if !(open.is_changed()
         || selected.is_changed()
         || ui.is_changed()
@@ -636,7 +638,7 @@ fn rebuild_panel(
     {
         return;
     }
-    *last_food = sig;
+    *last_seen = sig;
     let t = &tables.0;
     let root = *content;
     commands.entity(root).despawn_children();
@@ -777,7 +779,11 @@ fn rebuild_panel(
         18,
         0.2,
     );
-    let target = a.path.last().map(|h| province_ru(&data, h.to));
+    let target = a
+        .path
+        .last()
+        .filter(|h| h.to != a.province)
+        .map(|h| province_ru(&data, h.to));
     let place = match target {
         Some(to) => format!("{}, цель — {}", province_ru(&data, a.province), to),
         None => province_ru(&data, a.province),
@@ -949,7 +955,9 @@ fn rebuild_panel(
             );
         }
     }
-    if !ui.msg.is_empty() && own {
+    // «в путь» — пока идёт: дошедшей армии строка не нужна
+    let stale = ui.msg.ends_with("в путь.") && a.state != ArmyState::Marching;
+    if !ui.msg.is_empty() && own && !stale {
         p.fill(Color::srgba(0.05, 0.04, 0.03, 0.8), 186, -22, 460, 20, 0.2);
         p.text(
             ui.msg.clone(),

@@ -602,7 +602,7 @@ pub fn build_select(
             let kd = &setup.kingdoms[ki];
             commands.spawn((
                 ChildOf(sel),
-                screen_sprite(small_img.clone(), Some(cell(small, kd.shield)), Vec2::new(c.x as f32, c.y as f32 + 3.0), 0.4),
+                screen_sprite(small_img.clone(), Some(cell(small, kd.shield)), Vec2::new(c.x as f32 - 3.0, c.y as f32), 0.4),
             ));
             let color = if ki == st.kingdom {
                 RED_INK

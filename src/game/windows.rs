@@ -84,7 +84,7 @@ impl Pen<'_, '_, '_> {
         y + lines as f32 * h
     }
 
-    /// Большой герб (57×80) государства.
+    /// Большой герб (67×83) государства.
     fn shield(&mut self, k: &Kingdom, x: f32, y: f32) {
         let g = self.grid;
         let (col, row) = (k.shield as u32 % g.cols, k.shield as u32 / g.cols);
@@ -222,6 +222,8 @@ pub fn fill(
     match kind {
         // свиток «I'll Lead» рисует `battle_view.rs`
         WinKind::Lead => {}
+        // чужую провинцию и державу рисует `super::foreign`
+        WinKind::Foreign | WinKind::ForeignScroll => {}
 
         WinKind::Province => {
             let Some(p) = selected else { return };
@@ -376,22 +378,13 @@ pub fn fill(
                     avail.iter().take(6).copied().collect::<Vec<_>>().join(", ")
                 )
             };
-            y = pen.text(
+            pen.text(
                 lx,
                 y + 4.0,
                 530.0,
                 level_txt,
                 "mon_cor_14",
                 INK,
-                Align::Left,
-            );
-            pen.text(
-                lx,
-                y + 4.0,
-                530.0,
-                "Особенности провинции (ресурсы) в данных карты не заданы — их раскладывает движок при старте (Q23).",
-                "arial_10",
-                DIM,
                 Align::Left,
             );
             pen.text(

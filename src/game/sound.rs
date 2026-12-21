@@ -1010,7 +1010,7 @@ fn order_of(prev: ArmySig, now: ArmySig) -> Option<MarshalOrder> {
         && let Some(t) = now.target
     {
         return Some(match t {
-            Target::Province(_) | Target::Camp(_) => MarshalOrder::Walk,
+            Target::Province(_) | Target::Point(..) | Target::Camp(_) => MarshalOrder::Walk,
             Target::Army(_) | Target::Town(_) => MarshalOrder::Attack,
             Target::Siege(_) => MarshalOrder::Siege,
             Target::Zone(..) => MarshalOrder::Pillage,

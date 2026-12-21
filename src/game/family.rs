@@ -1099,7 +1099,7 @@ impl Pen<'_, '_, '_> {
     }
 }
 
-/// Большой герб (57×80) или малый — ячейка атласа `ui/shields_*.png` державы `k`.
+/// Большой герб (67×83) или малый — ячейка атласа `ui/shields_*.png` державы `k`.
 fn shield(pen: &mut Pen, cx: &Cx, k: usize, big: bool, x: i32, y: i32, size: Option<Vec2>) {
     let setup = cx.data.world.period(cx.w.period);
     let Some(kd) = setup.kingdoms.get(k) else {
@@ -1408,8 +1408,8 @@ fn draw_window(pen: &mut Pen, cx: &Cx, ui: &FamilyUi) {
                     cx,
                     o,
                     true,
-                    QUEEN_SHIELD.x + 8,
-                    QUEEN_SHIELD.y + 1,
+                    QUEEN_SHIELD.x + 3,
+                    QUEEN_SHIELD.y,
                     None,
                 );
                 // «<NAME>, <TITLE> <SPOUSEKINGDOM:gen>, родом из <KINGDOM:gen>»: держава мужа и родина

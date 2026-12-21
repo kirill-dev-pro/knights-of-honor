@@ -9,14 +9,16 @@
 //! догоняет её плавно. Направление — `heading` ядра.
 //!
 //! Ввод: Tab — следующая своя армия (выбрать и показать); ЛКМ по фигуре — выбрать (панель армии, [`WinKind::Army`]), ЛКМ мимо — снять выбор;
-//! ПКМ по карте своей выбранной армией — поход в провинцию, ПКМ по чужой армии — атака; после приказа
+//! ПКМ по карте своей выбранной армией — поход в эту точку, ПКМ по чужой армии — атака; после приказа
 //! «Атака» / «Осада» / «Поход» с панели или цифрового блока ПКМ задаёт цель этого приказа.
 //! Цифровой блок (7 поход, 8 стоп, 9 лагерь, 4 укрепиться, 5 атака, 6 осада, 1 на корабль,
 //! 2 высадка, 3 строить корабль) работает, пока выбрана своя армия на стратегическом виде: нажатия
 //! снимаются до `ui::hotkeys`, фильтры политкарты в это время не включаются. Буквенные клавиши
 //! оригинала (W T C F A I O N U) заняты прокруткой карты и окнами ремейка — только кнопки панели.
 
+use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use super::load::{GameData, Session};
 use super::map::{ClickTaken, MapCam};
@@ -59,9 +61,13 @@ pub struct Army {
 #[derive(Component)]
 pub struct SquadFig(usize);
 
-/// Точка пути выбранной армии.
+/// Стрелка пути выбранной армии или метка его цели.
 #[derive(Component)]
 pub struct PathDot;
+
+/// Кольцо под выбранной армией.
+#[derive(Component)]
+pub struct SelectRing;
 
 /// Выбранная армия (id ядра).
 #[derive(Resource, Default)]
@@ -288,8 +294,6 @@ pub fn sync_armies(
         Option<&Children>,
     )>,
     mut squad_figs: Query<(&SquadFig, &mut Transform, &mut Sprite, &mut Visibility), Without<Army>>,
-    dots: Query<Entity, With<PathDot>>,
-    mut last_path: Local<Vec<[i64; 2]>>,
 ) {
     let (Some(data), Some(session), Some(strat), Some(world), Some(mut art), Some(root)) =
         (data, session, strat, world, art, root)
@@ -505,34 +509,169 @@ pub fn sync_armies(
             ss.color = sprite.color;
         }
     }
-    // путь выбранной армии — точки у замков
-    let path: Vec<[i64; 2]> = selected
-        .0
-        .and_then(|id| w.armies.get(id))
-        .map(|x| x.path.iter().map(|h| h.pt).collect())
-        .unwrap_or_default();
-    if *last_path != path || (path.is_empty() && !dots.is_empty()) {
-        for d in &dots {
-            commands.entity(d).despawn();
+}
+
+/// Картинки пути: 32 стрелки `Images/PathArrows` и метка цели (`web/prepare_foreign_assets.py`), кольцо
+/// под выбранной армией.
+#[derive(Resource)]
+pub struct PathArt {
+    arrows: Handle<Image>,
+    layout: Handle<TextureAtlasLayout>,
+    end: Handle<Image>,
+    ring: Handle<Image>,
+}
+
+/// Шаг стрелок пути, страт-px (как на кадре 131).
+const ARROW_STEP: f32 = 45.0;
+
+/// Кольцо выбора: эллипс 64 × 36 в полтора px.
+fn ring_image() -> Image {
+    let (w, h) = (68u32, 40u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let p = Vec2::new(x as f32 + 0.5 - 34.0, y as f32 + 0.5 - 20.0);
+            let r = (p / Vec2::new(32.0, 18.0)).length();
+            // толщина в долях радиуса → мягкий край
+            let a = (1.0 - ((r - 1.0).abs() * 22.0 - 0.9).max(0.0)).clamp(0.0, 1.0);
+            px.extend([70, 230, 40, (a * 230.0) as u8]);
         }
-        for (i, &pt) in path.iter().enumerate() {
-            let s = strat_of(pt);
-            let last = i + 1 == path.len();
+    }
+    Image::new(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        px,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    )
+}
+
+pub fn load_path_art(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+    mut layouts: ResMut<Assets<TextureAtlasLayout>>,
+) {
+    commands.insert_resource(PathArt {
+        arrows: assets.load("ui/army/path.png"),
+        layout: layouts.add(TextureAtlasLayout::from_grid(
+            UVec2::splat(50),
+            8,
+            4,
+            None,
+            None,
+        )),
+        end: assets.load("ui/army/path_end.png"),
+        ring: images.add(ring_image()),
+    });
+}
+
+/// Кадр стрелки по направлению на экране (y вниз): 0 — вправо, дальше против часовой стрелки.
+fn arrow_frame(d: Vec2) -> usize {
+    let turn = (-d.y).atan2(d.x) / std::f32::consts::TAU;
+    (turn * 32.0).round().rem_euclid(32.0) as usize
+}
+
+/// Стрелки ломаной `pts` (первая точка — армия): от конца через [`ARROW_STEP`], чтобы на месте стояли,
+/// пока армия идёт. Возвращает точки и кадры.
+fn path_arrows(pts: &[Vec2]) -> Vec<(Vec2, usize)> {
+    let mut out = Vec::new();
+    let mut need = ARROW_STEP;
+    for w in pts.windows(2).rev() {
+        let (a, b) = (w[0], w[1]);
+        let len = (b - a).length();
+        let mut at = need;
+        while at <= len {
+            out.push((b + (a - b) * (at / len), arrow_frame(b - a)));
+            at += ARROW_STEP;
+        }
+        need = at - len;
+    }
+    out
+}
+
+/// Путь выбранной армии — зелёные стрелки и метка цели; под самой армией — кольцо.
+#[allow(clippy::too_many_arguments)] // система Bevy: каждый ресурс — отдельный параметр
+pub fn draw_path(
+    mut commands: Commands,
+    art: Option<Res<PathArt>>,
+    world: Option<Res<SimWorldRes>>,
+    root: Option<Single<Entity, With<StratRoot>>>,
+    selected: Res<SelectedArmy>,
+    figs: Query<&Army>,
+    marks: Query<Entity, With<PathDot>>,
+    mut ring: Query<(&mut Transform, &mut Visibility), With<SelectRing>>,
+    mut last: Local<(Option<[i64; 2]>, usize)>,
+) {
+    let (Some(art), Some(world), Some(root)) = (art, world, root) else {
+        return;
+    };
+    let army = selected.0.and_then(|id| world.armies.get(id));
+    let at = army.and_then(|x| figs.iter().find(|f| f.id == x.id && !f.camp));
+    match (ring.single_mut(), at) {
+        (Ok((mut tf, mut vis)), Some(f)) => {
+            vis.set_if_neq(Visibility::Inherited);
+            tf.translation = strat_local(f.pos).extend(Z_OBJECT + depth(f.pos) * Z_DEPTH - 0.0003);
+        }
+        (Ok((_, mut vis)), None) => {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        (Err(_), Some(_)) => {
             commands.spawn((
-                ChildOf(root),
-                PathDot,
-                Sprite::from_color(
-                    if last {
-                        Color::srgba(0.95, 0.75, 0.2, 0.95)
-                    } else {
-                        Color::srgba(0.95, 0.9, 0.7, 0.8)
-                    },
-                    Vec2::splat(if last { 22.0 } else { 14.0 }),
-                ),
-                Transform::from_translation(strat_local(s).extend(Z_OBJECT + depth(s) * Z_DEPTH)),
+                ChildOf(*root),
+                SelectRing,
+                Sprite::from_image(art.ring.clone()),
+                Transform::default(),
+                Visibility::Hidden,
             ));
         }
-        *last_path = path;
+        _ => {}
+    }
+    let pts: Vec<Vec2> = army
+        .filter(|x| !x.path.is_empty())
+        .map(|x| {
+            std::iter::once(x.pos)
+                .chain(x.path.iter().map(|h| h.pt))
+                .map(strat_of)
+                .collect()
+        })
+        .unwrap_or_default();
+    let arrows = path_arrows(&pts);
+    let key = (army.and_then(|x| x.path.last().map(|h| h.pt)), arrows.len());
+    if *last == key {
+        return;
+    }
+    *last = key;
+    for e in &marks {
+        commands.entity(e).despawn();
+    }
+    for (p, index) in arrows {
+        commands.spawn((
+            ChildOf(*root),
+            PathDot,
+            Sprite::from_atlas_image(
+                art.arrows.clone(),
+                TextureAtlas {
+                    layout: art.layout.clone(),
+                    index,
+                },
+            ),
+            Transform::from_translation(strat_local(p).extend(Z_OBJECT + depth(p) * Z_DEPTH)),
+        ));
+    }
+    if let Some(&end) = pts.last() {
+        commands.spawn((
+            ChildOf(*root),
+            PathDot,
+            Sprite::from_image(art.end.clone()),
+            Transform::from_translation(
+                strat_local(end).extend(Z_OBJECT + depth(end) * Z_DEPTH + 0.0004),
+            ),
+        ));
     }
 }
 
@@ -695,5 +834,18 @@ mod tests {
     fn strat_of_scales_world() {
         let s = strat_of([1600 * MPX, 1600 * MPX]);
         assert_eq!(s, Vec2::new(1600.0, 900.0));
+    }
+
+    #[test]
+    fn path_arrows_stay_put_while_army_walks() {
+        assert_eq!(arrow_frame(Vec2::X), 0);
+        assert_eq!(arrow_frame(Vec2::NEG_Y), 8); // вверх по экрану
+        assert_eq!(arrow_frame(Vec2::NEG_X), 16);
+        assert_eq!(arrow_frame(Vec2::Y), 24);
+        let end = [Vec2::new(200.0, 0.0), Vec2::new(200.0, 100.0)];
+        let far = path_arrows(&[Vec2::ZERO, end[0], end[1]]);
+        assert_eq!(far.len(), 6);
+        let near = path_arrows(&[Vec2::new(60.0, 0.0), end[0], end[1]]);
+        assert_eq!(near[..], far[..near.len()]);
     }
 }

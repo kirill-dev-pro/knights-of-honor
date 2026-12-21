@@ -241,7 +241,7 @@ pub fn kingdom_lut(setup: &PeriodSetup) -> Vec<u8> {
 }
 
 /// Анимированный флаг государства (столбик из `frames` кадров): полотнище (столбец 0 листа) в рампе
-/// `color1`, фигура `ornament` (столбец `ornament`, 0 — без фигуры) в рампе `color2` — как герб (Q3).
+/// `color1`, фигура `ornament` (с нуля: столбец `ornament + 1`) в рампе `color2` — как герб (Q3).
 pub fn kingdom_flag(
     sheet: &Rgba,
     wmap: &Rgba,
@@ -255,12 +255,9 @@ pub fn kingdom_flag(
     let cut = |img: &Rgba, col: u32| img.crop(col * fw, y, fw, fh);
     let ramp = |c: u8| &ramps[c as usize % ramps.len()];
     let mut flag = recolor(&cut(sheet, 0), &cut(wmap, 0), ramp(color1));
-    if ornament > 0 && (ornament as u32) < count {
-        let shape = recolor(
-            &cut(sheet, ornament as u32),
-            &cut(wmap, ornament as u32),
-            ramp(color2),
-        );
+    let col = ornament as u32 + 1;
+    if col < count {
+        let shape = recolor(&cut(sheet, col), &cut(wmap, col), ramp(color2));
         flag.blend(&shape, 0, 0);
     }
     flag
@@ -371,9 +368,9 @@ mod tests {
         let sheet = Rgba::from_raw(2, 1, vec![100, 100, 100, 255, 100, 100, 100, 255]).unwrap();
         let wmap = solid(2, 1, 255);
         let ramps = vec![vec![[255, 0, 0]; 256], vec![[0, 0, 255]; 256]];
-        let f = kingdom_flag(&sheet, &wmap, (0, 1, 1, 2), &ramps, 0, 1, 1);
+        let f = kingdom_flag(&sheet, &wmap, (0, 1, 1, 2), &ramps, 0, 1, 0);
         assert_eq!(f.px(0, 0), [0, 0, 255, 255]);
-        let plain = kingdom_flag(&sheet, &wmap, (0, 1, 1, 2), &ramps, 0, 1, 0);
+        let plain = kingdom_flag(&sheet, &wmap, (0, 1, 1, 2), &ramps, 0, 1, 1);
         assert_eq!(plain.px(0, 0), [255, 0, 0, 255]);
     }
 }

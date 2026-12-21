@@ -284,7 +284,18 @@ impl SimWorld {
         if !self.alive(from) || !self.alive(to) {
             return Err(DiplError::Gone);
         }
-        if self.is_vassal(from) || self.is_vassal(to) {
+        // вассал торгует, дарит, женит и мирится сам (кадр 137: Москва под Ордой на аудиенции у Ливонии);
+        // союзы и войны — дело сюзерена
+        let bound = match *p {
+            Proposal::Alliance
+            | Proposal::CallToArms(_)
+            | Proposal::Peace(PeaceTerms::BecomeVassal | PeaceTerms::DemandVassal) => {
+                self.is_vassal(from) || self.is_vassal(to)
+            }
+            Proposal::AttackOn(x) => self.is_vassal(to) || self.is_vassal(x),
+            _ => false,
+        };
+        if bound {
             return Err(DiplError::Vassal);
         }
         let war = self.at_war(from, to);
@@ -869,7 +880,7 @@ impl SimWorld {
         Ok(())
     }
 
-    /// Сделать `v` вассалом `boss`: войны и договоры `v` кончаются (вассал не ведёт дипломатии).
+    /// Сделать `v` вассалом `boss`: войны и договоры `v` кончаются.
     pub fn make_vassal(&mut self, t: &SimTables, v: usize, boss: usize) {
         if v == boss {
             return;
@@ -968,7 +979,8 @@ impl SimWorld {
             self.diplomacy.relations.add(new_owner, old, -d);
             // Q21: взятие города на войне — слух (бегущая строка)
             let now = self.tick_time_ms();
-            self.diplomacy.rumor(now, RumorKind::Captured, new_owner, old);
+            self.diplomacy
+                .rumor(now, RumorKind::Captured, new_owner, old);
         }
         if !self.alive(old) {
             self.diplomacy.relations.forget_pacts(old);

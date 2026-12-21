@@ -615,7 +615,8 @@ fn mountains_impassable_and_foreign_land_needs_war() {
     });
     map.set_link(cap, own3, LinkKind::Mountain);
     w.set_army_map(map);
-    // через Францию без войны нельзя, через горы — тоже
+    // державе ИИ через Францию без войны нельзя, через горы — тоже
+    w.player = None;
     assert_eq!(
         w.order_army(t, a, Order::March, Some(Target::Province(own3))),
         Err(ArmyError::NoPassage)
@@ -1150,4 +1151,58 @@ fn war_line_moving() -> (SimWorld, usize, ProvinceId, u32) {
     w.order_army(t, a, Order::March, Some(Target::Province(line[1])))
         .unwrap();
     (w, k, cap, a)
+}
+
+/// Сетка 40 × 4: слева провинция `a`, справа `b` (граница на клетке 20).
+fn two_province_nav(a: ProvinceId, b: ProvinceId) -> super::army_nav::NavGrid {
+    let side = 40;
+    super::army_nav::NavGrid {
+        side,
+        prov: (0..side * side)
+            .map(|i| if i % side < 20 { a } else { b })
+            .collect(),
+        river: vec![false; side * side],
+    }
+}
+
+/// ПКМ по полю: армия доходит до самой точки — в своей провинции и в чужой мирной (игрок).
+#[test]
+fn player_marches_to_any_point_even_in_neutral_land() {
+    let t = t();
+    let (mut w, k, cap, a) = england();
+    let fr = kingdom(&w, "France");
+    let paris = w.kingdoms[fr].capital.unwrap();
+    let mut map = line_map(&w, &[cap, paris], 1000);
+    map.nav = Some(two_province_nav(cap, paris));
+    w.set_army_map(map);
+    w.player = Some(k);
+    w.armies.armies.get_mut(&a).unwrap().pos = [1000 * MPX, 1000 * MPX];
+    let here = Target::Point(cap, [700 * MPX, 640 * MPX]);
+    w.order_army(t, a, Order::March, Some(here)).unwrap();
+    let from = w.armies.get(a).unwrap().pos;
+    run_secs(&mut w, 1);
+    assert_ne!(w.armies.get(a).unwrap().pos, from, "армия пошла сразу");
+    run_secs(&mut w, 60);
+    let x = w.armies.get(a).unwrap();
+    assert_eq!((x.pos, x.province), ([700 * MPX, 640 * MPX], cap));
+    assert_eq!(x.state, ArmyState::Idle);
+
+    // мирная Франция: игрока пускают, провинция армии меняется на границе
+    let there = Target::Point(paris, [2000 * MPX, 640 * MPX]);
+    w.order_army(t, a, Order::March, Some(there)).unwrap();
+    let hops: Vec<_> = w.armies.get(a).unwrap().path.iter().map(|h| h.to).collect();
+    assert_eq!(hops, vec![paris, paris]);
+    run_secs(&mut w, 200);
+    let x = w.armies.get(a).unwrap();
+    assert_eq!((x.pos, x.province), ([2000 * MPX, 640 * MPX], paris));
+
+    // держава ИИ чужую мирную землю не топчет
+    w.player = None;
+    assert!(!w.at_war(k, fr));
+    let x = w.armies.armies.get_mut(&a).unwrap();
+    (x.pos, x.province) = ([700 * MPX, 640 * MPX], cap);
+    assert_eq!(
+        w.order_army(t, a, Order::March, Some(there)),
+        Err(ArmyError::NoPassage)
+    );
 }

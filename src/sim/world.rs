@@ -742,6 +742,11 @@ impl SimWorld {
         }
     }
 
+    /// Торговый потенциал державы: доход пути с купцом нулевого уровня («Экономика» чужой державы).
+    pub fn trade_potential(&self, t: &SimTables, k: usize) -> i64 {
+        trade_income(t, self.partner_stats(t, k), 0, false)
+    }
+
     fn partner_stats(&self, t: &SimTables, k: usize) -> PartnerStats {
         let (market, guild) = (t.b("market"), t.b("merchant guild"));
         let mut s = PartnerStats::default();

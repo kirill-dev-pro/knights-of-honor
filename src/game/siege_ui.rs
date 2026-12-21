@@ -262,7 +262,7 @@ fn debug_siege(
             let (p, pos) = (b.province, b.pos);
             let works = panel_works(&tables, w, bid);
             info!(
-                "осада Q17: осада {bid} — {}, армия {id}; {works}",
+                "осада Q17: осада {bid} — {}, армия {id}, провинция {p}; {works}",
                 province_name(&data, p)
             );
             selected.0 = Some(id);

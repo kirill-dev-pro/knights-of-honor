@@ -280,8 +280,8 @@ fn heraldry_and_polit_colors() {
     assert_eq!(w.polit_palette.len(), 256);
     assert_eq!(w.colorization.len(), 16);
     let atlas = w.shield_atlas;
-    assert_eq!(atlas.big.cell, [57, 80]);
-    assert_eq!(atlas.small.cell, [17, 24]);
+    assert_eq!(atlas.big.cell, [67, 83]);
+    assert_eq!(atlas.small.cell, [27, 33]);
     let high = w.period(Period::High);
     let ger = high.kingdom("Germany").unwrap();
     // жёлтая Германия, красная Англия, оливковый Папский престол — как на скриншоте 1.05
@@ -517,7 +517,12 @@ fn families_cover_every_landed_kingdom() {
                 FamilySource::Gap => 3,
             };
             by_source[p.index()][slot] += 1;
-            assert_eq!(k.family.is_some(), k.family_source != FamilySource::Gap, "{}", k.key);
+            assert_eq!(
+                k.family.is_some(),
+                k.family_source != FamilySource::Gap,
+                "{}",
+                k.key
+            );
             // пробел допустим только у безземельных
             if k.family_source == FamilySource::Gap {
                 assert!(k.provinces.is_empty(), "{} {} без семьи", p.key(), k.key);
@@ -530,7 +535,16 @@ fn families_cover_every_landed_kingdom() {
     assert_eq!(by_source[2], [64, 2, 2, 1]);
     let high = w.period(Period::High);
     let fam = |s: &crate::data::world::PeriodSetup, key: &str| {
-        s.kingdom(key).unwrap().family.as_ref().unwrap().king.as_ref().unwrap().name.clone()
+        s.kingdom(key)
+            .unwrap()
+            .family
+            .as_ref()
+            .unwrap()
+            .king
+            .as_ref()
+            .unwrap()
+            .name
+            .clone()
     };
     // по содержанию: Киев 1000 — файл ukraine (князь Ростислав), Тевтонский орден — teuton knights
     assert_eq!(
@@ -543,7 +557,10 @@ fn families_cover_every_landed_kingdom() {
         FamilySource::Alias("teuton knights")
     );
     assert_eq!(
-        w.period(Period::Early).kingdom("Suzdal").unwrap().family_source,
+        w.period(Period::Early)
+            .kingdom("Suzdal")
+            .unwrap()
+            .family_source,
         FamilySource::OtherPeriod(Period::Late, "suzdal")
     );
     for gap in ["Damask", "Syria"] {
@@ -552,7 +569,8 @@ fn families_cover_every_landed_kingdom() {
 }
 
 fn campaign() -> crate::data::campaign::CampaignData {
-    crate::data::campaign::CampaignData::from_json(&asset("data/campaign.json")).expect("campaign.json")
+    crate::data::campaign::CampaignData::from_json(&asset("data/campaign.json"))
+        .expect("campaign.json")
 }
 
 #[test]
@@ -577,7 +595,11 @@ fn titles_descriptions_and_difficulty_labels() {
             assert!(c.titles(p, &k.key).is_some(), "{} {}", p.key(), k.key);
         }
     }
-    assert!(c.description("England").unwrap().starts_with("Государство Англия"));
+    assert!(
+        c.description("England")
+            .unwrap()
+            .starts_with("Государство Англия")
+    );
     assert!(c.description("Epir").unwrap().starts_with("С падением"));
     // diff_levels.ini: normal = 3,4
     assert_eq!(c.difficulty(1), StartDifficulty::Hard);
@@ -596,7 +618,10 @@ fn titles_descriptions_and_difficulty_labels() {
     assert_eq!(high.kingdoms[list[0]].name.ru, "Анатолия");
     assert_eq!(high.kingdoms[list[1]].name.ru, "Англия");
     assert_eq!(high.kingdoms[*list.last().unwrap()].name.ru, "Эпир");
-    let n: Vec<usize> = Period::ALL.iter().map(|&p| playable(w.period(p)).len()).collect();
+    let n: Vec<usize> = Period::ALL
+        .iter()
+        .map(|&p| playable(w.period(p)).len())
+        .collect();
     assert_eq!(n, vec![47, 53, 60]);
 }
 

@@ -84,11 +84,20 @@ enum Mode {
 
 /// Состояние окна аудиенции.
 #[derive(Resource, Default, Debug)]
-struct DiploUi {
+pub(super) struct DiploUi {
     target: Option<usize>,
     mode: Mode,
     page: usize,
     msg: String,
+}
+
+impl DiploUi {
+    /// Аудиенция у державы `k` (портрет её короля на панели, D).
+    pub(super) fn aim(&mut self, k: Option<usize>) {
+        self.target = k;
+        self.mode = Mode::Main;
+        self.msg.clear();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -346,9 +355,7 @@ fn spawn_diplomacy_ui(mut commands: Commands, mut images: ResMut<Assets<Image>>)
             .color(Color::WHITE)
             .shadow(Color::BLACK)
             .width(640.0),
-        Transform::from_translation(
-            virtual_to_world(Vec2::new(70.0, 652.0)).extend(super::hud::Z_HUD_TEXT + 2.0),
-        ),
+        Transform::from_translation(ticker_at(false)),
     ));
 }
 
@@ -388,7 +395,9 @@ fn diplomacy_setup(
         info!(
             "дипломатия: отношения заведены, держав {}, вассалов {}",
             world.kingdoms.len(),
-            (0..world.kingdoms.len()).filter(|&k| world.is_vassal(k)).count()
+            (0..world.kingdoms.len())
+                .filter(|&k| world.is_vassal(k))
+                .count()
         );
     }
 }
@@ -441,9 +450,7 @@ fn diplomacy_keys(
     let target = picked
         .or(ui.target.filter(|&k| world.alive(k) && k != p))
         .or_else(|| world.neighbours(p).into_iter().find(|&o| o != p));
-    ui.target = target;
-    ui.mode = Mode::Main;
-    ui.msg.clear();
+    ui.aim(target);
     open.open(WinKind::Diplomacy);
 }
 
@@ -999,57 +1006,6 @@ fn rebuild_audience(
     let vassal_k = w.is_vassal(k);
     let vassal_p = w.is_vassal(p);
     match ui.mode {
-        Mode::Main if vassal_p => {
-            pa.text(
-                "Вассал не ведёт своей дипломатии. Выход один — объявить независимость (это война).",
-                "arial_10",
-                TEXT,
-                c1,
-                row(0),
-                440.0,
-                Align::Left,
-            );
-            let boss = w.kingdoms[p].suzerain;
-            pa.button(
-                c1,
-                row(2),
-                214,
-                "Объявить независимость",
-                (boss == Some(k)).then_some(Act::Independence),
-                "Война с сюзереном; Сила: нам −3, ему −1.",
-            );
-        }
-        Mode::Main if vassal_k => {
-            if w.kingdoms[k].suzerain == Some(p) {
-                pa.text(
-                    "Наш вассал платит нам половину дохода.",
-                    "arial_10",
-                    TEXT,
-                    c1,
-                    row(0),
-                    440.0,
-                    Align::Left,
-                );
-                pa.button(
-                    c1,
-                    row(1),
-                    214,
-                    "Даровать независимость",
-                    Some(Act::Grant),
-                    "Сила −2.",
-                );
-            } else {
-                pa.text(
-                    "Вассал не ведёт своей дипломатии — говорите с его сюзереном.",
-                    "arial_10",
-                    TEXT,
-                    c1,
-                    row(0),
-                    440.0,
-                    Align::Left,
-                );
-            }
-        }
         Mode::Main if w.at_war(p, k) => {
             pa.button(
                 c1,
@@ -1118,14 +1074,34 @@ fn rebuild_audience(
                 (w.has_trade(p, k) || w.has_nap(p, k)).then_some(Act::BreakAll),
                 "Союз, пакт и торговля — со всеми штрафами Силы.",
             );
-            pa.button(
-                c2,
-                row(5),
-                214,
-                "Объявить войну",
-                Some(Act::War),
-                "Пакт и торговля рвутся со штрафами; на родню −3, на друга −1, в долгий мир −5 Силы.",
-            );
+            let (label, act, tip) = if w.kingdoms[p].suzerain == Some(k) {
+                (
+                    "Объявить независимость",
+                    Some(Act::Independence),
+                    "Война с сюзереном; Сила: нам −3, ему −1.",
+                )
+            } else if vassal_p {
+                (
+                    "Объявить войну",
+                    None,
+                    "Мы вассал: войны ведёт сюзерен. Сначала — независимость, на аудиенции у него.",
+                )
+            } else if w.kingdoms[k].suzerain == Some(p) {
+                (
+                    "Даровать независимость",
+                    Some(Act::Grant),
+                    "Наш вассал платит нам половину дохода. Сила −2.",
+                )
+            } else if vassal_k {
+                ("Объявить войну", None, "Это вассал: воюют с его сюзереном.")
+            } else {
+                (
+                    "Объявить войну",
+                    Some(Act::War),
+                    "Пакт и торговля рвутся со штрафами; на родню −3, на друга −1, в долгий мир −5 Силы.",
+                )
+            };
+            pa.button(c2, row(5), 214, label, act, tip);
         }
         Mode::Offer => {
             proposal_button(
@@ -1607,13 +1583,26 @@ fn rebuild_rumors(
     }
 }
 
+/// Место строки слухов: над нижней рамкой, а при открытой панели армии или чужой державы — над панелью.
+fn ticker_at(above_panel: bool) -> Vec3 {
+    let y = if above_panel { 545.0 } else { 652.0 };
+    virtual_to_world(Vec2::new(70.0, y)).extend(super::hud::Z_HUD_TEXT + 2.0)
+}
+
 /// Бегущая строка внизу карты: свежие слухи (последняя минута игрового времени).
 fn update_ticker(
     world: Option<Res<SimWorldRes>>,
     data: Option<Res<GameData>>,
     session: Option<Res<Session>>,
-    mut ticker: Query<&mut BitmapText, With<Ticker>>,
+    open: Res<OpenWindows>,
+    mut ticker: Query<(&mut BitmapText, &mut Transform), With<Ticker>>,
 ) {
+    if open.is_changed() {
+        let above = open.is_open(WinKind::Army) || open.is_open(WinKind::Foreign);
+        for (_, mut tf) in &mut ticker {
+            tf.translation = ticker_at(above);
+        }
+    }
     let (Some(world), Some(data), Some(session)) = (world, data, session) else {
         return;
     };
@@ -1639,7 +1628,7 @@ fn update_ticker(
         .rev()
         .collect();
     let s = lines.join("\n");
-    for mut t in &mut ticker {
+    for (mut t, _) in &mut ticker {
         if t.text != s {
             t.text = s.clone();
         }

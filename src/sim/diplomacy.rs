@@ -695,7 +695,7 @@ fn gift_ru(g: Gift) -> String {
 pub enum DiplError {
     SameKingdom,
     Gone,
-    /// Вассал не ведёт своей дипломатии (только независимость).
+    /// Союзы и войны вассала — дело сюзерена (торговать, дарить и женить вассал может сам).
     Vassal,
     AtWar,
     NotAtWar,
@@ -722,7 +722,7 @@ impl DiplError {
             DiplError::SameKingdom => "Это наша держава.".into(),
             DiplError::Gone => "Этой державы больше нет.".into(),
             DiplError::Vassal => {
-                "Вассал не ведёт своей дипломатии — только объявить независимость.".into()
+                "Вассал не заключает союзов и не объявляет войн: это дело сюзерена.".into()
             }
             DiplError::AtWar => "Во время войны можно предложить только мир.".into(),
             DiplError::NotAtWar => "Мы не воюем.".into(),

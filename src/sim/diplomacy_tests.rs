@@ -312,12 +312,14 @@ fn peace_terms_tribute_and_vassal() {
     assert_eq!(w.answer_offer(t(), 0, true), Ok(Reply::Accepted));
     assert!(!w.at_war(en, sc));
     assert_eq!(w.kingdoms[sc].suzerain, Some(en));
-    // вассал без своей дипломатии
+    // вассал торгует сам, но союзы и войны — дело сюзерена
     let fr = kingdom(&w, "France");
+    assert_eq!(w.dipl_check(t(), sc, fr, &Proposal::Trade), Ok(()));
     assert_eq!(
-        w.dipl_check(t(), sc, fr, &Proposal::Trade),
+        w.dipl_check(t(), sc, fr, &Proposal::Alliance),
         Err(DiplError::Vassal)
     );
+    assert_eq!(w.dipl_declare_war(t(), sc, fr), Err(DiplError::Vassal));
     // независимость = война; Сила обоим
     w.kingdoms[en].power = 0;
     w.kingdoms[sc].power = 0;

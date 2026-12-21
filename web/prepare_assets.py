@@ -12,8 +12,8 @@ art/full/ (PNG-зеркало tools/render_art.py — ускоряет, но н�
   ui/buttons/*.png          полосы состояний (N, R, S) шести+ кнопок нижней панели (Main menu/*.rle)
   ui/windows/*.png          фоны окон (графика из Defs/Screens/**/*.in2, без текста), RGBA
   ui/screens/*.in2          сами раскладки окон байт в байт (их разбирает src/data/screens.rs)
-  ui/shields_big.png        атлас гербов 57×80 (Images/Shields/Size 0), ячейка на уникальную тройку цветов/фигуры
-  ui/shields_small.png      то же 17×24 (Size 1) — для щитов у замков на карте
+  ui/shields_big.png        атлас гербов 67×83 (Images/Shields/Size 0), ячейка на уникальную тройку цветов/фигуры
+  ui/shields_small.png      то же 27×33 (Size 1) — для щитов у замков на карте
   fonts/*.bft               растровые шрифты RU 1.05 байт в байт, под логическими именами из Fonts/fonts.in2
   data/provinces.json       168 провинций: id, имя, EN-имя, bounds, castle_pt, surface (realms.ini)
   data/kingdoms_provinces.json, data/names_en_ru.json, data/buildings.json — копии docs/data/json-full/ (Q2)
@@ -179,7 +179,8 @@ def kingdoms_ini(period):
 
 
 def build_heraldry():
-    """heraldry.json + атласы гербов. Герб = shieldbase.rle в рампе color1 + shape<ornament>.rle в рампе color2
+    """heraldry.json + атласы гербов. Герб = shieldbase.rle в рампе color1 + shape<ornament + 1>.rle в рампе color2
+    (ornament — с нуля: Германия 12 → 13 орёл, Московия 24 → 25 корона, как в оригинале 1.05)
     + frame.rle (рамка), как в списке выбора державы. Цвет государства на политкарте — polit_color, индекс
     палитры Images/kingdom colors.bmp (256 цветов), а не 16 цветов colorization."""
     import numpy as np
@@ -213,18 +214,20 @@ def build_heraldry():
         return Image.fromarray(np.asarray(arr))
 
     atlases = {}
-    for size, (cw, ch) in (('big', (57, 80)), ('small', (17, 24))):
+    # ячейка — вся рамка; поле и фигура лежат в ней со сдвигом: (9, 5) — разность [left_shield]
+    # (7,93) и [left_frame] (-2,88) в enemy_kingdom.in2, (3, 2) — где поле целиком закрывает просвет рамки
+    for size, (cw, ch), at in (('big', (67, 83), (9, 5)), ('small', (27, 33), (3, 2))):
         folder = os.path.join(sh_dir, 'Size 0' if size == 'big' else 'Size 1')
         sheet = Image.new('RGBA', (cols * cw, rows * ch), (0, 0, 0, 0))
         frame = rle(os.path.join(folder, 'frame.rle'), None)
         for i, (c1, c2, orn) in enumerate(combos):
             cell = Image.new('RGBA', (cw, ch), (0, 0, 0, 0))
             for path, ramp in ((os.path.join(folder, 'shieldbase.rle'), c1),
-                               (os.path.join(folder, 'shape%d.rle' % orn), c2)):
-                if not os.path.isfile(path):  # ornament = 0 (Смоленск, 1200): чистое поле без фигуры
+                               (os.path.join(folder, 'shape%d.rle' % (orn + 1)), c2)):
+                if not os.path.isfile(path):
                     continue
                 im = rle(path, ramp)
-                cell.alpha_composite(im.crop((0, 0, cw, ch)))
+                cell.alpha_composite(im, at)
             cell.alpha_composite(frame.crop((0, 0, cw, ch)))
             sheet.alpha_composite(cell, ((i % cols) * cw, (i // cols) * ch))
         sheet.save(out('ui/shields_%s.png' % size), optimize=True)
@@ -234,7 +237,7 @@ def build_heraldry():
         _source='extracted/full/Maps/Europe/map/kingdoms_{800,1000,1200}.ini (color1, color2, ornament, '
                 'polit_color); Images/kingdom colors.bmp (палитра 256); Images/colorization/colorization.bmp '
                 '(16 рамп, середина — столбец 128 строки i*8+4); гербы — Images/Shields/Size 0|1',
-        _note='Герб: поле shieldbase в рампе color1, фигура shape<ornament> в рампе color2 (0-based). '
+        _note='Герб: поле shieldbase в рампе color1, фигура shape<ornament + 1> в рампе color2 (0-based). '
               'Цвет на политкарте: polit_palette[polit_color].',
         polit_palette=polit_palette,
         colorization_ramps=ramps_mid,
