@@ -24,7 +24,9 @@ done
 
 case "${1:-serve}" in
   serve)  shift || true; exec trunk serve "$@" ;;
-  build)  shift; exec trunk build --release "$@" ;;
+  # относительные пути (./koh-….js): сайт на GitHub Pages живёт в подкаталоге /koh-remake/, а с «/koh-…»
+  # браузер искал движок в корне домена и получал 404 — заставка висела вечно
+  build)  shift; exec trunk build --release --public-url ./ "$@" ;;
   test)   shift; exec cargo test "$@" ;;
   native) shift; exec cargo run "$@" ;;
   *) echo "использование: ./dev.sh [serve|build|test|native]" >&2; exit 2 ;;

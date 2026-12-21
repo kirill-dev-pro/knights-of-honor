@@ -50,9 +50,56 @@ pub fn fit_viewport(
 
 /// Курсор в координатах виртуального экрана (y вниз) или `None`, если он вне экрана/в полях.
 pub fn cursor_virtual(window: &Window, fit: &ScreenFit) -> Option<Vec2> {
-    window
-        .physical_cursor_position()
-        .and_then(|p| fit.0.physical_to_virtual(p))
+    canvas_cursor(window).and_then(|p| fit.0.physical_to_virtual(p))
+}
+
+/// Курсор в пикселях буфера канваса — в тех же, что `Window::physical_size` и [`Letterbox`].
+///
+/// На вебе `Window::cursor_position`/`physical_cursor_position` ненадёжны: winit отдаёт курсор как
+/// CSS × devicePixelRatio, а буфер канваса бывает не увеличен на DPR (Retina, DPR 2: буфер 1512 при
+/// CSS-ширине 1512, scale_factor 2). Bevy тогда считает курсор вдвое дальше и вдобавок обрезает его по
+/// размеру буфера — правая половина экрана остаётся без курсора, клики по армии и кнопкам дипломатии мимо.
+/// Поэтому на вебе — необрезанный `CursorMoved` (логические = CSS-пиксели), пересчитанный по фактическому
+/// отношению буфер / CSS-размер канваса.
+pub fn canvas_cursor(window: &Window) -> Option<Vec2> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let css = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("koh-canvas"))
+            .map(|c| Vec2::new(c.client_width() as f32, c.client_height() as f32))
+            .filter(|s| s.x > 0.0 && s.y > 0.0);
+        if let Some(css) = css {
+            let phys = window.physical_size().as_vec2();
+            return RAW_CURSOR.with(|r| r.get()).map(|c| c * phys / css);
+        }
+    }
+    window.physical_cursor_position()
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// Последний курсор из `CursorMoved` в CSS-пикселях канваса, без обрезки по размеру окна.
+    static RAW_CURSOR: std::cell::Cell<Option<Vec2>> = const { std::cell::Cell::new(None) };
+}
+
+/// Запоминает необрезанный курсор (см. [`canvas_cursor`]); на нативе ничего не делает.
+pub fn track_cursor(
+    mut moved: MessageReader<bevy::window::CursorMoved>,
+    mut left: MessageReader<bevy::window::CursorLeft>,
+) {
+    let last = moved.read().last().map(|m| m.position);
+    let gone = left.read().count() > 0;
+    #[cfg(target_arch = "wasm32")]
+    RAW_CURSOR.with(|r| {
+        if let Some(p) = last {
+            r.set(Some(p));
+        } else if gone {
+            r.set(None);
+        }
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (last, gone);
 }
 
 /// HD-масштаб (Q25): картинки интерфейса при целом множителе > 1 — без сглаживания (иначе билинейный

@@ -97,6 +97,7 @@ impl Plugin for KohPlugin {
             .insert_resource(screen::ScreenFit(Letterbox::fit(UVec2::new(1024, 768))))
             .init_resource::<ui::UiPointer>()
             .init_resource::<ui::OpenWindows>()
+            .add_systems(PreUpdate, screen::track_cursor)
             .add_systems(
                 Startup,
                 (
