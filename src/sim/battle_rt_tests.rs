@@ -367,7 +367,7 @@ fn ai_squad(rt: &mut RtBattle, unit: &str, men: u32, x: i64, y: i64, guard: bool
 
 /// `x:694bb0` «Hold ...»: конница не обгоняет пехоту; маршал остаётся позади (`x:6a7e80`).
 #[test]
-fn ai_cavalry_waits_for_infantry_and_marshal_stays() {
+fn ai_cavalry_waits_for_infantry_and_marshal_follows() {
     let mut rt = RtBattle::new(10240);
     squad(&mut rt, Side::Attacker, "swordsman", 30, 2000, 5000);
     let foot: Vec<usize> = (0..3)
@@ -383,7 +383,12 @@ fn ai_cavalry_waits_for_infantry_and_marshal_stays() {
         h > 3000 * PX && h < 6500 * PX,
         "конница идёт, но не раньше пехоты: {h}"
     );
-    assert_eq!(rt.squads[marshal].pos, P::px(7300, 5000));
+    // маршал идёт за своими (`GetSupportPos`, `x:6967f0`), не подходя к врагу
+    let m = rt.squads[marshal].pos.x;
+    assert!(
+        m < 7300 * PX && m > front + 200 * PX && m > 3400 * PX,
+        "маршал позади строя: {m}, строй {front}"
+    );
     let at: Vec<u64> = [foot[0], horse]
         .iter()
         .map(|&i| {
@@ -915,4 +920,128 @@ fn battle_maps_come_from_the_templates() {
         .filter(|m| m.drawn && m.climate == "desert")
         .count();
     assert_eq!(south, 3);
+}
+
+// ---------------------------------------------------------------------------------------------
+// сверка с живым боем в VM (`docs/calibration/battle-rt/`, `tools/mem/battle_rt_fixture.py`)
+// ---------------------------------------------------------------------------------------------
+
+/// Армии живого боя на голом поле: 0 — ИИ, 1 — игрок, который не даёт приказов.
+fn vm_battle(json: &str, seed: u64, ticks: u64) -> (RtBattle, Vec<[i64; 3]>, Vec<[i64; 3]>) {
+    let track: Option<Vec<usize>> = std::env::var("KOH_TRACK")
+        .ok()
+        .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
+    let v: serde_json::Value = serde_json::from_str(json).expect("запись боя");
+    let int = |x: &serde_json::Value| x.as_i64().unwrap_or(0);
+    let bt = &t().battle;
+    let mut rt = RtBattle::new(10240);
+    rt.diamond = true;
+    let sq = v["squads"].as_array().expect("отряды");
+    for s in sq {
+        let ai = int(&s["army"]) == 0;
+        let guard = s["marshal"].as_bool().unwrap_or(false);
+        let unit = t().army.u(s["unit"].as_str().expect("род"));
+        rt.add_squad(
+            bt,
+            NewSquad {
+                side: if ai { Side::Attacker } else { Side::Defender },
+                unit,
+                level: int(&s["level"]) as u8,
+                men: int(&s["men"]) as u32,
+                army: Some(if ai { 1 } else { 2 }),
+                player: !ai,
+                guard,
+                king: false,
+                prince: false,
+                tower: false,
+                engine: false,
+                pos: P::px(int(&s["x"]), int(&s["y"])),
+                face: P::new(if ai { -DIR } else { DIR }, 0),
+                ctx: SquadCtx {
+                    morale: int(&s["morale"]),
+                    ..Default::default()
+                },
+            },
+        );
+    }
+    let row = |x: &serde_json::Value| [int(&x[0]), int(&x[1]), int(&x[2])];
+    let vm: Vec<[i64; 3]> = v["curve"]
+        .as_array()
+        .expect("потери")
+        .iter()
+        .map(row)
+        .collect();
+    let mut us = Vec::new();
+    let mut gone = [false; 2];
+    for k in 0..ticks {
+        if k % 50 == 0 {
+            let men = |side: Side| {
+                rt.squads
+                    .iter()
+                    .filter(|s| s.side == side && s.status.active())
+                    .map(|s| s.alive as i64)
+                    .sum()
+            };
+            us.push([k as i64 / 10, men(Side::Attacker), men(Side::Defender)]);
+        }
+        if let Some(tr) = &track
+            && seed == 1
+            && k % 100 == 0
+        {
+            for &i in tr {
+                let s = &rt.squads[i];
+                println!(
+                    "{:3} [{i}] {:?} n{} {:?} ход {} враг {:?} вын {} мораль {} ({},{})",
+                    k / 10,
+                    t().army.def(s.unit).id,
+                    s.alive,
+                    s.status,
+                    s.gait,
+                    s.enemy,
+                    s.stamina,
+                    s.morale,
+                    s.pos.x / PX,
+                    s.pos.y / PX
+                );
+            }
+        }
+        rt.step(&RtEnv {
+            bt,
+            seed,
+            battle: 1,
+            forest: false,
+            height: 0,
+        });
+        // пал маршал — армия уходит с поля
+        for (a, g) in gone.iter_mut().enumerate() {
+            let army = a as ArmyId + 1;
+            let fallen = rt.squads.iter().any(|s| {
+                s.guard && s.army == Some(army) && !s.status.active() && s.status != Status::Fleeing
+            });
+            if fallen && !*g {
+                *g = true;
+                rt.army_leaves(army);
+            }
+        }
+    }
+    (rt, vm, us)
+}
+
+const VM_FIELD_1: &str = include_str!("../../docs/calibration/battle-rt/field-idle-1.json");
+
+/// `cargo test vm_curves -- --ignored --nocapture`: потери по времени рядом с оригиналом.
+#[test]
+#[ignore = "печатает кривые потерь для сверки"]
+fn vm_curves() {
+    let runs: Vec<_> = (1..=4).map(|s| vm_battle(VM_FIELD_1, s, 2400)).collect();
+    println!("сек |  VM: ИИ игрок | у нас, 4 зерна");
+    for k in 0..48 {
+        let at = k as i64 * 5;
+        let vm = runs[0].1.iter().filter(|r| r[0] <= at).next_back().unwrap();
+        let us: Vec<String> = runs
+            .iter()
+            .map(|r| format!("{:4} {:4}", r.2[k][1], r.2[k][2]))
+            .collect();
+        println!("{at:3} | {:4} {:4} | {}", vm[1], vm[2], us.join(" | "));
+    }
 }
