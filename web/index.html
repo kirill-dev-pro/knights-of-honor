@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Knights of Honor — ремейк</title>
+  <!-- favicon-заглушка: полный Chrome иначе запросит /favicon.ico → 404 в консоли и в смоуках -->
+  <link rel="icon" href="data:,">
   <!-- крейт в корне репозитория; бинарник koh → wasm; wasm-opt -Oz только в релизе (trunk build --release);
        фичи wasm — те, что rustc включает для wasm32-unknown-unknown по умолчанию -->
   <link data-trunk rel="rust" href="../Cargo.toml" data-bin="koh" data-wasm-opt="z"
