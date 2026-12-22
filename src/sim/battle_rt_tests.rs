@@ -3,6 +3,7 @@
 use super::army::{ArmyId, BattleId, BattleKind, RebelTag, Side, Squad};
 use super::army_tests::{add_squads, kt, war_line};
 use super::battle::{FormKind, LeadChoice, Src};
+use super::battle_nav::{Nav, Pass, castle};
 use super::battle_rt::*;
 use super::battle_rt_world::{RtOrder, battle_maps, pick_map};
 use super::rng::{SimRng, Stream};
@@ -803,10 +804,11 @@ fn wall_is_crossed_only_through_openings() {
     assert!(wall.openings.is_empty());
     assert!(wall.bombard.is_some());
     w.fight_deploy(id);
-    let inside = |rt: &RtBattle, x: i64| {
+    let inside = |rt: &RtBattle| {
+        let nav = rt.ground().expect("сетка карты");
         rt.men
             .iter()
-            .filter(|m| rt.squads[m.squad as usize].side == Side::Attacker && m.pos.x > x)
+            .filter(|m| rt.squads[m.squad as usize].side == Side::Attacker && nav.inside(m.pos))
             .count()
     };
     let mut breached = false;
@@ -816,7 +818,7 @@ fn wall_is_crossed_only_through_openings() {
         let open = !rt.wall.as_ref().unwrap().openings.is_empty();
         breached |= open;
         if !breached {
-            assert_eq!(inside(rt, wall.x), 0, "сквозь целую стену не ходят");
+            assert_eq!(inside(rt), 0, "сквозь целую стену не ходят");
         }
         if rt.tick % 10 == 0 {
             attack_all(&mut w, id);
@@ -825,6 +827,116 @@ fn wall_is_crossed_only_through_openings() {
     assert!(breached, "катапульты делают пролом");
     assert!(!w.armies.battles.contains_key(&id), "штурм кончился");
     assert_eq!(w.combat.reports.last().unwrap().winner, Side::Attacker);
+}
+
+fn wall_of(slug: &str, openings: Vec<Opening>) -> Wall {
+    let g = castle(slug).unwrap().gate_piece();
+    Wall {
+        gate: g.pos,
+        gate_out: g.out(),
+        openings,
+        bombard: None,
+    }
+}
+
+/// Кольцо каждой карты `castle assault` замкнуто; каждый проход его открывает, лестница — только пешим.
+#[test]
+fn castle_rings_open_only_where_they_should() {
+    let maps: Vec<_> = battle_maps()
+        .iter()
+        .filter(|m| m.kind == "castle assault")
+        .collect();
+    assert_eq!(maps.len(), 7);
+    for m in maps {
+        let slug = m.slug.as_str();
+        let c = castle(slug).unwrap_or_else(|| panic!("{slug}: нет кольца"));
+        assert!(c.breaches.len() >= 6, "{slug}: {}", c.breaches.len());
+        let gate = c.gate_piece();
+        let out = P::new(c.west() - 600 * PX, gate.pos.y);
+        let all = [Pass::Foot, Pass::Heavy, Pass::Town];
+        // за воротами, на площади
+        let town = |n: &Nav| {
+            let p = gate.pos - gate.out().along(200 * PX);
+            n.near(p, Pass::Town, 0, true)
+                .unwrap_or_else(|| panic!("{slug}: негде стоять"))
+        };
+        let joined = |n: &Nav, p: Pass| n.zone(out, p) != 0 && n.zone(out, p) == n.zone(town(n), p);
+        let shut = Nav::build(slug, Some(&wall_of(slug, vec![]))).unwrap();
+        assert!(!shut.inside(out) && shut.inside(town(&shut)));
+        assert_eq!(
+            all.map(|p| joined(&shut, p)),
+            [false, false, true],
+            "{slug}: целая стена"
+        );
+        let hole = |kind, i: usize, half| {
+            let p = &c.pieces[i];
+            let o = Opening {
+                pos: p.pos,
+                out: p.out(),
+                half: half * PX,
+                kind,
+            };
+            Nav::build(slug, Some(&wall_of(slug, vec![o]))).unwrap()
+        };
+        let n = hole(OpeningKind::Gate, c.gate, 40);
+        assert_eq!(all.map(|p| joined(&n, p)), [true; 3], "{slug}: ворота");
+        for (k, b) in c.breaches.iter().take(6).enumerate() {
+            let n = hole(OpeningKind::Breach, b[1], 72);
+            assert_eq!(all.map(|p| joined(&n, p)), [true; 3], "{slug}: пролом {k}");
+            assert!(
+                !n.path(out, town(&n), Pass::Heavy, 40_000).is_empty(),
+                "{slug}: пути через пролом {k} нет"
+            );
+        }
+        let spots = super::battle_rt_world::ladder_spots(slug, c);
+        assert_eq!(spots.len(), 4, "{slug}: лестницы");
+        for i in spots {
+            let n = hole(OpeningKind::Ladder, i, 12);
+            assert_eq!(
+                all.map(|p| joined(&n, p)),
+                [true, false, true],
+                "{slug}: лестница у куска {i}"
+            );
+        }
+    }
+}
+
+/// Дом на прямой обходят: ни одного бойца на занятой клетке, отряд дошёл.
+#[test]
+fn squads_walk_around_houses() {
+    let slug = "castle_2_8";
+    let nav = Nav::build(slug, None).unwrap();
+    let c = castle(slug).unwrap();
+    // прямая сквозь город, на которой стоят дома
+    let (a, b) = (0..40)
+        .map(|k| c.center.y + (k - 20) * 40 * PX)
+        .map(|y| {
+            (
+                P::new(c.center.x - 1500 * PX, y),
+                P::new(c.center.x + 1500 * PX, y),
+            )
+        })
+        .find(|&(a, b)| {
+            nav.zone(a, Pass::Foot) != 0
+                && nav.zone(a, Pass::Foot) == nav.zone(b, Pass::Foot)
+                && !nav.clear(a, b, Pass::Foot)
+        })
+        .expect("в городе есть дома");
+    let mut rt = RtBattle::new(10240);
+    rt.map = slug.into();
+    rt.nav_sync();
+    let i = squad(&mut rt, Side::Attacker, "swordsman", 25, a.x / PX, a.y / PX);
+    let far = (b - a).x;
+    rt.order_move(&t().battle, i, b, None, false);
+    let mut stuck = 0;
+    run(&mut rt, 3000, |rt| {
+        let bad = rt.men.iter().filter(|m| !nav.free(m.pos, Pass::Foot));
+        stuck += bad.count();
+        rt.squads[i].order == Order::None
+    });
+    assert_eq!(stuck, 0, "по домам не ходят");
+    let end = rt.squads[i].pos.dist(b);
+    assert!(end < 120 * PX, "не дошёл {} px из {}", end / PX, far / PX);
 }
 
 #[test]
@@ -915,6 +1027,15 @@ fn battle_maps_come_from_the_templates() {
         );
     }
     assert!(seen.len() > 10, "карты разные: {seen:?}");
+    // город: ближайший уровень карты; климат юга — арабский замок
+    assert_eq!(
+        pick(BattleKind::TownAssault, "Paris", 1, 0).slug,
+        "castle_1"
+    );
+    let big = pick(BattleKind::TownAssault, "Paris", 40, 0);
+    assert_eq!(big.kind, "castle assault");
+    let most = battle_maps().iter().filter(|m| m.kind == "castle assault");
+    assert_eq!(big.level, most.map(|m| m.level).max().unwrap());
     let south = battle_maps()
         .iter()
         .filter(|m| m.drawn && m.climate == "desert")
@@ -1037,7 +1158,7 @@ fn vm_curves() {
     println!("сек |  VM: ИИ игрок | у нас, 4 зерна");
     for k in 0..48 {
         let at = k as i64 * 5;
-        let vm = runs[0].1.iter().filter(|r| r[0] <= at).next_back().unwrap();
+        let vm = runs[0].1.iter().rfind(|r| r[0] <= at).unwrap();
         let us: Vec<String> = runs
             .iter()
             .map(|r| format!("{:4} {:4}", r.2[k][1], r.2[k][2]))

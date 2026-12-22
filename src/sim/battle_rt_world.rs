@@ -12,9 +12,10 @@ use super::battle::{
     Density, FState, Fight, FormKind, Formation, LeadChoice, MoraleKind, Note, Src, TimedMod,
     other, side_index,
 };
+use super::battle_nav::{Castle, PIECE, bare, castle};
 use super::battle_rt::{
-    FORM_LINE, FORM_SQUARE, FORM_WEDGE, NewSquad, Opening, OpeningKind, P, PX, RtBattle, RtEnv,
-    SPACING_STEP, SquadCtx, Status, TICK_MS, Wall,
+    FORM_LINE, FORM_SQUARE, FORM_WEDGE, NewSquad, Opening, OpeningKind, P, PX, Projectile,
+    RtBattle, RtEnv, SPACING_STEP, SquadCtx, Status, TICK_MS, Wall,
 };
 use super::rng::{SimRng, Stream};
 use super::tables::SimTables;
@@ -34,8 +35,11 @@ const ENGINES_FROM: i64 = 700;
 /// стольких px от него.
 const RIVER_SHORE: i64 = 5300;
 const RIVER_FROM: i64 = 1000;
-/// Таранам нужно столько, чтобы дойти до ворот, мс.
-const RAM_WALK_MS: u64 = 40_000;
+/// Лестницы у стены через столько (VM, `siege-idle-1`: отряд лестниц у стены на 40-й секунде, первые бойцы
+/// на настиле — на 45-й), мс.
+const LADDER_MS: u64 = 45_000;
+/// Таран бьёт ворота не дальше этого от них.
+const RAM_REACH: i64 = 200;
 /// Пехота рубит ворота не дальше этого от стены.
 const GATE_REACH: i64 = 300;
 
@@ -78,13 +82,14 @@ pub fn battle_maps() -> &'static [BattleMap] {
 }
 
 /// Выбор карты (`x:5d57d0`): тип, регион и климат провинции точно; не нашлось — карты без региона и климата;
-/// дальше случайная. `squads` — отрядов в лагере: у `camp attack,N` берём ближайший N.
+/// дальше случайная. `size` — отрядов в лагере (у `camp attack,N` берём ближайший N), у города — его уровень
+/// (`castle assault`: ближайший `level`; климат города не смотрят).
 /// Регион провинции в наших данных один (`castle_w`), поэтому «арабской» считаем провинцию с климатом
 /// `palms` / `desert` — у таких карт оригинала `region = arabic`.
 pub fn pick_map(
     kind: BattleKind,
     province: &str,
-    squads: i64,
+    size: i64,
     rng: &mut SimRng,
 ) -> &'static BattleMap {
     let f = battle_maps_file();
@@ -92,11 +97,13 @@ pub fn pick_map(
         BattleKind::CampAssault => "camp attack",
         BattleKind::FortifiedCampAssault => "fortified camp attack",
         BattleKind::RiverCross => "river crossing",
-        // штурм рисуем на чистом поле со своей стеной: карты `castle assault` — город целиком
+        BattleKind::TownAssault => "castle assault",
         _ => "open field",
     };
     let climate = f.climate.get(province).map_or("", String::as_str);
     let region = if climate.is_empty() { "" } else { "arabic" };
+    let town = kind == BattleKind::TownAssault;
+    let climate = if town { "" } else { climate };
     let of = |region: &str, climate: &str| -> Vec<&'static BattleMap> {
         f.maps
             .iter()
@@ -107,7 +114,14 @@ pub fn pick_map(
     if list.is_empty() {
         list = of("", "");
     }
-    let off = |m: &BattleMap| (m.arg.parse::<i64>().unwrap_or(squads) - squads).abs();
+    let off = |m: &BattleMap| {
+        let n = if town {
+            m.level
+        } else {
+            m.arg.parse().unwrap_or(size)
+        };
+        (n - size).abs()
+    };
     let best = list.iter().map(|m| off(m)).min().unwrap_or(0);
     list.retain(|m| off(m) == best);
     list[rng.below(list.len() as u64) as usize]
@@ -305,10 +319,16 @@ impl SimWorld {
     fn rt_open(&self, b: &Battle, f: &Fight) -> RtBattle {
         let province = self.provinces.iter().find(|p| p.id == b.province);
         let squads = f.fighters.iter().filter(|x| x.side == Side::Defender);
+        // вылазка — бой в поле перед стенами
+        let (kind, size) = match b.kind {
+            BattleKind::TownAssault if self.siege_sally(b.id) => (BattleKind::OpenField, 0),
+            BattleKind::TownAssault => (b.kind, province.map_or(1, |p| p.town.level as i64)),
+            k => (k, squads.count() as i64),
+        };
         let map = pick_map(
-            b.kind,
+            kind,
             province.map_or("", |p| p.key.as_str()),
-            squads.count() as i64,
+            size,
             &mut SimRng::stream(self.seed, Stream::BattleMap, b.id as u64),
         );
         let mut rt = RtBattle::new(map.size);
@@ -343,10 +363,15 @@ impl SimWorld {
                 Side::Defender => P::new(w / 2, (RIVER_SHORE - RIVER_FROM) * PX),
             };
         }
-        if let Some(wall) = &rt.wall {
+        if let Some(c) = castle(&rt.map) {
+            let gate = c.gate_piece();
             return match side {
-                Side::Attacker => P::new(wall.x - ASSAULT_FROM * PX, h / 2),
-                Side::Defender => P::new(wall.x + 400 * PX, h / 2),
+                Side::Attacker => P::new(c.west() - ASSAULT_FROM * PX, (h / 2 + gate.pos.y) / 2),
+                // площадь за воротами: на трети пути к цитадели
+                Side::Defender => {
+                    let d = c.center - gate.pos;
+                    P::new(gate.pos.x + d.x / 3, gate.pos.y + d.y / 3)
+                }
             };
         }
         match side {
@@ -360,6 +385,7 @@ impl SimWorld {
         let mut rt = f.rt.take().unwrap();
         let bt = &t.battle;
         self.rt_wall(t, b, &mut rt);
+        rt.nav_sync();
         let ctx: Vec<SquadCtx> = (0..f.fighters.len())
             .map(|i| self.rt_ctx(t, b, f, i))
             .collect();
@@ -437,9 +463,15 @@ impl SimWorld {
                 Src::Tower(_) => towers.push(i),
                 Src::Garrison(..) | Src::TownGuard if rt.wall.is_some() => walls.push(i),
                 Src::Engine(..) if rt.wall.is_some() && side == Side::Attacker => {
-                    let x = rt.wall.as_ref().unwrap().x - ENGINES_FROM * PX;
+                    let w = rt.wall.as_ref().unwrap();
+                    let (gate, out) = (w.gate, w.gate_out);
                     let n = i as i64 % 7 - 3;
-                    rt.place(bt, i, P::new(x, base.y + n * 200 * PX), Some(fwd));
+                    let to = P::new(gate.x - ENGINES_FROM * PX, base.y + n * 200 * PX);
+                    rt.place(bt, i, to, Some(fwd));
+                    if t.army.def(f.fighters[i].unit).id == "battering ram" {
+                        // таран катят к воротам
+                        rt.order_move(bt, i, gate + out.along(90 * PX), None, false);
+                    }
                 }
                 _ => rows.push(i),
             }
@@ -476,25 +508,44 @@ impl SimWorld {
             }
             depth += deep + GAP;
         }
-        // гарнизон — вдоль стены, стрелки у самой стены
-        if let Some(x) = rt.wall.as_ref().map(|w| w.x) {
-            for (k, &i) in walls.iter().enumerate() {
-                let k = k as i64;
-                let y = (k + 1) / 2 * if k % 2 == 1 { -1 } else { 1 } * 260 * PX;
-                let back = if bt.rt(f.fighters[i].unit).ranged {
-                    110
-                } else {
-                    220
-                };
-                rt.place(bt, i, P::new(x + back * PX, base.y + y), Some(fwd));
+        let city = castle(&rt.map);
+        // гарнизон: стрелки — на стене к штурмующим, пехота — в городе за ней
+        if let Some(c) = city {
+            let mut taken = Self::rt_posted(rt, c);
+            let mut spots = c.breaches.iter().map(|b| b[1]).collect::<Vec<_>>();
+            spots.insert(0, c.gate);
+            let mut k = ids.iter().min().map_or(0, |&i| i % spots.len());
+            for &i in &walls {
+                if bt.rt(f.fighters[i].unit).ranged
+                    && let Some((at, face)) = post_spots(c, rt.squads[i].n0, &mut taken)
+                {
+                    rt.set_post(i, at, face);
+                    continue;
+                }
+                let p = &c.pieces[spots[k % spots.len()]];
+                k += 1;
+                let back = P::default() - p.out();
+                rt.place(bt, i, p.pos + back.along(260 * PX), Some(p.out()));
             }
         }
         for (k, &i) in towers.iter().enumerate() {
-            let k = k as i64;
-            let y = ((k / 2 + 1) * 220 - 40) * if k % 2 == 0 { -1 } else { 1 } * PX;
-            let p = match &rt.wall {
-                Some(w) => P::new(w.x + 20 * PX, base.y + y),
-                None => base + fwd.along(200 * PX) + right.along(y),
+            let p = match city.filter(|_| rt.wall.is_some()) {
+                Some(c) => {
+                    // катапульты — на площадках, баллисты — на башнях; по одной на место
+                    let stone = bt.rt(f.fighters[i].unit).projectile == Projectile::Stone;
+                    let mut at = c.towers(stone);
+                    at.extend(c.towers(!stone));
+                    let busy = |p: P| rt.squads.iter().any(|s| s.tower && s.pos == p);
+                    at.into_iter()
+                        .map(|n| c.pieces[n].pos)
+                        .find(|&p| !busy(p))
+                        .unwrap_or(base)
+                }
+                None => {
+                    let k = k as i64;
+                    let y = ((k / 2 + 1) * 220 - 40) * if k % 2 == 0 { -1 } else { 1 } * PX;
+                    base + fwd.along(200 * PX) + right.along(y)
+                }
             };
             let s = &mut rt.squads[i];
             s.pos = p;
@@ -503,36 +554,60 @@ impl SimWorld {
         }
     }
 
+    /// Куски стены, где уже стоят стрелки.
+    fn rt_posted(rt: &RtBattle, c: &Castle) -> Vec<usize> {
+        c.front
+            .iter()
+            .copied()
+            .filter(|&n| {
+                let at = c.pieces[n].pos;
+                rt.squads
+                    .iter()
+                    .flat_map(|s| &s.post)
+                    .any(|p| p.dist(at) < PIECE * PX / 2)
+            })
+            .collect()
+    }
+
     /// Стена и проходы по работам осады Q17.
     fn rt_wall(&self, t: &SimTables, b: &Battle, rt: &mut RtBattle) {
-        if !self.rt_walls(b) {
+        let Some(c) = castle(&rt.map).filter(|_| self.rt_walls(b)) else {
             rt.wall = None;
             return;
-        }
+        };
         let w = &self.sieges.works[&b.id];
-        let (x, mid) = (rt.size.x / 2, rt.size.y / 2);
+        let gate = c.gate_piece();
         let mut openings = Vec::new();
         if w.gate_down() {
             openings.push(Opening {
-                y: mid,
+                pos: gate.pos,
+                out: gate.out(),
                 half: 40 * PX,
                 kind: OpeningKind::Gate,
             });
         }
-        let seg_y = |i: usize| rt_segment_y(rt.size, i, w.segments.len());
+        let seg = |i: usize| &c.pieces[c.breaches[i % c.breaches.len()][1]];
         for (i, &h) in w.segments.iter().enumerate() {
             if h <= 0 {
                 openings.push(Opening {
-                    y: seg_y(i),
-                    half: 50 * PX,
+                    pos: seg(i).pos,
+                    out: seg(i).out(),
+                    half: 72 * PX,
                     kind: OpeningKind::Breach,
                 });
             }
         }
-        if self.siege_engines_of(t, b.id, "ladderman") > 0 {
-            for k in [-450, -150, 150, 450] {
+        // лестницы однажды поставлены — стоят
+        let set = rt
+            .wall
+            .as_ref()
+            .is_some_and(|w| w.openings.iter().any(|o| o.kind == OpeningKind::Ladder));
+        if set || rt.now() >= LADDER_MS && self.siege_engines_of(t, b.id, "ladderman") > 0 {
+            for n in ladder_spots(&rt.map, c) {
+                let p = &c.pieces[n];
                 openings.push(Opening {
-                    y: mid + k * PX,
+                    pos: p.pos,
+                    out: p.out(),
                     half: 12 * PX,
                     kind: OpeningKind::Ladder,
                 });
@@ -541,9 +616,10 @@ impl SimWorld {
         let bombard = (!w.open())
             .then(|| w.target_segment())
             .flatten()
-            .map(|i| P::new(x, seg_y(i)));
+            .map(|i| seg(i).pos);
         rt.wall = Some(Wall {
-            x,
+            gate: gate.pos,
+            gate_out: gate.out(),
             openings,
             bombard,
         });
@@ -875,12 +951,59 @@ impl SimWorld {
     }
 }
 
-/// Игровой y участка стены `i` из `n`: участки по обе стороны от ворот.
-pub fn rt_segment_y(size: P, i: usize, n: usize) -> i64 {
-    let k = 2 * i as i64 - (n as i64 - 1);
-    // при нечётном числе средний участок — рядом с воротами, не на них
-    let k = if k == 0 { 1 } else { k };
-    size.y / 2 + k * 150 * PX
+/// Лестницы — у четырёх кусков стены между местами проломов, ближних к воротам; не ближе трёх кусков друг к
+/// другу.
+pub(crate) fn ladder_spots(slug: &str, c: &Castle) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    for &n in &c.front {
+        let p = c.pieces[n].pos;
+        let far = |q: usize, d: i64| c.pieces[q].pos.dist(p) >= d * PIECE * PX;
+        // с обеих сторон — стена: у башни лестницу не поставить
+        let run = c.front.iter().filter(|&&q| !far(q, 2) && q != n).count() == 2;
+        if run
+            && bare(slug, &c.pieces[n])
+            && c.breaches[..1].iter().all(|b| far(b[1], 3))
+            && out.iter().all(|&q| far(q, 3))
+        {
+            out.push(n);
+        }
+        if out.len() == 4 {
+            break;
+        }
+    }
+    out
+}
+
+/// Места стрелков на стене: четверо на кусок (48 px), куски подряд от первого свободного у ворот.
+fn post_spots(c: &Castle, men: u32, taken: &mut Vec<usize>) -> Option<(Vec<P>, P)> {
+    let need = men.div_ceil(4) as usize;
+    let first = c.front.iter().copied().find(|n| !taken.contains(n))?;
+    let at = c.pieces[first].pos;
+    let mut run: Vec<usize> = c
+        .front
+        .iter()
+        .copied()
+        .filter(|n| !taken.contains(n))
+        .collect();
+    run.sort_by_key(|&n| (c.pieces[n].pos.dist(at), n));
+    run.truncate(need);
+    if run.len() < need {
+        return None;
+    }
+    let mut spots = Vec::new();
+    let mut out = P::default();
+    for &n in &run {
+        let p = &c.pieces[n];
+        let (o, r) = (p.out(), p.out().right());
+        out = out + o;
+        // передний ряд — у зубцов
+        for (f, s) in [(12, -12), (12, 12), (-8, -12), (-8, 12)] {
+            spots.push(p.pos + o.along(f * PX) + r.along(s * PX));
+        }
+    }
+    spots.truncate(men as usize);
+    taken.extend(run);
+    Some((spots, out.unit()?))
 }
 
 /// Ширина и глубина строя отряда, тысячные px.
@@ -903,10 +1026,11 @@ fn rt_deploy_ok(rt: &RtBattle, i: usize, p: P) -> bool {
             Side::Defender => p.y < a - 40 * PX,
         };
     }
-    if let Some(w) = &rt.wall {
+    if let (Some(c), Some(n)) = (castle(&rt.map), rt.ground()) {
         return match s.side {
-            Side::Attacker => p.x < w.x - 500 * PX,
-            Side::Defender => p.x > w.x + 60 * PX,
+            Side::Attacker => p.x < c.west() - 500 * PX,
+            Side::Defender if rt.wall.is_some() => n.inside(p),
+            Side::Defender => p.x > c.west(),
         };
     }
     let mid = rt.size.x / 2;
@@ -966,14 +1090,17 @@ fn rt_group_spots(
 pub(crate) fn rt_at_gate(rt: &RtBattle, i: usize) -> bool {
     match (&rt.wall, rt.squads.get(i)) {
         (Some(w), Some(s)) => {
-            s.status.active()
-                && s.pos.dist(P::new(w.x, rt.size.y / 2)) <= GATE_REACH * PX + s.radius()
+            s.status.active() && s.pos.dist(w.gate) <= GATE_REACH * PX + s.radius()
         }
         _ => false,
     }
 }
 
-/// Тараны дошли до ворот.
+/// Таран дошёл до ворот.
 pub(crate) fn rt_rams_ready(rt: &RtBattle) -> bool {
-    rt.now() >= RAM_WALK_MS
+    rt.wall.as_ref().is_some_and(|w| {
+        rt.squads
+            .iter()
+            .any(|s| s.engine && s.alive > 0 && s.pos.dist(w.gate) <= RAM_REACH * PX)
+    })
 }

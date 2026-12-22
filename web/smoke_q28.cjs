@@ -197,8 +197,12 @@ async function run(scenario) {
     await waitLog('бой Q28: карта', s1, 60);
     await page.waitForTimeout(3000);
     await shot('11_siege_deploy');
-    // стена — посреди поля
-    await click(909, 703, 1500);
+    // камера — к воротам, на которые идёт штурм
+    const gate = logs.join('\n').match(/бой Q28: ворота (\d+) (\d+) из (\d+)/);
+    if (!gate) throw new Error('нет ворот');
+    const [gx, gy] = [1, 2].map((i) => gate[i] / gate[3] * 2 - 1);
+    const [mx, my] = [Math.round(909 + gx * 108), Math.round(703 + gy * 54)];
+    await click(mx, my, 1500);
     await shot('12_siege_wall');
     await key('Space', 700);
     await waitLog('бой Q16: бой начат', s1, 20);
@@ -208,7 +212,7 @@ async function run(scenario) {
       await page.waitForTimeout(3000);
       await shot(`13_siege_${i}`);
     }
-    await click(909, 703, 400, 'right');
+    await click(mx + 6, my, 400, 'right');
     for (let i = 4; i < 10 && !has('бой Q15: исход', s1); i++) {
       await page.waitForTimeout(3000);
       await shot(`13_siege_${i}`);

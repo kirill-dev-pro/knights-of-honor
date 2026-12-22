@@ -10,6 +10,9 @@
   battle/maps/<slug>.json   объекты карты: [номер спрайта, x, y] в px поля
   battle/ground.png|json    атлас текстур земли (ячейки разного размера; вода — 6 кадров)
   battle/objects.png|json   атлас объектов: деревья, кусты, камни, дома, палатки, стены: [x, y, w, h, ox, oy, пятно]
+  data/battle_pass.json     непроходимые клетки 32 px полей (дома, скалы, озёра — `.pass`): серии по строкам
+  data/battle_castles.json  кольца стен шаблонов `castle assault`: центр, куски [вид, сторона, x, y]
+  battle/castle.png|json    атлас кусков стены: ступени разрушения, зубцы, створки ворот — частокол / камень / вал
   battle/flags.png|flags_w  знамёна отрядов: полотнище и 31 узор (столбцы 40 px) × 15 кадров, _w — вес перекраски
   battle/icons.png|json     значки отрядов боя (Units/Icons/battle_view, из PNG-зеркала art/full/png): 16 в ряд,
                             верхняя половина листа — 41×41 (middle_size), нижняя — 31×31 (small_size)
@@ -44,14 +47,16 @@ if not os.path.isdir(FULL):
 pa.FULL = FULL
 OUT = os.path.join(ROOT, 'web', 'assets')
 TEMPLATES = os.path.join(FULL, 'Maps', 'Templates')
-# какие шаблоны рисует порт; остальным (замок, гавань) — только строка в battle_maps.json
-DRAWN = ('open field', 'camp attack', 'fortified camp attack', 'river crossing')
+# какие шаблоны рисует порт; остальным (гавань) — только строка в battle_maps.json
+DRAWN = ('open field', 'camp attack', 'fortified camp attack', 'river crossing', 'castle assault')
+CELL = 32  # клетка проходимости, px
+# куски стены: виды `ccastle.group` и коды сторон наружу
+KINDS = ('wall', 'roundtower', 'tower', 'corner', 'gate', 'smallgate', 'platform')
+SIDES = dict(hd=1, udd=2, vl=4, duu=8, hu=16, udu=32, vr=64, dud=128)
 WATER = {87: 'water deep', 88: 'water medium', 89: 'water med-sh', 90: 'water shallow', 92: 'river deep', 93: 'river middle'}
 WATER_FRAMES = 6
-ATLAS_W, GROUND_W = 2048, 3072
+ATLAS_W, GROUND_W = 4096, 3072
 FILES = ('trees', 'bushes', 'grobj', 'structs')
-# объекты, которых нет в картах полей, но рисует осада
-EXTRA = ('castle_wall_tower_r',)
 FLAT = ('papur', 'papstone')
 
 
@@ -108,12 +113,32 @@ def ground_defs():
     return res
 
 
+def tree(path):
+    """Вложенные секции [a] … [/a] → словарь (повтор ключа — первый)."""
+    root = {}
+    st = [root]
+    for line in text(path).split('\n'):
+        line = line.split(';')[0].strip()
+        if line.startswith('[/'):
+            st.pop()
+        elif line.startswith('['):
+            n = {}
+            st[-1].setdefault(line[1:-1].lower(), n)
+            st.append(n)
+        elif '=' in line:
+            k, v = line.split('=', 1)
+            st[-1].setdefault(k.strip().lower(), v.strip())
+    return root
+
+
 def object_defs():
-    """id → (.img, пятно ли)."""
-    res = {}
+    """id (и `id@уровень` домов) → .img; id → .pass."""
+    res, passes = {}, {}
     for dp, _, fs in sorted(os.walk(os.path.join(FULL, 'Defs'))):
         rel = os.path.relpath(dp, FULL).lower()
         if not rel.startswith(('defs/trees', 'defs/ground', 'defs/structures', 'defs/units/military/tents')) or 'backup' in rel:
+            continue
+        if rel.endswith('/edits'):
             continue
         for f in sorted(fs):
             if not f.lower().endswith(('.in2', '.def', '.tree', '.bush', '.house', '.ext', '.group', '.tent')):
@@ -125,22 +150,157 @@ def object_defs():
             m = re.search(r'^\s*image\s*=\s*(\S.*?\.img)', t, re.M | re.I)
             d = re.search(r'^\s*images\s*=\s*(\S.*?)/?\s*$', t, re.M)
             p = pa.real_path(m.group(1)) if m else pa.real_path(d.group(1) + '/tree.img') if d else None
+            oid = oid.group(1).lower()
             if p:
-                res.setdefault(oid.group(1).lower(), p)
-    return res
+                res.setdefault(oid, p)
+            if f.lower().endswith('.house'):
+                o = tree(os.path.join(dp, f)).get('object', {})
+                for k in range(1, 4):
+                    i = o.get('level%d' % k, {}).get('sublevel0', {}).get('image')
+                    p = pa.real_path(i) if i else None
+                    if p:
+                        res.setdefault('%s@%d' % (oid, k), p)
+            f = os.path.join(dp, os.path.splitext(f)[0] + '.pass')
+            if os.path.isfile(f):
+                passes.setdefault(oid, f)
+    return res, passes
 
 
 def objects(path):
-    """[N] … id, pos (вложенные секции — части дома — пропускаем)."""
+    """[N] … id, pos, level; вложенные секции — части дома (колодец, будка, забор) со своими местами. Стены
+    замка — отдельно (`castle`)."""
     res = []
-    for m in re.finditer(r'^\[(\d+)\]\s*\n(.*?)(?=^\[\d+\]\s*$|\Z)', text(path), re.M | re.S):
-        kv = {}
-        for k, v in re.findall(r'^\s*(\w+)\s*=\s*(.*?)\s*$', re.sub(r'^    .*$', '', m.group(2), flags=re.M), re.M):
-            kv.setdefault(k, v)
-        if 'id' in kv and 'pos' in kv:
-            x, y = [int(v) for v in kv['pos'].split(',')[:2]]
-            res.append((kv['id'].lower(), x, y))
+
+    def walk(n):
+        for k in n.values():
+            if not isinstance(k, dict):
+                continue
+            if 'id' in k and 'pos' in k and not k['id'].startswith('castle_wall'):
+                x, y = [int(v) for v in k['pos'].split(',')[:2]]
+                res.append((k['id'].lower(), x, y, int(k.get('level', 0))))
+            walk(k)
+
+    walk(tree(path))
     return res
+
+
+def castle(path):
+    """Кольцо стен шаблона: центр (цитадель) и куски [вид, сторона наружу, x, y]."""
+    c = next(v for v in tree(path).values() if isinstance(v, dict) and v.get('id', '').startswith('castle'))
+    cx, cy = [int(v) for v in c['pos'].split(',')]
+    ps = [(p['id'][len('castle_wall_'):], *[int(v) for v in p['pos'].split(',')])
+          for p in c.values() if isinstance(p, dict) and p.get('id', '').startswith('castle_wall_')]
+    at = {(x, y) for _, x, y in ps}
+    out = []
+    for name, x, y in ps:
+        w = name.replace('_arab', '').replace('_lv3', '').split('_')
+        if w[0] in SIDES or w[-1] in SIDES:
+            kind, side = w[0], SIDES[w[-1]]
+        elif w[0] == 'vert':
+            kind, side = 'wall', 4 if x < cx else 64
+        elif w[0] == 'horz':
+            kind, side = 'wall', 16 if y < cy else 1
+        elif w[0] == 'diag':
+            # наклон «/» — сосед справа вверху; у куска между башнями — по следующему через клетку
+            near = [(d, u) for d in (48, 96, 144) for s in (1, -1) for u in (True, False)
+                    if (x + s * d, y - s * d if u else y + s * d) in at]
+            up = min(near, key=lambda n: n[0])[1]
+            if up:
+                kind, side = 'wall', 8 if (x - cx) + (y - cy) < 0 else 128
+            else:
+                kind, side = 'wall', 32 if (x - cx) - (y - cy) > 0 else 2
+        elif w[0] == 'corner':
+            kind, side = 'corner', 0
+        else:
+            kind, side = 'roundtower' if w[1] == 'r' else 'tower', dict(r=0, h=85, d=170)[w[1]]
+        out.append([KINDS.index(kind), side, x, y])
+    out.sort(key=lambda p: (p[3], p[2]))
+    return dict(center=[cx, cy], arab=int('arab' in c['id']), pieces=out)
+
+
+def runs(fine):
+    """Клетки 8 px → клетки CELL, занятые наполовину и больше: серии «пусто, занято, пусто…» по строкам."""
+    k = CELL // 8
+    n = len(fine) // k
+    g = fine.reshape(n, k, n, k).sum((1, 3)) * 2 >= k * k
+    res, cur, left = [], False, 0
+    for v in g.ravel():
+        if v == cur:
+            left += 1
+        else:
+            res.append(left)
+            cur, left = v, 1
+    return res + [left]
+
+
+def wall_atlas(rings):
+    """Куски стены всех видов, какие есть на картах, в наборах w (частокол), s (камень), b (вал), as / ab — арабские.
+    json: sets[набор]["вид_сторона"] = steps [[порог %, спрайт]…], caps, door [закрыта, выбита], deck [x, y, высота]."""
+    houses = {}
+    base = os.path.join(FULL, 'Defs', 'Structures', 'Castle')
+    for d in (base, os.path.join(base, 'arab')):
+        for f in sorted(os.listdir(d)):
+            if f.endswith('.house'):
+                o = tree(os.path.join(d, f)).get('object', {})
+                if 'id' in o:
+                    houses[o['id']] = o
+    items, org, sets = [], {}, {}
+
+    def sprite(rel):
+        p = pa.real_path(rel)
+        if p not in org:
+            im, o = pa.flatten(pa.img_layers(p))
+            if im is None:
+                im, o = Image.new('RGBA', (1, 1)), (0, 0)
+            org[p] = o
+            items.append((p, im))
+        return p
+
+    for arab in (0, 1):
+        need = sorted({(p[0], p[1]) for r in rings.values() if r['arab'] == arab for p in r['pieces']})
+        group = tree(os.path.join(base, 'arab' if arab else '', 'ccastle.group'))
+        for level, name in ((1, 'w'), (2, 's'), (3, 'b')):
+            res = sets.setdefault('a' * arab + name, {})
+            for kind, side in need:
+                table = group['pieces_%d' % level][KINDS[kind]]
+                hid = next(v for k, v in table.items() if k.isdigit() and int(k) & (side or 255) == (side or int(k) & 255))
+                h = houses[hid]
+                lv = h.get('level1') if level == 3 and 'level1' in h else h['level0']
+                steps = [[int(v['healthpercentage']), sprite(v['image'])]
+                         for k, v in sorted(lv.items()) if k.startswith('sublevel') and 'image' in v]
+                d = dict(steps=steps)
+                side_def = h.get('dir_%d' % side, {})
+                if h.get('wall_drawcaps') and 'caps' in side_def:
+                    d['caps'] = sprite(side_def['caps'])
+                if 'gate_image' in lv:
+                    d['door'] = [sprite(lv['gate_image']), sprite(lv['gate_destr_image'])]
+                x, y = [int(v) for v in h.get('unit_offset', '0,0').split(',')]
+                lift = int(h.get('unit_height', 0)) or int(h.get('shoot_height', 0))
+                d['deck'] = [x, y, lift]
+                res['%d_%d' % (kind, side)] = d
+    atlas, pos = pack(items, ATLAS_W)
+    atlas.save(out('battle/castle.png'), optimize=True)
+    ids = sorted(pos)
+    num = {k: i for i, k in enumerate(ids)}
+    for v in sets.values():
+        for d in v.values():
+            d['steps'] = [[a, num[k]] for a, k in d['steps']]
+            if 'caps' in d:
+                d['caps'] = num[d['caps']]
+            if 'door' in d:
+                d['door'] = [num[k] for k in d['door']]
+    json.dump(dict(size=list(atlas.size), rects=[pos[k] + [-org[k][0], -org[k][1]] for k in ids], sets=sets),
+              open(out('battle/castle.json'), 'w'), separators=(',', ':'))
+    print('атлас стен', atlas.size, 'спрайтов', len(ids))
+
+
+def pass_cells(path):
+    """Клетки 8 px, где стоять нельзя (`[passinfo_0] [level_0] points` — пары int32 LE от места объекта)."""
+    v = tree(path).get('passinfo_0', {}).get('level_0', {}).get('points')
+    if not v:
+        return np.zeros((0, 2), int)
+    b = np.array([int(x) for x in v.split(',') if x.strip()], np.uint8)
+    return np.frombuffer(b[:len(b) // 8 * 8].tobytes(), '<i4').reshape(-1, 2)
 
 
 def pack(items, width):
@@ -260,26 +420,35 @@ def main():
         Image.fromarray(rgb).save(out('battle/maps/%s.png' % s), optimize=True)
 
     # --- объекты
-    odefs = object_defs()
-    names, lost, per = {}, {}, {}
+    odefs, passes = object_defs()
+    names, lost, per, cells, rings = {}, {}, {}, {}, {}
     for m, d in drawn:
         res = []
+        fine = np.zeros((m['size'] // 8, m['size'] // 8), bool)
         for f in FILES:
             p = os.path.join(d, f + '.ini')
             if not os.path.exists(p):
                 continue
-            for oid, x, y in objects(p):
+            for oid, x, y, level in objects(p):
+                if oid in passes:
+                    c = pass_cells(passes[oid]) + [x // 8, y // 8]
+                    c = c[((c >= 0) & (c < len(fine))).all(1)]
+                    fine[c[:, 1], c[:, 0]] = True
+                if '%s@%d' % (oid, level) in odefs:
+                    oid = '%s@%d' % (oid, level)
                 if oid not in odefs:
                     lost[oid] = lost.get(oid, 0) + 1
                     continue
                 res.append((oid, x, y))
                 names[oid] = names.get(oid, 0) + 1
         per[m['slug']] = res
-    for e in EXTRA:
-        if e in odefs:
-            names.setdefault(e, 0)
-        else:
-            lost[e] = 0
+        cells[m['slug']] = runs(fine)
+        if m['kind'] == 'castle assault':
+            rings[m['slug']] = castle(os.path.join(d, 'structs.ini'))
+    json.dump(cells, open(out('data/battle_pass.json'), 'w'), separators=(',', ':'))
+    json.dump(rings, open(out('data/battle_castles.json'), 'w'), separators=(',', ':'))
+    print('кольца стен:', {k: len(v['pieces']) for k, v in rings.items()})
+    wall_atlas(rings)
     print('объектов', sum(names.values()), 'видов', len(names), 'нет картинки:', lost)
     items, org = [], {}
     for oid in sorted(names):
@@ -292,17 +461,6 @@ def main():
     print('площадь', sum(b[0] for b in big) / 1e6, 'Мпкс; крупные:', big[:12])
     for key, f in (('sel_battle', 'battle'), ('sel_treb', 'treb_sel')):
         im, o = pa.flatten(pa.img_layers(pa.real_path('Images/Units/selection/%s.img' % f)), trim=False)
-        items.append((key, im))
-        org[key] = o
-    # стена штурма — вертикаль castle_wall(_wood)_vert: ступени разрушения (wallw_v / wallv / wallv_lv3.house),
-    # настил с зубцами (`caps`) — только у целой каменной
-    wall = 'Images/Structures/Castle/wall/'
-    pieces = {'wall_1_%d' % k: 'vert/level_1/dl_%d/wall.img' % k for k in range(4)}
-    pieces.update({'wall_2_%d' % k: 'vert/level_2/dl_%d/wallv.img' % k for k in range(7)})
-    pieces.update(wall_3_0='vert/level_3/dl_0/wallv.img', wall_cap_2='caps/vl.img', wall_cap_3='caps_lv3/vl.img')
-    pieces.update({'wall_capr_2': 'caps/vr.img', 'wall_capr_3': 'caps_lv3/vr.img'})
-    for key, f in pieces.items():
-        im, o = pa.flatten(pa.img_layers(pa.real_path(wall + f)))
         items.append((key, im))
         org[key] = o
     atlas, pos = pack(items, ATLAS_W)

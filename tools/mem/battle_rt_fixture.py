@@ -30,7 +30,7 @@ def main():
                 for s in sq:
                     home[s.a] = armies.index(s.army)
                     squads.append(dict(army=armies.index(s.army), unit=TYPES[s.type], men=s.n, level=s.lvl,
-                                       morale=s.morale, marshal=s.type in (2, 3), x=s.x, y=s.y))
+                                       morale=s.morale, marshal=s.type in (2, 3), x=s.x, y=s.y, layer=s.k))
             if g - last < 5000: continue
             last = g; men = [0, 0]
             for s in sq:

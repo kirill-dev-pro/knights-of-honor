@@ -31,10 +31,11 @@ use super::sim::{SimTablesRes, SimWorldRes};
 use super::strat::{KingdomArt, atlas_sprite, rgba, sprite_image};
 use super::ui::UiPointer;
 use crate::sim::army::{BattleId, Side};
+use crate::sim::battle_nav::{Castle, Piece, PieceKind, castle};
 use crate::sim::battle_rt::{
-    Act, Man, OpeningKind, P, PX, Projectile, RtBattle, RtSquad, STAMINA, Status,
+    Act, DIR, Man, OpeningKind, P, PX, Projectile, RtBattle, RtSquad, STAMINA, Status,
 };
-use crate::sim::battle_rt_world::{RtOrder, rt_segment_y};
+use crate::sim::battle_rt_world::RtOrder;
 use crate::sim::siege::{SiegeWorks, WallLevel};
 use crate::view::raster::Rgba;
 use crate::view::strat_tex::kingdom_flag;
@@ -59,16 +60,14 @@ const SLOP: f32 = 5.0;
 const DOUBLE: f32 = 0.35;
 /// Высота тела бойца: середина спрайта над точкой ног, px.
 const BODY: f32 = 18.0;
-/// Настил башни над её основанием, px (`castle_wall_tower_r`).
-const DECK: f32 = 200.0;
+/// Настил стены над землёй, px.
+const WALL_DECK: f32 = 92.0;
 /// Вымпел над серединой отряда: лист 40 × 80 × 15 кадров по 66 мс, точка древка (18, 76).
 const FLAG_W: u32 = 40;
 const FLAG_H: u32 = 80;
 const FLAG_ROWS: u32 = 15;
 const FLAG_MS: u64 = 66;
 const FLAG_COLS: u32 = 32;
-/// Кусок стены — 48 px поля (`grid_size` в `wallv.house`).
-const WALL_STEP: i64 = 48;
 /// Цвет без державы (мятежники), как у фигур Q14.
 const NEUTRAL: u8 = 0;
 
@@ -318,8 +317,70 @@ impl ObjectDefs {
     }
 }
 
+/// Кусок стены в атласе `battle/castle.png`.
+#[derive(serde::Deserialize, Clone)]
+struct PieceDef {
+    /// (`healthpercentage`, номер картинки): берётся первая, до чьей доли прочность ещё не упала.
+    steps: Vec<[i64; 2]>,
+    /// Зубцы целой стены — поверх бойцов.
+    caps: Option<usize>,
+    /// Створки ворот: целые и выбитые.
+    door: Option<[usize; 2]>,
+    /// Место стрелка на башне: сдвиг по полю и высота, px.
+    deck: [i32; 3],
+}
+
+impl PieceDef {
+    fn step(&self, pct: i64) -> Option<usize> {
+        let s = self.steps.iter().find(|s| pct >= s[0]);
+        s.or(self.steps.last()).map(|s| s[1] as usize)
+    }
+}
+
+/// `battle/castle.json`: наборы `w` / `s` / `b` (частокол, камень, вал), с `a` впереди — арабские.
+#[derive(serde::Deserialize, Default)]
+struct CastleDef {
+    /// x, y, w, h, ox, oy.
+    rects: Vec<[i32; 6]>,
+    sets: HashMap<String, HashMap<String, PieceDef>>,
+}
+
+impl CastleDef {
+    fn piece(&self, set: &str, p: &Piece) -> Option<&PieceDef> {
+        self.sets.get(set)?.get(&piece_key(p))
+    }
+}
+
+fn piece_key(p: &Piece) -> String {
+    let k = match p.kind {
+        PieceKind::Wall => 0,
+        PieceKind::RoundTower => 1,
+        PieceKind::Tower => 2,
+        PieceKind::Corner => 3,
+        PieceKind::Gate => 4,
+        PieceKind::SmallGate => 5,
+        PieceKind::Platform => 6,
+    };
+    format!("{k}_{}", p.side)
+}
+
+/// Набор картинок стены по укреплениям и виду города.
+fn wall_set(level: WallLevel, arab: bool) -> &'static str {
+    match (level, arab) {
+        (WallLevel::Palisade, false) => "w",
+        (WallLevel::Palisade, true) => "aw",
+        (WallLevel::Bulwark, false) => "b",
+        (WallLevel::Bulwark, true) => "ab",
+        (_, false) => "s",
+        (_, true) => "as",
+    }
+}
+
 /// Общие картинки боёв: грузятся с первым боем.
 struct FieldArt {
+    castle: Handle<Image>,
+    castle_json: Handle<RawBytes>,
+    castle_def: Option<CastleDef>,
     ground: Handle<Image>,
     ground_json: Handle<RawBytes>,
     objects: Handle<Image>,
@@ -364,6 +425,8 @@ pub struct RtView {
     diamond: bool,
     /// Середины отрядов (по живым бойцам), px экрана от угла поля: вымпел, розетка, миникарта.
     mids: Vec<Vec2>,
+    /// Подъём середины отряда над землёй (стена, башня), px экрана.
+    lifts: Vec<Vec2>,
     /// Рамка выбора: начало и конец на доске.
     band: Option<(Vec2, Vec2)>,
 }
@@ -378,7 +441,7 @@ impl RtView {
 #[derive(Component)]
 struct RtPart;
 
-/// Объект карты: стены штурма прячут те, что под ними.
+/// Объект карты.
 #[derive(Component)]
 struct RtObject;
 
@@ -497,6 +560,14 @@ fn rt_enter(
     let both = RenderAssetUsages::default();
     if view.art.is_none() {
         view.art = Some(FieldArt {
+            castle: nearest(
+                &assets,
+                "battle/castle.png".into(),
+                RenderAssetUsages::RENDER_WORLD,
+                true,
+            ),
+            castle_json: assets.load("battle/castle.json"),
+            castle_def: None,
             ground: nearest(&assets, "battle/ground.png".into(), both, false),
             ground_json: assets.load("battle/ground.json"),
             objects: nearest(
@@ -631,6 +702,14 @@ fn rt_assets(
         && let Some(b) = raw.get(&art.objects_json)
     {
         art.object_defs = Some(serde_json::from_slice(&b.0).unwrap_or_default());
+    }
+    if art.castle_def.is_none()
+        && let Some(b) = raw.get(&art.castle_json)
+    {
+        art.castle_def = Some(serde_json::from_slice(&b.0).unwrap_or_else(|e| {
+            warn!("бой Q28: атлас стен: {e}");
+            CastleDef::default()
+        }));
     }
     if let Some(d) = &art.ground_def
         && let Some(mut m) = mats.get_mut(&view.material)
@@ -784,16 +863,11 @@ fn rt_place(
             Visibility::Inherited,
         ))
         .id();
-    let wall = rt.wall.as_ref().map(|w| (w.x / PX) as i32);
     let mut n = 0;
     for [k, x, y] in objs {
         let Some(&[rx, ry, rw, rh, ox, oy, flat]) = od.rects.get(k as usize) else {
             continue;
         };
-        // место под стену штурма и подход к ней чистые
-        if wall.is_some_and(|w| (x - w).abs() < 60 + rw / 2) {
-            continue;
-        }
         let p = Vec2::new(x as f32, y as f32 * SQUASH).round() + Vec2::new(ox as f32, oy as f32);
         let z = if flat == 1 {
             Z_FLAT
@@ -812,6 +886,14 @@ fn rt_place(
     view.mini = images.add(mini);
     view.placed = true;
     info!("бой Q28: карта «{}» — объектов {n}", rt.map);
+    if let Some(w) = &rt.wall {
+        info!(
+            "бой Q28: ворота {} {} из {}",
+            w.gate.x / PX,
+            w.gate.y / PX,
+            rt.size.x / PX
+        );
+    }
 }
 
 /// Глубина стоящего на поле: ниже по экрану — ближе.
@@ -887,7 +969,7 @@ struct Press {
 }
 
 /// Отряд под точкой доски: ближайший боец, иначе — вымпел.
-fn squad_at(rt: &RtBattle, mids: &[Vec2], cam: Vec2, v: Vec2) -> Option<usize> {
+fn squad_at(rt: &RtBattle, view: &RtView, cam: Vec2, v: Vec2) -> Option<usize> {
     let p = v - WIN_AT + cam;
     let mut best: Option<(f32, usize)> = None;
     for m in rt.men.iter().filter(|m| m.alive()) {
@@ -895,15 +977,23 @@ fn squad_at(rt: &RtBattle, mids: &[Vec2], cam: Vec2, v: Vec2) -> Option<usize> {
         if !s.status.on_field() {
             continue;
         }
-        let up = if s.tower { DECK } else { BODY };
-        let d = (project(m.pos) - Vec2::new(0.0, up) - p).length();
+        let up = if s.tower {
+            view.lifts
+                .get(m.squad as usize)
+                .copied()
+                .unwrap_or_default()
+        } else {
+            Vec2::new(0.0, -deck_at(rt, m.pos))
+        };
+        let d = (project(m.pos) + up - Vec2::new(0.0, BODY) - p).length();
         if d < PICK && best.is_none_or(|b| d < b.0) {
             best = Some((d, m.squad as usize));
         }
     }
     best.map(|b| b.1).or_else(|| {
-        rt.squads.iter().zip(mids).position(|(s, &c)| {
-            let f = p - pennant_at(s, c);
+        let mids = view.mids.iter().zip(&view.lifts);
+        rt.squads.iter().zip(mids).position(|(s, (&c, &up))| {
+            let f = p - pennant_at(c + up);
             s.alive > 0
                 && s.status.on_field()
                 && (0.0..22.0).contains(&f.x)
@@ -912,10 +1002,52 @@ fn squad_at(rt: &RtBattle, mids: &[Vec2], cam: Vec2, v: Vec2) -> Option<usize> {
     })
 }
 
-/// Левый верхний угол полотнища вымпела отряда с серединой `c`, px экрана от угла поля.
-fn pennant_at(s: &RtSquad, c: Vec2) -> Vec2 {
-    let up = if s.tower { DECK + 60.0 } else { 88.0 };
-    c - Vec2::new(9.0, up)
+/// Левый верхний угол полотнища вымпела отряда с серединой `c` (уже с подъёмом), px экрана от угла поля.
+fn pennant_at(c: Vec2) -> Vec2 {
+    c - Vec2::new(9.0, 88.0)
+}
+
+/// Высота бойца над землёй, px: настил стены целиком, на лестнице — по ходу подъёма.
+fn deck_at(rt: &RtBattle, p: P) -> f32 {
+    let (Some(wall), Some(nav)) = (&rt.wall, rt.ground()) else {
+        return 0.0;
+    };
+    if !nav.on_wall(p) {
+        return 0.0;
+    }
+    if !nav.ladder(p) {
+        return if nav.gate(p) { 0.0 } else { WALL_DECK };
+    }
+    let ladders = wall
+        .openings
+        .iter()
+        .filter(|o| o.kind == OpeningKind::Ladder);
+    let d = ladders
+        .map(|o| (p - o.pos, o.out))
+        .min_by_key(|(d, _)| d.dist(P::default()))
+        .map_or(0, |(d, out)| (d.dot(out) / DIR / PX).abs());
+    WALL_DECK * ((60 - d) as f32 / 44.0).clamp(0.0, 1.0)
+}
+
+/// Место стрелка на башне относительно её основания, px экрана.
+fn tower_deck(rt: &RtBattle, cd: Option<&CastleDef>, s: &RtSquad) -> Vec2 {
+    let p = tower_piece(rt, s);
+    let d = cd
+        .and_then(|c| c.piece("s", &p))
+        .map_or([0, 0, 155], |d| d.deck);
+    Vec2::new(d[0] as f32, d[1] as f32 * SQUASH - d[2] as f32)
+}
+
+/// Башня отряда: кусок кольца стен, без него — круглая сама по себе.
+fn tower_piece(rt: &RtBattle, s: &RtSquad) -> Piece {
+    castle(&rt.map)
+        .and_then(|c| c.pieces.iter().find(|p| p.pos == s.pos))
+        .copied()
+        .unwrap_or(Piece {
+            kind: PieceKind::RoundTower,
+            side: 0,
+            pos: s.pos,
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1004,7 +1136,7 @@ fn rt_input(
     }
     let in_field = FIELD.contains(v.x, v.y) && !hud.over(v);
     let hover = in_field
-        .then(|| squad_at(rt, &view.mids, scene.cam, v))
+        .then(|| squad_at(rt, &view, scene.cam, v))
         .flatten();
     if scene.hover != hover {
         scene.hover = hover;
@@ -1039,7 +1171,7 @@ fn rt_input(
             got.dedup();
             got
         } else {
-            let hit = squad_at(rt, &view.mids, scene.cam, v);
+            let hit = squad_at(rt, &view, scene.cam, v);
             let double = hit.is_some()
                 && press
                     .click
@@ -1092,7 +1224,7 @@ fn rt_input(
             .is_some_and(|(at, p)| t - at < DOUBLE && (p - a).length() < 12.0);
         press.order = Some((t, a));
         let to = unproject(a - WIN_AT + scene.cam);
-        let foe = squad_at(rt, &view.mids, scene.cam, a)
+        let foe = squad_at(rt, &view, scene.cam, a)
             .filter(|&i| me.is_some_and(|m| rt.squads[i].side != m) && rt.squads[i].targetable());
         if (v - a).length() >= SLOP {
             let face = unproject(v - a).unit();
@@ -1332,6 +1464,19 @@ fn rt_draw(
         }
     };
     view.mids = middles(rt, place);
+    let cd = art.castle_def.as_ref();
+    view.lifts = rt
+        .squads
+        .iter()
+        .zip(&view.mids)
+        .map(|(s, &c)| {
+            if s.tower {
+                tower_deck(rt, cd, s)
+            } else {
+                Vec2::new(0.0, -deck_at(rt, unproject(c)))
+            }
+        })
+        .collect();
     if !view.contact && rt.squads.iter().any(|s| s.contact_ms > 0) {
         view.contact = true;
         info!("бой Q28: контакт на {} с", rt.now() / 1000);
@@ -1358,8 +1503,15 @@ fn rt_draw(
         }
         let mut z = stand_z(pos.y, rt.size.y);
         if s.tower {
-            p.y -= DECK;
-            z += 0.0002;
+            p += view.lifts[k];
+            z = stand_z(pos.y + 96 * PX, rt.size.y);
+        } else {
+            let up = deck_at(rt, pos);
+            if up > 0.0 {
+                p.y -= up;
+                // на настиле — перед своей стеной, за её зубцами
+                z = stand_z(pos.y + 30 * PX, rt.size.y);
+            }
         }
         let Some(sheet) = view.sheets.get(&tables.battle.rt(s.unit).sheet) else {
             continue;
@@ -1411,11 +1563,13 @@ fn rt_draw(
             }
             let k = (now - s.t0) as f32 / (s.land - s.t0).max(1) as f32;
             let (p0, p1) = (project(s.from), project(s.to));
-            let lift = if rt.squads[s.by as usize].tower {
-                DECK
+            // стреляют со стены и по стене
+            let from = if rt.squads[s.by as usize].tower {
+                view.lifts[s.by as usize]
             } else {
-                0.0
+                Vec2::new(0.0, -deck_at(rt, s.from))
             };
+            let to = Vec2::new(0.0, -deck_at(rt, s.to));
             // навес: стрелы и камни дугой, болты — почти по прямой
             let arc = (p1 - p0).length()
                 * match s.kind {
@@ -1424,7 +1578,7 @@ fn rt_draw(
                     Projectile::Stone => 0.45,
                 };
             let spot = |k: f32| {
-                p0.lerp(p1, k) - Vec2::new(0.0, BODY + lift * (1.0 - k) + arc * 4.0 * k * (1.0 - k))
+                p0.lerp(p1, k) + from.lerp(to, k) - Vec2::new(0.0, BODY + arc * 4.0 * k * (1.0 - k))
             };
             let p = spot(k);
             let (name, n) = match s.kind {
@@ -1464,10 +1618,8 @@ fn rt_draw(
     }
 
     // --- стена штурма и башни
-    if let Some(od) = od
-        && let Some(works) = w.siege_works(bid)
-    {
-        draw_wall(&mut b, rt, works, od, &art.objects, cam);
+    if let Some(cd) = cd {
+        draw_wall(&mut b, rt, w.siege_works(bid), cd, &art.castle, cam);
     }
 
     // --- розетки выбора, вымпелы и полоски
@@ -1492,7 +1644,7 @@ fn rt_draw(
                 },
             );
         }
-        let f = pennant_at(s, view.mids[i]) - cam;
+        let f = pennant_at(view.mids[i] + view.lifts[i]) - cam;
         if let Some(img) = view.pennants.get(&colors[i]) {
             let row = ((anim_ms + i as u64 * 130) / FLAG_MS % FLAG_ROWS as u64) as i32;
             b.cut(
@@ -1576,16 +1728,22 @@ fn rt_draw(
             size: Some(MINI_R * 2.0),
         });
     }
-    if let Some(wall) = &rt.wall {
-        let x = wall.x as f32 / rt.size.x as f32;
-        let (y0, y1) = (0.5 - x.min(1.0 - x), 0.5 + x.min(1.0 - x));
-        let (p0, p1) = (mini_at(Vec2::new(x, y0)), mini_at(Vec2::new(x, y1)));
-        b.fill(
-            p0,
-            Vec2::new(2.0, p1.y - p0.y),
-            Z_MINI + 0.01,
-            Color::srgb(0.75, 0.72, 0.65),
-        );
+    if rt.wall.is_some()
+        && let Some(c) = castle(&rt.map)
+    {
+        for p in &c.pieces {
+            let col = if p.is_gate() {
+                Color::srgb(0.55, 0.38, 0.18)
+            } else {
+                Color::srgb(0.75, 0.72, 0.65)
+            };
+            b.fill(
+                (mini_at(project(p.pos) / view.size) - Vec2::ONE).round(),
+                Vec2::splat(2.0),
+                Z_MINI + 0.01,
+                col,
+            );
+        }
     }
     let me = side_of_player(w, bid);
     for (i, s) in rt.squads.iter().enumerate() {
@@ -1653,110 +1811,114 @@ fn rt_draw(
     }
 }
 
-/// Ступень разрушения участка: `healthpercentage` из `wallw_v.house` / `wallv.house`.
-pub fn wall_stage(level: WallLevel, pct: i64) -> usize {
-    let steps: &[i64] = if level == WallLevel::Palisade {
-        &[70, 30, 1]
-    } else {
-        &[80, 65, 50, 35, 20, 1]
-    };
-    steps.iter().take_while(|&&s| pct < s).count()
+/// Прочность куска стены, %: место пролома — по своему участку Q17, куски рядом — вполовину.
+fn piece_health(c: &Castle, works: &SiegeWorks, i: usize) -> i64 {
+    let share = |v: i64, max: i64| v.max(0) * 100 / max.max(1);
+    let p = &c.pieces[i];
+    if i == c.gate {
+        return share(works.gate, works.gate_max);
+    }
+    if p.kind != PieceKind::Wall {
+        return 100;
+    }
+    (0..works.segments.len().min(c.breaches.len()))
+        .map(|k| {
+            let pct = share(works.segments[k], works.segment_max);
+            let d = c.pieces[c.breaches[k][1]].pos.dist(p.pos);
+            if c.breaches[k].contains(&i) {
+                pct
+            } else if d < 160 * PX {
+                (100 + pct) / 2
+            } else {
+                100
+            }
+        })
+        .min()
+        .unwrap_or(100)
 }
 
-/// Стена по вертикали `Wall::x`: участки Q17 со ступенями разрушения, ворота, лестницы, башни.
+/// Кольцо стен города со ступенями разрушения, ворота, лестницы и башни.
 fn draw_wall(
     b: &mut Batch,
     rt: &RtBattle,
-    works: &SiegeWorks,
-    od: &ObjectDefs,
+    works: Option<&SiegeWorks>,
+    cd: &CastleDef,
     img: &Handle<Image>,
     cam: Vec2,
 ) {
-    let put = |b: &mut Batch, name: &str, x: i64, y: i64, dz: f32| {
-        if let Some(r) = od.get(name) {
-            let p = project(P::new(x, y)) - cam;
-            b.cut(
-                img,
-                [r[0], r[1], r[2], r[3]],
-                p + Vec2::new(r[4] as f32, r[5] as f32),
-                stand_z(y, rt.size.y) + dz,
-                Color::WHITE,
-            );
+    let put = |b: &mut Batch, i: usize, p: P, z: f32| {
+        if let Some(r) = cd.rects.get(i) {
+            let at = project(p) - cam + Vec2::new(r[4] as f32, r[5] as f32);
+            b.cut(img, [r[0], r[1], r[2], r[3]], at, z, Color::WHITE);
         }
     };
-    for s in rt.squads.iter().filter(|s| s.tower && s.alive > 0) {
-        put(b, "castle_wall_tower_r", s.pos.x, s.pos.y, 0.0001);
-    }
-    let Some(wall) = &rt.wall else { return };
-    let n = works.segments.len();
-    let step = WALL_STEP * PX;
-    let mid = rt.size.y / 2;
-    // до края ромба
-    let reach = wall.x.min(rt.size.x - wall.x) / step;
-    let set = if works.walls == WallLevel::Palisade {
-        1
-    } else {
-        2
-    };
-    for k in -reach..reach {
-        let y = mid + k * step + step / 2;
-        let gate = k == 0 || k == -1;
-        let seg = (0..n).find(|&i| (rt_segment_y(rt.size, i, n) - y).abs() <= 150 * PX);
-        let pct = if gate {
-            works.gate.max(0) * 100 / works.gate_max.max(1)
-        } else {
-            seg.map_or(100, |i| {
-                works.segments[i].max(0) * 100 / works.segment_max.max(1)
-            })
-        };
-        if gate {
-            // ворота — деревянные створки в проёме каменной стены
-            put(
-                b,
-                &format!("wall_1_{}", wall_stage(WallLevel::Palisade, pct)),
-                wall.x,
-                y,
-                0.0,
-            );
-            continue;
-        }
-        let stage = wall_stage(works.walls, pct);
-        if stage == 0 && works.walls == WallLevel::Bulwark {
-            put(b, "wall_3_0", wall.x, y, 0.0);
-            put(b, "wall_cap_3", wall.x, y, 0.00001);
-            put(b, "wall_capr_3", wall.x, y, 0.00001);
-        } else {
-            put(b, &format!("wall_{set}_{stage}"), wall.x, y, 0.0);
-            if stage == 0 && set == 2 {
-                put(b, "wall_cap_2", wall.x, y, 0.00001);
-                put(b, "wall_capr_2", wall.x, y, 0.00001);
+    let ring = castle(&rt.map).filter(|_| rt.wall.is_some());
+    let (Some(wall), Some(c), Some(works)) = (&rt.wall, ring, works) else {
+        // башни без стен
+        for s in rt.squads.iter().filter(|s| s.tower && s.alive > 0) {
+            let p = tower_piece(rt, s);
+            if let Some(i) = cd.piece("s", &p).and_then(|d| d.step(100)) {
+                put(b, i, p.pos, stand_z(p.pos.y, rt.size.y));
             }
         }
+        return;
+    };
+    let set = wall_set(works.walls, c.arab);
+    for (i, p) in c.pieces.iter().enumerate() {
+        let v = project(p.pos) - cam;
+        if v.x < -260.0 || v.y < -260.0 || v.x > WIN.x + 260.0 || v.y > WIN.y + 400.0 {
+            continue;
+        }
+        let Some(d) = cd.piece(set, p) else { continue };
+        let pct = piece_health(c, works, i);
+        let z = stand_z(p.pos.y, rt.size.y);
+        // у выбитых ворот сам дом стоит — нет створок
+        let shell = if p.is_gate() { 30 + pct * 7 / 10 } else { pct };
+        if let Some(k) = d.step(shell) {
+            put(b, k, p.pos, z);
+        }
+        if let Some(door) = d.door {
+            put(b, door[(pct == 0) as usize], p.pos, z + 0.00001);
+        }
+        if let Some(k) = d.caps.filter(|_| d.step(shell) == d.step(100)) {
+            put(b, k, p.pos, stand_z(p.pos.y + 44 * PX, rt.size.y));
+        }
     }
-    // лестницы у стены
-    for o in wall
+    let ladders = wall
         .openings
         .iter()
-        .filter(|o| o.kind == OpeningKind::Ladder)
-    {
-        let foot = project(P::new(wall.x, o.y)) - cam + WIN_AT + Vec2::new(-62.0, 0.0);
-        let z = stand_z(o.y + step, rt.size.y);
-        for r in 0..22 {
-            let p = foot + Vec2::new(r as f32 * 1.6, -(r as f32) * 6.0);
-            if FIELD.contains(p.x, p.y) {
-                let wood = Color::srgb(0.47, 0.33, 0.18);
-                b.fill(p.round(), Vec2::new(16.0, 2.0), z, wood);
-                b.fill(
-                    p.round() - Vec2::new(0.0, 5.0),
-                    Vec2::new(2.0, 8.0),
-                    z,
-                    wood,
-                );
-                b.fill(
-                    p.round() + Vec2::new(14.0, -5.0),
-                    Vec2::new(2.0, 8.0),
-                    z,
-                    wood,
+        .filter(|o| o.kind == OpeningKind::Ladder);
+    for o in ladders {
+        draw_ladder(b, rt, o.pos, o.out, cam);
+    }
+}
+
+/// Лестница: от земли перед стеной до настила.
+fn draw_ladder(b: &mut Batch, rt: &RtBattle, pos: P, out: P, cam: Vec2) {
+    let foot = project(pos + out.along(60 * PX)) - cam + WIN_AT;
+    let top = project(pos + out.along(20 * PX)) - cam + WIN_AT - Vec2::new(0.0, WALL_DECK + 8.0);
+    let side = project(out.right().along(7 * PX));
+    let z = stand_z(pos.y + 26 * PX, rt.size.y);
+    let wood = Color::srgb(0.47, 0.33, 0.18);
+    let dark = Color::srgb(0.33, 0.22, 0.11);
+    let mut dot = |p: Vec2, size: Vec2, col: Color, dz: f32| {
+        if FIELD.contains(p.x, p.y) {
+            b.fill(p.round(), size, z + dz, col);
+        }
+    };
+    let n = 24;
+    for r in 0..=n {
+        let p = foot.lerp(top, r as f32 / n as f32);
+        for s in [-1.0, 1.0] {
+            dot(p + side * s, Vec2::new(2.0, 6.0), wood, 0.00002);
+        }
+        if r % 2 == 1 {
+            for k in -3..=3 {
+                dot(
+                    p + side * (k as f32 / 3.5),
+                    Vec2::new(3.0, 2.0),
+                    dark,
+                    0.00001,
                 );
             }
         }
@@ -1766,16 +1928,18 @@ fn draw_wall(
 /// Стена под точкой доски: (ворота ли, есть ли там проход).
 pub fn wall_under(rt: &RtBattle, cam: Vec2, v: Vec2) -> Option<(bool, bool)> {
     let wall = rt.wall.as_ref()?;
-    // верх стены — на 120 px выше основания: точка на настиле относится к куску под ней
-    let p = unproject(v - WIN_AT + cam + Vec2::new(0.0, 60.0));
-    if (p.x - wall.x).abs() > 36 * PX {
+    let c = castle(&rt.map)?;
+    // стена — от земли до настила: точка относится к куску под ней
+    let p = unproject(v - WIN_AT + cam + Vec2::new(0.0, WALL_DECK / 2.0));
+    let gate = p.dist(wall.gate) < 110 * PX;
+    if !gate && c.pieces.iter().all(|q| q.pos.dist(p) > 60 * PX) {
         return None;
     }
     let open = wall
         .openings
         .iter()
-        .any(|o| o.kind != OpeningKind::Ladder && (o.y - p.y).abs() <= o.half);
-    Some(((p.y - rt.size.y / 2).abs() <= WALL_STEP * PX, open))
+        .any(|o| o.kind != OpeningKind::Ladder && o.pos.dist(p) <= o.half + 40 * PX);
+    Some((gate, open))
 }
 
 /// Состояние отряда словами — карточка HUD.
@@ -1928,32 +2092,69 @@ mod tests {
         );
     }
 
-    #[test]
-    fn walls_crumble_by_the_original_steps() {
-        assert_eq!(wall_stage(WallLevel::Stone, 100), 0);
-        assert_eq!(wall_stage(WallLevel::Stone, 79), 1);
-        assert_eq!(wall_stage(WallLevel::Stone, 40), 3);
-        assert_eq!(wall_stage(WallLevel::Stone, 0), 6);
-        assert_eq!(wall_stage(WallLevel::Palisade, 50), 1);
-        assert_eq!(wall_stage(WallLevel::Palisade, 0), 3);
+    fn walls() -> CastleDef {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/assets/battle");
+        serde_json::from_slice(&std::fs::read(root.join("castle.json")).unwrap()).unwrap()
     }
 
-    /// Все спрайты, которые вид берёт по имени, есть в атласе объектов; разметка земли влезает в шейдер.
+    #[test]
+    fn walls_crumble_by_the_original_steps() {
+        let cd = walls();
+        let stage = |set: &str, pct| {
+            let d = &cd.sets[set]["0_4"];
+            let k = d.step(pct).unwrap() as i64;
+            d.steps.iter().position(|s| s[1] == k).unwrap()
+        };
+        assert_eq!([100, 79, 40, 1, 0].map(|p| stage("s", p)), [0, 1, 3, 5, 6]);
+        assert_eq!([100, 50, 1, 0].map(|p| stage("w", p)), [0, 1, 2, 3]);
+        // место пролома рушится целиком, соседи — вполовину, прочее кольцо цело
+        let c = castle("castle_2_8").unwrap();
+        let mut works = SiegeWorks {
+            segments: vec![100; 6],
+            segment_max: 100,
+            gate: 40,
+            gate_max: 80,
+            ..Default::default()
+        };
+        works.segments[1] = 0;
+        let hp: Vec<i64> = (0..c.pieces.len())
+            .map(|i| piece_health(c, &works, i))
+            .collect();
+        assert!(c.breaches[1].iter().all(|&i| hp[i] == 0));
+        assert!(c.breaches[0].iter().all(|&i| hp[i] > 0));
+        assert_eq!(hp[c.gate], 50);
+        assert_eq!(hp.iter().filter(|&&h| h == 0).count(), 3);
+        assert!(hp.iter().filter(|&&h| h == 100).count() > c.pieces.len() / 2);
+    }
+
+    /// Все спрайты, которые вид берёт по имени, есть в атласах; разметка земли влезает в шейдер.
     #[test]
     fn field_atlases_have_the_named_sprites() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/assets/battle");
         let od: ObjectDefs =
             serde_json::from_slice(&std::fs::read(root.join("objects.json")).unwrap()).unwrap();
-        let mut names: Vec<String> = ["sel_battle", "castle_wall_tower_r", "wall_3_0"]
-            .map(String::from)
-            .to_vec();
-        names.extend((0..4).map(|k| format!("wall_1_{k}")));
-        names.extend((0..7).map(|k| format!("wall_2_{k}")));
-        for k in [2, 3] {
-            names.extend([format!("wall_cap_{k}"), format!("wall_capr_{k}")]);
-        }
-        for n in names {
-            assert!(od.get(&n).is_some(), "{n}");
+        assert!(od.get("sel_battle").is_some());
+        // каждый кусок каждого города нарисован во всех трёх наборах стен
+        let cd = walls();
+        let maps = crate::sim::battle_rt_world::battle_maps();
+        for (slug, c) in maps
+            .iter()
+            .filter_map(|m| Some((&m.slug, castle(&m.slug)?)))
+        {
+            for level in [WallLevel::Palisade, WallLevel::Stone, WallLevel::Bulwark] {
+                let set = wall_set(level, c.arab);
+                for p in &c.pieces {
+                    let d = cd
+                        .piece(set, p)
+                        .unwrap_or_else(|| panic!("{slug} {set} {p:?}"));
+                    let used = d.steps.iter().map(|s| s[1] as usize);
+                    assert!(
+                        used.chain(d.caps)
+                            .chain(d.door.into_iter().flatten())
+                            .all(|i| i < cd.rects.len())
+                    );
+                }
+            }
         }
         let gd: GroundDef =
             serde_json::from_slice(&std::fs::read(root.join("ground.json")).unwrap()).unwrap();
