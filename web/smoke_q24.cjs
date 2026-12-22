@@ -21,7 +21,7 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
     executablePath: process.env.CHROME || undefined,
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
   const logs = [];
   page.on('console', (m) => logs.push(m.type() + ': ' + m.text()));
   page.on('pageerror', (e) => logs.push('pageerror: ' + e.message));
@@ -60,8 +60,8 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
     if (!ok) throw new Error(msg + '\n' + report.join('\n') + '\n' + logs.join('\n'));
   };
 
-  // экран 1024×768 по центру окна 1280×900: смещение (128, 66)
-  const off = { x: 128, y: 66 };
+  // окно 1024×768: панели пристыкованы к краям окна (4bab91c)
+  const off = { x: 0, y: 0 };
   const at = (x, y) => [off.x + x, off.y + y];
   const shot = (name) =>
     page.screenshot({ path: `${out}/${name}.png`, clip: { x: off.x, y: off.y, width: 1024, height: 768 } });
@@ -136,14 +136,11 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await shot('05_map_world_music');
 
   // ---------------------------------------------------------------- 4. бой
-  const rec = (x, y) => [560 + x, 300 + y];
-  const panel = (x, y) => [x, 617 + y];
-  const row = (i) => rec(214 + 104, 68 + 26 * i + 12);
+  // король в столице: панель города с армией, «Вербовать войска» — ополчение и лучники края (как web/smoke_q16.cjs)
   await key('Tab', 1200);
-  await click(...panel(190 + 33, 12 + 12), 900);
-  await click(...rec(214 + 53 + 25, 44 + 10), 700);
-  for (const i of [0, 0, 0]) await click(...row(i), 700);
-  await click(...rec(402 + 14, 226 + 14), 600);
+  await click(573, 660, 1200);
+  for (const x of [591, 591, 591, 683]) await click(x, 434, 700);
+  await click(759, 620, 600); // закрыть найм
   await page.mouse.move(...at(900, 300));
   b = logs.length;
   for (let attempt = 0; attempt < 4 && !has('бой Q16: свиток', b); attempt++) {

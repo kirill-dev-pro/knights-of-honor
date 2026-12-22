@@ -64,7 +64,7 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   // 1. Tab — король в столице: панель города с армией (f9bea0c); «Вербовать войска» — ополчение и лучники края
   await key('Tab', 1200);
   await click(573, 660, 1200);
-  for (const x of [591, 683, 683]) await click(x, 434, 700);
+  for (const x of [591, 591, 591, 683]) await click(x, 434, 700);
   await click(759, 620, 600); // закрыть найм
   await page.mouse.move(...at(900, 300));
   await page.waitForTimeout(500);
