@@ -1,11 +1,11 @@
-//! Камера и вписывание виртуального экрана 1024×768 в окно целым множителем.
+//! Камера, виртуальный экран на всё окно (целый множитель) и места панелей интерфейса по его краям.
 
 use bevy::camera::{ScalingMode, Viewport};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-use crate::view::{BASE_H, BASE_W, Letterbox};
+use crate::view::{BASE_H, BASE_W, Letterbox, Place};
 
 /// Текущее вписывание экрана; обновляется при изменении размера окна.
 #[derive(Resource, Debug, Clone, Copy)]
@@ -19,7 +19,7 @@ pub fn spawn_camera(mut commands: Commands) {
         Camera2d,
         MainCamera,
         Projection::Orthographic(OrthographicProjection {
-            // ровно 1024×768 единиц мира на вьюпорт; вьюпорт = 1024k × 768k физических пикселей
+            // размер виртуального экрана; под окно его ставит `fit_viewport`
             scaling_mode: ScalingMode::Fixed {
                 width: BASE_W,
                 height: BASE_H,
@@ -30,13 +30,21 @@ pub fn spawn_camera(mut commands: Commands) {
     ));
 }
 
-/// Держит вьюпорт камеры по центру канваса с целым масштабом (поля — цвет `ClearColor`).
+/// Держит виртуальный экран по размеру окна: вьюпорт, проекцию камеры, вид карты и доски панелей.
 pub fn fit_viewport(
     window: Single<&Window, With<PrimaryWindow>>,
-    mut camera: Single<&mut Camera, With<MainCamera>>,
+    camera: Single<(&mut Camera, &mut Projection), With<MainCamera>>,
     mut fit: ResMut<ScreenFit>,
+    cam: Option<ResMut<super::map::MapCam>>,
+    mut boards: Query<(&Board, &mut Transform)>,
 ) {
+    let (mut camera, mut projection) = camera.into_inner();
     let lb = Letterbox::fit(window.physical_size());
+    if let Some(mut cam) = cam
+        && cam.0.screen != lb.screen
+    {
+        cam.0.resize(lb.screen);
+    }
     if lb == fit.0 && camera.viewport.is_some() {
         return;
     }
@@ -46,6 +54,49 @@ pub fn fit_viewport(
         physical_size: lb.size,
         ..default()
     });
+    if let Projection::Orthographic(o) = &mut *projection {
+        o.scaling_mode = ScalingMode::Fixed {
+            width: lb.screen.x,
+            height: lb.screen.y,
+        };
+    }
+    for (b, mut t) in &mut boards {
+        t.translation = board_offset(b.0, lb.screen).extend(0.0);
+    }
+    info!("экран: {}×{} ×{}", lb.screen.x, lb.screen.y, lb.scale);
+}
+
+/// Доска 1024×768 места [`Place`]: панели — её дети в прежних координатах.
+#[derive(Component)]
+pub struct Board(pub Place);
+
+/// Панель на этом месте экрана; без компонента — по центру.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct At(pub Place);
+
+/// Сдвиг доски относительно доски по центру (координаты Bevy, y вверх).
+fn board_offset(p: Place, screen: Vec2) -> Vec2 {
+    let o = p.origin(screen) - Place::Center.origin(screen);
+    Vec2::new(o.x, -o.y)
+}
+
+pub fn spawn_boards(mut commands: Commands) {
+    for p in Place::ALL {
+        commands.spawn((Board(p), Transform::default(), Visibility::Inherited));
+    }
+}
+
+/// Ставит панели с [`At`] на их доски.
+pub fn place_panels(
+    mut commands: Commands,
+    moved: Query<(Entity, &At), Changed<At>>,
+    boards: Query<(Entity, &Board)>,
+) {
+    for (e, at) in &moved {
+        if let Some((b, _)) = boards.iter().find(|(_, b)| b.0 == at.0) {
+            commands.entity(e).insert(ChildOf(b));
+        }
+    }
 }
 
 /// Курсор в координатах виртуального экрана (y вниз) или `None`, если он вне экрана/в полях.
@@ -160,10 +211,10 @@ mod tests {
         // 2048×1536 (Retina 1024×768): каждый пиксель рамки — ровно 2×2 физических
         let fit = ScreenFit(Letterbox::fit(UVec2::new(2048, 1536)));
         assert_eq!(fit.0.scale, 2.0);
-        // 3840×2160 (4K): ×2 с полями, а не дробные 2,8
+        // 3840×2160 (4K): ×2 на весь экран, а не дробные 2,8
         let fit = ScreenFit(Letterbox::fit(UVec2::new(3840, 2160)));
         assert_eq!(fit.0.scale, 2.0);
-        assert_eq!(fit.0.size, UVec2::new(2048, 1536));
+        assert_eq!(fit.0.size, UVec2::new(3840, 2160));
         let fit = ScreenFit(Letterbox::fit(UVec2::new(3072, 2304)));
         assert_eq!(fit.0.scale, 3.0);
     }

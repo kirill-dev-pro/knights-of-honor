@@ -34,7 +34,7 @@ use crate::sim::spies::{MissionId, Outcome};
 use crate::sim::tables::{Faith, Profession};
 use crate::sim::goods::TradeMode;
 use crate::sim::{SimTables, SimWorld};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Места на верхней панели: 9 × (59 + 1) от (244, 23), высота 74.
 pub const BAR: IRect = IRect::new(244, 23, 600, 74);
@@ -227,6 +227,7 @@ impl Plugin for NobleMenuPlugin {
 fn spawn(mut commands: Commands) {
     commands.spawn((
         BarRoot,
+        super::screen::At(Place::Top),
         Surface::default(),
         Transform::from_translation(
             virtual_to_world(Vec2::ZERO).extend(super::hud::Z_HUD + 3.0),
@@ -535,7 +536,7 @@ fn input(
         return;
     }
     let (Some(kt), Some(tables), Some(mut session), Some(mut world), Some(v)) =
-        (kt, tables, session, world, pointer.cursor)
+        (kt, tables, session, world, pointer.at(Place::Top))
     else {
         return;
     };
@@ -1084,12 +1085,12 @@ fn draw(
     let (menu_root, mut menu_surface, mut win, mut tf) = drop.into_inner();
     let on_menu = menu.open.is_some()
         && pointer
-            .cursor
+            .at(Place::Top)
             .is_some_and(|v| win.rect.contains(v.x, v.y));
 
     let (root, mut surface) = bar.into_inner();
     let cursor = pointer
-        .cursor
+        .at(Place::Top)
         .filter(|_| !on_menu && !open.center_open());
     let mut c = Canvas::new(&art, &fonts, (0, 0), cursor, down);
     draw_bar(&mut c, &cx, &seats, &menu);
@@ -1128,7 +1129,7 @@ fn draw(
         let p = virtual_to_world(Vec2::new(r.x as f32, r.y as f32));
         tf.translation = p.extend(tf.translation.z);
     }
-    let mut c = Canvas::new(&art, &fonts, (r.x, r.y), pointer.cursor, down);
+    let mut c = Canvas::new(&art, &fonts, (r.x, r.y), pointer.at(Place::Top), down);
     match m {
         Menu::Orders { who, .. } => draw_orders(&mut c, &cx, who, &list),
         Menu::Members => draw_members(&mut c, &cx),

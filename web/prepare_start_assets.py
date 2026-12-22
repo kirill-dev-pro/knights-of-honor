@@ -65,7 +65,18 @@ PERIODS = (800, 1000, 1200)
 STRING_TABLES = ('mainwnd', 'singlewnd', 'prefs', 'save_dlg', 'load_dlg')
 
 OUTPUTS = (['ui/front/prefs.in2', 'ui/start/start_europe.in2', 'strat/pop_icons.png', 'data/campaign.json']
+           + ['ui/front/cover_%s.png' % k for k in ('main', 'alone', 'select')]
            + ['ui/start/%s.png' % k for k in START] + ['ui/front/%s.png' % k for k in FRONT])
+
+
+def covers():
+    """Задники экранов вне партии на окно больше 1024×768: размытые и притемнённые 64×48."""
+    from PIL import ImageEnhance, ImageFilter
+    for key, src in (('main', 'ui/front/main_back.png'), ('alone', 'ui/front/alone_back.png'),
+                     ('select', 'ui/start/background.png')):
+        im = Image.open(out(src)).convert('RGB').filter(ImageFilter.GaussianBlur(24))
+        im = ImageEnhance.Brightness(im.resize((64, 48), Image.LANCZOS)).enhance(0.55)
+        im.save(out('ui/front/cover_%s.png' % key), optimize=True)
 
 
 def out(rel):
@@ -94,6 +105,7 @@ def build_images():
         save(png(rel), 'ui/start/%s.png' % key)
     for key, rel in FRONT.items():
         save(png(rel), 'ui/front/%s.png' % key)
+    covers()
     # фигурки населения: у pop_idle/pop_angry два кадра по вертикали (30×78 → 30×39), берём первый;
     # пустое место 14×29 ставится по центру ячейки 30×39, низом к низу
     frames = []

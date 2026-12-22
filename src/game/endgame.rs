@@ -823,9 +823,7 @@ impl Ctx<'_, '_, '_> {
     fn shade(&mut self, alpha: f32, z: f32) {
         self.commands.spawn((
             ChildOf(self.root),
-            Sprite::from_color(Color::srgba(0.0, 0.0, 0.0, alpha), Vec2::new(1024.0, 768.0)),
-            Anchor::TOP_LEFT,
-            Transform::from_xyz(0.0, 0.0, z),
+            super::front::flood(Color::srgba(0.0, 0.0, 0.0, alpha), z),
         ));
     }
 
@@ -919,9 +917,7 @@ fn build_end(cx: &mut Ctx, end: &EndData, fonts: &Fonts, ui: &EndUi) {
     let Some(e) = ui.shown else { return };
     cx.commands.spawn((
         ChildOf(cx.root),
-        Sprite::from_color(Color::BLACK, Vec2::new(1024.0, 768.0)),
-        Anchor::TOP_LEFT,
-        Transform::from_xyz(0.0, 0.0, 0.0),
+        super::front::flood(Color::BLACK, 0.0),
     ));
     cx.sprite(e.kind.picture(), None, Vec2::ZERO, 0.1);
     cx.sprite("end_frame", None, Vec2::ZERO, 0.2);

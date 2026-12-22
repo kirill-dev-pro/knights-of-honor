@@ -43,7 +43,7 @@ use crate::sim::knights::{KnightTables, fill_tags, profession_key};
 use crate::sim::knights_world::DeathCause;
 use crate::sim::tables::{Profession, SimTables};
 use crate::sim::{ActionError, SimWorld};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 // ---------------------------------------------------------------------------------------------
 // геометрия `royal_family.in2` (от левого верхнего угла окна) и свитка
@@ -544,8 +544,8 @@ fn drop_notice(f: &mut Family) {
 
 /// Свиток — интерфейс на весь экран (карта под ним щелчков и наведения не получает).
 fn family_pointer(hots: Query<&Hot>, mut pointer: ResMut<UiPointer>) {
-    if pointer.cursor.is_some() && !pointer.over_ui && modal(&hots) {
-        pointer.over_ui = true;
+    if pointer.screen.is_some() && modal(&hots) {
+        pointer.claim(Place::Center);
     }
 }
 
@@ -583,7 +583,7 @@ fn family_clicks(
     if !buttons.just_pressed(MouseButton::Left) {
         return;
     }
-    let Some(v) = pointer.cursor else { return };
+    let Some(v) = pointer.at(Place::Center) else { return };
     let is_modal = modal(&hots);
     let hit = hovered(&hots, v);
     if is_modal || hit.is_some() {
@@ -2183,9 +2183,9 @@ fn family_hover(
 ) {
     let is_modal = modal(&hots);
     // верхний слой под курсором: подсветка только у него
-    let top = pointer.cursor.and_then(|v| hovered(&hots, v).map(|h| h.layer));
+    let top = pointer.at(Place::Center).and_then(|v| hovered(&hots, v).map(|h| h.layer));
     for (l, mut s, mut vis) in &mut looks {
-        let on = pointer.cursor.is_some_and(|v| l.rect.contains(v.x, v.y))
+        let on = pointer.at(Place::Center).is_some_and(|v| l.rect.contains(v.x, v.y))
             && (!is_modal || l.layer >= 2)
             && top.is_none_or(|t| t <= l.layer);
         match l.frames {
@@ -2224,7 +2224,7 @@ fn family_tooltip(
     let Some(fonts) = fonts else { return };
     let (mut tf, mut vis) = tip.into_inner();
     let found = pointer
-        .cursor
+        .at(Place::Center)
         .and_then(|v| hovered(&hots, v).and_then(|h| h.tip.clone()).map(|t| (t, v)));
     let Some((t, v)) = found else {
         vis.set_if_neq(Visibility::Hidden);

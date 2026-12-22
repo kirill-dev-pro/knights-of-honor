@@ -29,7 +29,7 @@ use crate::view::atmosphere::{
     MapWeather, fog_strength, haze, particle_count, rain_column, roll_weather, weather_epoch,
 };
 use crate::view::strat::strat_to_world;
-use crate::view::{BASE_H, BASE_W, virtual_to_world};
+use crate::view::{BASE_H, BASE_W, screen_to_world, virtual_to_world};
 
 /// Слой атмосферы: над картой (0…1) и под HUD (10).
 const Z_ATMO: f32 = 5.0;
@@ -253,10 +253,9 @@ fn finish_atmo_loading(
         Haze,
         Sprite::from_color(
             Color::srgba(0.82, 0.84, 0.86, 0.0),
-            Vec2::new(BASE_W, BASE_H),
+            Vec2::splat(16_384.0),
         ),
-        Anchor::TOP_LEFT,
-        Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(0.2)),
+        Transform::from_xyz(0.0, 0.0, 0.2),
     ));
     // пул всплесков
     for i in 0..SPLASHES {
@@ -416,8 +415,9 @@ fn spawn_particle(
     size: usize,
     snow: bool,
     seed: &mut u64,
+    screen: Vec2,
 ) {
-    let pos = Vec2::new(rnd(seed) * BASE_W, rnd(seed) * BASE_H);
+    let pos = Vec2::new(rnd(seed), rnd(seed)) * screen;
     let (vel, rect, sway) = particle_motion(sheet, size, snow, seed);
     let mut sprite = atlas_sprite(&a.image(&sheet.file), rect);
     sprite.color = Color::srgba(1.0, 1.0, 1.0, sheet.opacity());
@@ -428,13 +428,13 @@ fn spawn_particle(
             vel,
             sway,
             phase: rnd(seed) * std::f32::consts::TAU,
-            land_y: rnd(seed) * BASE_H,
+            land_y: rnd(seed) * screen.y,
             splash: !snow && size == 0,
         },
         sprite,
         Anchor::TOP_LEFT,
         Transform::from_translation(
-            virtual_to_world(pos).extend(0.1 + 0.01 * (2 - size.min(2)) as f32),
+            screen_to_world(pos, screen).extend(0.1 + 0.01 * (2 - size.min(2)) as f32),
         ),
     ));
 }
@@ -448,13 +448,14 @@ fn sync_particles(
     settings: Res<AtmoSettings>,
     root: Option<Single<Entity, With<AtmoRoot>>>,
     particles: Query<Entity, With<Particle>>,
-    mut last: Local<Option<(MapWeather, bool)>>,
+    cam: Res<MapCam>,
+    mut last: Local<Option<(MapWeather, bool, Vec2)>>,
     mut seed: Local<u64>,
 ) {
     let (Some(a), Some(root)) = (a, root) else {
         return;
     };
-    let key = (now.weather, settings.clouds_rain);
+    let key = (now.weather, settings.clouds_rain, cam.0.screen);
     if *last == Some(key) {
         return;
     }
@@ -470,11 +471,13 @@ fn sync_particles(
     }
     let snow = now.weather == MapWeather::Snow;
     let sheets: Vec<&ParticleSheet> = a.defs.air(snow).collect();
-    let n = particle_count(now.weather);
+    // плотность — как на экране 1024×768
+    let screen = cam.0.screen;
+    let n = (particle_count(now.weather) as f32 * screen.x * screen.y / (BASE_W * BASE_H)) as usize;
     for i in 0..n {
         // дождь: поровну крупных, средних, мелких; снег — по записям particles.in2 (snow2 — дважды)
         let k = i % sheets.len();
-        spawn_particle(&mut commands, *root, &a, sheets[k], k, snow, &mut seed);
+        spawn_particle(&mut commands, *root, &a, sheets[k], k, snow, &mut seed, screen);
     }
     info!("q26: частиц {n} ({})", now.weather.ru());
 }
@@ -500,6 +503,7 @@ fn move_particles(
     let dt = time.delta_secs().min(0.1);
     let t = time.elapsed_secs();
     let mut land: Vec<Vec2> = Vec::new();
+    let Vec2 { x: w, y: h } = cam.0.screen;
     for (mut p, mut tf) in &mut particles {
         let v = p.vel;
         p.pos += v * dt;
@@ -512,14 +516,14 @@ fn move_particles(
                 land.push(p.pos + Vec2::new(4.0, 12.0));
             }
             p.pos.y = -20.0 - rnd(&mut seed) * 60.0;
-            p.pos.x = rnd(&mut seed) * BASE_W;
-            p.land_y = 40.0 + rnd(&mut seed) * (BASE_H - 40.0);
-        } else if p.pos.y > BASE_H + 10.0 {
-            p.pos.y -= BASE_H + 20.0;
+            p.pos.x = rnd(&mut seed) * w;
+            p.land_y = 40.0 + rnd(&mut seed) * (h - 40.0);
+        } else if p.pos.y > h + 10.0 {
+            p.pos.y -= h + 20.0;
         }
-        p.pos.x = p.pos.x.rem_euclid(BASE_W);
+        p.pos.x = p.pos.x.rem_euclid(w);
         tf.translation =
-            virtual_to_world(Vec2::new(x.rem_euclid(BASE_W), p.pos.y)).extend(tf.translation.z);
+            screen_to_world(Vec2::new(x.rem_euclid(w), p.pos.y), cam.0.screen).extend(tf.translation.z);
     }
     if land.is_empty() || splashes.is_empty() {
         return;
@@ -551,7 +555,7 @@ fn move_particles(
             sprite.image = a.image(&d.file);
             sprite.rect = Some(rect(d.frame_rect(0, 0)));
             sprite.color = Color::srgba(1.0, 1.0, 1.0, d.opacity());
-            tf.translation = virtual_to_world(at).extend(tf.translation.z);
+            tf.translation = screen_to_world(at, cam.0.screen).extend(tf.translation.z);
             *vis = Visibility::Inherited;
         }
     }
@@ -599,7 +603,7 @@ fn update_overlays(
     front: Res<Front>,
     cam: Res<MapCam>,
     mut root: Query<&mut Visibility, With<AtmoRoot>>,
-    mut fog: Query<&mut Sprite, (With<FogBand>, Without<Haze>)>,
+    mut fog: Query<(&mut Sprite, &mut Transform), (With<FogBand>, Without<Haze>)>,
     mut hazes: Query<&mut Sprite, (With<Haze>, Without<FogBand>)>,
     mut label: Query<(&WeatherLabel, &mut Visibility), Without<AtmoRoot>>,
 ) {
@@ -624,7 +628,15 @@ fn update_overlays(
     } else {
         0.0
     };
-    for mut s in &mut fog {
+    for (mut s, mut tf) in &mut fog {
+        // полоса — по верху экрана во всю его ширину
+        let screen = cam.0.screen;
+        let size = s.custom_size.map(|z| Vec2::new(screen.x, z.y));
+        if s.custom_size != size {
+            s.custom_size = size;
+        }
+        let at = screen_to_world(Vec2::new(0.0, FOG_TOP), screen).extend(tf.translation.z);
+        tf.set_if_neq(Transform::from_translation(at));
         let c = Color::srgba(1.0, 1.0, 1.0, strength.min(1.0));
         if s.color != c {
             s.color = c;

@@ -23,7 +23,7 @@ pub fn minimap_to_map(m: Vec2, map_size: Vec2) -> Vec2 {
     m * map_size / MINIMAP_SIZE
 }
 
-/// Видимая часть карты (весь виртуальный экран 1024×768) в пикселях миникарты, обрезанная её краями.
+/// Видимая часть карты (весь виртуальный экран) в пикселях миникарты, обрезанная её краями.
 pub fn viewport_frame(view: &MapView) -> Rect {
     let (min, max) = view.visible_rect();
     let a = map_to_minimap(min, view.map_size).max(Vec2::ZERO);

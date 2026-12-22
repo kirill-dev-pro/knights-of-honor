@@ -8,6 +8,7 @@
 
 use bevy::prelude::*;
 
+use crate::view::Place;
 use super::court::KnightTablesRes;
 use super::diplomacy::DiploUi;
 use super::family::FamilyTablesRes;
@@ -195,6 +196,7 @@ fn spawn(mut commands: Commands) {
     spawn_panel(&mut commands, WinKind::Offer, OFFER, z + 2.0, OfferRoot);
     commands.spawn((
         IconRoot,
+        super::screen::At(Place::BottomLeft),
         Surface::default(),
         Transform::from_translation(
             crate::view::virtual_to_world(Vec2::new(ICON.x as f32, ICON.y as f32))
@@ -830,7 +832,7 @@ fn talk_input(
         if !buttons.just_pressed(MouseButton::Left) {
             return;
         }
-        let hit = pointer.cursor.and_then(|v| hit_at(&hits.talk, v));
+        let hit = pointer.at(Place::Center).and_then(|v| hit_at(&hits.talk, v));
         let Some(act) = hit.and_then(|h| h.act) else {
             return;
         };
@@ -1024,7 +1026,7 @@ fn draw_talk(
         &art,
         &fonts,
         (WIN.x, WIN.y),
-        pointer.cursor,
+        pointer.at(Place::Center),
         buttons.pressed(MouseButton::Left),
     );
     let deal = matches!(talk.page, Page::Deal { .. });
@@ -1175,7 +1177,7 @@ fn draw_icon(
     let (Some(art), Some(fonts), Some(w), Some(data)) = (art, fonts, world, data) else {
         return;
     };
-    let mut c: Canvas<()> = Canvas::new(&art, &fonts, (ICON.x, ICON.y), pointer.cursor, false);
+    let mut c: Canvas<()> = Canvas::new(&art, &fonts, (ICON.x, ICON.y), pointer.at(Place::BottomLeft), false);
     let n = w.diplomacy.offers.len();
     let shown = usize::from(open.is_open(WinKind::Offer));
     if let Some(o) = w.diplomacy.offers.first().filter(|_| n > shown) {
@@ -1228,10 +1230,10 @@ fn icon_pointer(
     let on = ui.shown.is_none()
         && n > 0
         && !pointer.over_ui
-        && pointer.cursor.is_some_and(|v| ICON.contains(v.x, v.y));
+        && pointer.over(Place::BottomLeft, ICON);
     ui.icon = on;
     if on {
-        pointer.over_ui = true;
+        pointer.claim(Place::BottomLeft);
     }
 }
 
@@ -1266,7 +1268,7 @@ fn offer_input(
             Some(false)
         } else if buttons.just_pressed(MouseButton::Left) {
             pointer
-                .cursor
+                .at(Place::Center)
                 .and_then(|v| hit_at(&hits.offer, v))
                 .and_then(|h| h.act)
                 .map(|OfferAct::Answer(yes)| yes)
@@ -1406,7 +1408,7 @@ fn draw_offer(
         k,
     };
     let mut c: Canvas<OfferAct> =
-        Canvas::new(&art, &fonts, (OFFER.x, OFFER.y), pointer.cursor, false);
+        Canvas::new(&art, &fonts, (OFFER.x, OFFER.y), pointer.at(Place::Center), false);
     c.image("dipl/back", 0, 0);
     c.label(
         cx.n.kingdom(k, "base"),

@@ -18,7 +18,7 @@ use super::load::GameData;
 use super::screen::{ScreenFit, cursor_virtual};
 use super::text::{Align, BitmapText, Fonts};
 use crate::data::screens::{IRect, WindowLayout};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Экраны поверх всего (выше подсказок `Z_TOOLTIP` = 90).
 pub const Z_FRONT: f32 = 200.0;
@@ -184,6 +184,7 @@ impl Plugin for FrontPlugin {
                 (
                     finish_front_loading,
                     build_screen,
+                    fit_covers,
                     menu_input,
                     super::start::select_input,
                     super::start::build_select,
@@ -246,7 +247,8 @@ fn capture_input(
         *input = FrontInput::default();
         return;
     }
-    input.cursor = cursor_virtual(&window, &fit);
+    // экраны вне партии — доска 1024×768 по центру
+    input.cursor = cursor_virtual(&window, &fit).map(|v| v - Place::Center.origin(fit.0.screen));
     input.click = mouse.just_pressed(MouseButton::Left);
     input.wheel = scroll.delta.y;
     input.keys = keys.get_just_pressed().copied().collect();
@@ -273,6 +275,46 @@ pub fn screen_sprite(image: Handle<Image>, rect: Option<Rect>, at: Vec2, z: f32)
         Anchor::TOP_LEFT,
         Transform::from_translation(at.extend(z) * Vec3::new(1.0, -1.0, 1.0)),
     )
+}
+
+/// Задник на весь экран: картинка доски, размытая и увеличенная до краёв.
+#[derive(Component)]
+pub struct Cover;
+
+/// Спрайт под доской 1024×768 экрана: дочерний её корню.
+pub fn cover(assets: &AssetServer, name: &str) -> impl Bundle {
+    // размытая копия задника 64×48: сглаживание при увеличении обязательно
+    let image = assets
+        .load_builder()
+        .with_settings(|s: &mut ImageLoaderSettings| s.sampler = ImageSampler::linear())
+        .load(format!("ui/front/cover_{name}.png"));
+    (
+        Cover,
+        Sprite {
+            image,
+            custom_size: Some(Vec2::ZERO),
+            ..default()
+        },
+        Transform::from_xyz(512.0, -384.0, -0.5),
+    )
+}
+
+/// Сплошная заливка всего экрана, дочерняя корню доски 1024×768.
+pub fn flood(color: Color, z: f32) -> impl Bundle {
+    (
+        Sprite::from_color(color, Vec2::splat(16_384.0)),
+        Transform::from_xyz(512.0, -384.0, z),
+    )
+}
+
+fn fit_covers(fit: Res<ScreenFit>, mut covers: Query<&mut Sprite, With<Cover>>) {
+    let k = (fit.0.screen / Vec2::new(1024.0, 768.0)).max_element();
+    let size = Some(Vec2::new(1024.0, 768.0) * k);
+    for mut s in &mut covers {
+        if s.custom_size != size {
+            s.custom_size = size;
+        }
+    }
 }
 
 /// Текст: `x`, `y` — левый верхний угол поля шириной `w` (y вниз).
@@ -334,6 +376,7 @@ fn build_screen(
     let bg = |name: &str| nearest(&assets, &format!("ui/front/{name}.png"));
     match screen {
         Screen::Main => {
+            commands.spawn((ChildOf(root), cover(&assets, "main")));
             commands.spawn((ChildOf(root), screen_sprite(bg("main_back"), None, Vec2::ZERO, 0.0)));
             let items: [(&str, Option<Action>); 6] = [
                 ("mainwnd;main_single", Some(Action::Open(Screen::Alone))),
@@ -362,6 +405,7 @@ fn build_screen(
             ));
         }
         Screen::Alone | Screen::Load => {
+            commands.spawn((ChildOf(root), cover(&assets, "alone")));
             commands.spawn((ChildOf(root), screen_sprite(bg("alone_back"), None, Vec2::ZERO, 0.0)));
             if screen == Screen::Alone {
                 let has_saves = !save_list().is_empty();
@@ -385,27 +429,18 @@ fn build_screen(
         }
         Screen::Prefs => {
             if front.back == Some(Screen::Main) {
-                commands.spawn((ChildOf(root), screen_sprite(bg("main_back"), None, Vec2::ZERO, 0.0)));
+                commands.spawn((ChildOf(root), cover(&assets, "main")));
+            commands.spawn((ChildOf(root), screen_sprite(bg("main_back"), None, Vec2::ZERO, 0.0)));
             } else {
                 // в партии — поверх карты, затемнение
-                commands.spawn((
-                    ChildOf(root),
-                    Sprite::from_color(Color::srgba(0.0, 0.0, 0.0, 0.45), Vec2::new(1024.0, 768.0)),
-                    Anchor::TOP_LEFT,
-                    Transform::from_xyz(0.0, 0.0, 0.0),
-                ));
+                commands.spawn((ChildOf(root), flood(Color::srgba(0.0, 0.0, 0.0, 0.45), 0.0)));
             }
             if let Some(l) = layouts {
                 spawn_prefs(&mut commands, root, &data, &l.prefs, &assets, front.back.is_none());
             }
         }
         Screen::Credits => {
-            commands.spawn((
-                ChildOf(root),
-                Sprite::from_color(Color::BLACK, Vec2::new(1024.0, 768.0)),
-                Anchor::TOP_LEFT,
-                Transform::from_xyz(0.0, 0.0, 0.0),
-            ));
+            commands.spawn((ChildOf(root), flood(Color::BLACK, 0.0)));
             let lines = [
                 ("Knights of Honor", "old_eng_18", 260.0),
                 ("© 2004 Black Sea Studios, Sunflowers", "mon_cor_16", 300.0),

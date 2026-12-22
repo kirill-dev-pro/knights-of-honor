@@ -28,7 +28,7 @@ use crate::sim::religion::ReligionEvent;
 use crate::sim::spies_world::SpyEvent;
 use crate::sim::tables::{Faith, ReligionState};
 use crate::sim::{SimEvent, SimWorld};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 const SMALL: IRect = IRect::new(6, 654, 738, 53);
 const BIG: IRect = IRect::new(0, 467, 770, 260);
@@ -163,6 +163,7 @@ impl Plugin for NewsPlugin {
 fn spawn(mut commands: Commands) {
     commands.spawn((
         LogRoot,
+        super::screen::At(Place::BottomLeft),
         Surface::default(),
         Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(Z_HUD_TEXT + 2.0)),
         Visibility::Inherited,
@@ -484,7 +485,7 @@ fn input(
     mut log: ResMut<EventLog>,
 ) {
     let dy: f32 = wheel.read().map(|e| e.y).sum();
-    let Some(v) = pointer.cursor else { return };
+    let Some(v) = pointer.at(Place::BottomLeft) else { return };
     if log.big && dy != 0.0 && !hits.0.is_empty() && BIG.contains(v.x, v.y) {
         log.scroll = (log.scroll + dy.signum() as i32 * 2).max(0);
     }
@@ -526,7 +527,7 @@ fn draw(
         &art,
         &fonts,
         (0, 0),
-        pointer.cursor,
+        pointer.at(Place::BottomLeft),
         buttons.pressed(MouseButton::Left),
     );
     if !hidden(&open, session.as_deref()) {

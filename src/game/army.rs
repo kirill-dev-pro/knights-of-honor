@@ -706,7 +706,7 @@ pub fn army_input(
     if session.political {
         return;
     }
-    let over_map = pointer.cursor.filter(|_| !pointer.over_ui);
+    let over_map = pointer.screen.filter(|_| !pointer.over_ui);
     for (i, b) in [MouseButton::Left, MouseButton::Right]
         .into_iter()
         .enumerate()
@@ -714,7 +714,7 @@ pub fn army_input(
         if buttons.just_pressed(b) {
             press[i] = over_map.map(|v| (v, 0.0));
         }
-        if let (Some((start, moved)), Some(v)) = (press[i].as_mut(), pointer.cursor) {
+        if let (Some((start, moved)), Some(v)) = (press[i].as_mut(), pointer.screen) {
             *moved = moved.max((v - *start).length());
         }
     }

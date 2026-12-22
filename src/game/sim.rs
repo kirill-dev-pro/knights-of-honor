@@ -220,6 +220,7 @@ fn spawn_treasury(mut commands: Commands, data: Res<GameData>) {
     };
     let root = commands
         .spawn((
+            super::screen::At(crate::view::Place::TopRight),
             Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(Z_HUD_TEXT + 1.0)),
             Visibility::Inherited,
         ))
@@ -252,6 +253,7 @@ fn spawn_treasury(mut commands: Commands, data: Res<GameData>) {
     ));
     commands.spawn((
         SpeedNote::default(),
+        super::screen::At(crate::view::Place::TopLeft),
         BitmapText::new("", "window").color(Color::WHITE),
         Transform::from_translation(
             crate::view::virtual_to_world(Vec2::new(10.0, 101.0)).extend(super::hud::Z_HUD),

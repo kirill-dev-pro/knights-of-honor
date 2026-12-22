@@ -22,6 +22,7 @@ use super::front::Front;
 use super::hud::{Z_HUD, Z_HUD_TEXT};
 use super::load::{GameData, Session};
 use super::map::MapCam;
+use super::screen::At;
 use super::map_layers::{self, Layer, MapLayers};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::text::{Align, BitmapText, Fonts};
@@ -30,7 +31,7 @@ use crate::data::screens::IRect;
 use crate::sim::ActionError;
 use crate::sim::power::{KP_MAX, KP_MIN};
 use crate::sim::tables::Faith;
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Место на панели с подсказкой и, может быть, действием.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,7 +102,18 @@ pub enum HotAct {
 const MINIMAP_WIN: (i32, i32) = (775, 603);
 const MINI_BTN: i32 = 26;
 
-/// Все места панели (виртуальные px).
+impl Hot {
+    /// Доска, на которой лежит это место рамы.
+    pub fn place(self) -> Place {
+        match self {
+            Hot::PowerNumber | Hot::PowerBar => Place::TopLeft,
+            Hot::Piety | Hot::Books | Hot::Gold => Place::TopRight,
+            Hot::Minimap(_) => Place::BottomRight,
+        }
+    }
+}
+
+/// Все места панели (координаты доски).
 pub fn hotspots() -> Vec<(Hot, IRect)> {
     let mut v = vec![
         (Hot::PowerNumber, IRect::new(14, 19, 25, 24)),
@@ -131,6 +143,12 @@ pub fn hot_at(v: Vec2) -> Option<Hot> {
         .into_iter()
         .find(|(_, r)| r.contains(v.x, v.y))
         .map(|(h, _)| h)
+}
+
+/// Место рамы под курсором.
+fn hovered(pointer: &UiPointer) -> Option<Hot> {
+    let p = pointer.place?;
+    pointer.at(p).and_then(hot_at).filter(|h| h.place() == p)
 }
 
 pub fn hot_action(h: Hot) -> Option<HotAct> {
@@ -185,8 +203,8 @@ pub struct HudHotspots {
 
 impl HudHotspots {
     /// Над кликабельным местом (для курсора `hand-anim`).
-    pub fn over(&self, v: Vec2) -> bool {
-        hot_at(v).is_some_and(|h| hot_action(h).is_some())
+    pub fn over(&self, pointer: &UiPointer) -> bool {
+        hovered(pointer).is_some_and(|h| hot_action(h).is_some())
     }
 }
 
@@ -277,6 +295,7 @@ fn spawn_tablets(mut commands: Commands, assets: Res<AssetServer>, fonts: Res<Fo
     let h = fonts.height("notices");
     commands.spawn((
         PowerNumber,
+        At(Place::TopLeft),
         BitmapText::new("", "notices")
             .color(Color::WHITE)
             .shadow(Color::BLACK)
@@ -286,6 +305,7 @@ fn spawn_tablets(mut commands: Commands, assets: Res<AssetServer>, fonts: Res<Fo
     ));
     commands.spawn((
         PowerPointer,
+        At(Place::TopLeft),
         Sprite::from_image(nearest("ui/hud/power_pointer.png")),
         Anchor::TOP_LEFT,
         at(pointer_x(0) as f32, 29.0, Z_HUD + 0.5),
@@ -293,6 +313,7 @@ fn spawn_tablets(mut commands: Commands, assets: Res<AssetServer>, fonts: Res<Fo
     ));
     commands.spawn((
         PietyIcon,
+        At(Place::TopRight),
         Sprite {
             image: nearest("ui/town/symbols.png"),
             rect: Some(Rect::new(72.0, 0.0, 90.0, 16.0)),
@@ -305,6 +326,7 @@ fn spawn_tablets(mut commands: Commands, assets: Res<AssetServer>, fonts: Res<Fo
     ));
     commands.spawn((
         GoldBalance,
+        At(Place::TopRight),
         BitmapText::new("", "notices").shadow(Color::BLACK),
         at(936.0, 25.0, Z_HUD_TEXT + 1.0),
     ));
@@ -318,6 +340,7 @@ fn spawn_tablets(mut commands: Commands, assets: Res<AssetServer>, fonts: Res<Fo
         let y = (i as i32 * MINI_BTN) as f32;
         commands.spawn((
             MiniOverlay(b),
+            At(Place::BottomRight),
             Sprite {
                 image: sheet.clone(),
                 rect: Some(Rect::new(26.0, y, 52.0, y + 26.0)),
@@ -454,13 +477,8 @@ fn tablets_input(
     // панели под боевой сценой (Q16) и под меню не работают
     let blocked = scene.as_ref().is_some_and(|s| s.battle.is_some())
         || front.as_ref().is_some_and(|f| f.visible());
-    let v = pointer.cursor.filter(|v| {
-        !blocked
-            && !wins
-                .iter()
-                .any(|w| open.is_open(w.kind) && w.rect.contains(v.x, v.y))
-    });
-    let h = v.and_then(hot_at);
+    let free = !blocked && !wins.iter().any(|w| open.is_open(w.kind) && pointer.on(w));
+    let h = hovered(&pointer).filter(|_| free);
     for (m, mut sprite, mut vis) in &mut minis {
         let hovered = h == Some(Hot::Minimap(m.0));
         let frame = match m.0.layer() {

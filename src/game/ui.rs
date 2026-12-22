@@ -10,22 +10,66 @@ use bevy::window::PrimaryWindow;
 use super::hud::{HUD_GOLD, HudMask, Z_HUD_TEXT};
 use super::load::{GameData, PolitFilter, Session};
 use super::map::MapCam;
-use super::screen::{ScreenFit, cursor_virtual};
+use super::screen::{At, ScreenFit, cursor_virtual};
 use super::text::{Align, BitmapText, Fonts};
 use super::windows;
 use crate::data::screens::{IRect, WindowLayout};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 pub const Z_WINDOW: f32 = 30.0;
 pub const Z_TOOLTIP: f32 = 90.0;
 
-/// Курсор в виртуальных координатах и занят ли он интерфейсом (HUD, открытые окна).
+/// Точка доски, которой нет ни в одной панели: курсор сейчас не на этой доске.
+const AWAY: Vec2 = Vec2::splat(-10_000.0);
+
+/// Курсор на экране, чья панель под ним и занят ли он интерфейсом (HUD, открытые окна).
 #[derive(Resource, Default, Debug)]
 pub struct UiPointer {
-    pub cursor: Option<Vec2>,
+    /// Точка виртуального экрана — для карты.
+    pub screen: Option<Vec2>,
+    /// Доска панели под курсором (`None` — под ним карта).
+    pub place: Option<Place>,
     pub over_ui: bool,
     /// Прочие занятые интерфейсом места вне окон (вести о боях Q15, `battle_ui.rs`).
-    pub blocks: Vec<IRect>,
+    pub blocks: Vec<(Place, IRect)>,
+    /// Размер виртуального экрана.
+    size: Vec2,
+}
+
+impl UiPointer {
+    /// Курсор в координатах доски 1024×768 места `p`: точка вне панелей, если он на другой доске;
+    /// `None` — курсор вне окна.
+    pub fn at(&self, p: Place) -> Option<Vec2> {
+        self.screen.map(|_| {
+            if self.place == Some(p) {
+                self.raw(p).unwrap_or(AWAY)
+            } else {
+                AWAY
+            }
+        })
+    }
+
+    /// То же без оглядки на то, чья панель под курсором (протяжка за край, поиск панели).
+    pub fn raw(&self, p: Place) -> Option<Vec2> {
+        self.screen.map(|v| v - p.origin(self.size))
+    }
+
+    /// Курсор над прямоугольником доски `p`, если его не занял кто-то другой.
+    pub fn over(&self, p: Place, r: IRect) -> bool {
+        self.raw(p).is_some_and(|v| r.contains(v.x, v.y))
+    }
+
+    /// Курсор над окном `w`.
+    pub fn on(&self, w: &UiWindow) -> bool {
+        self.at(w.kind.place())
+            .is_some_and(|v| w.rect.contains(v.x, v.y))
+    }
+
+    /// Курсор принадлежит панели на доске `p`.
+    pub fn claim(&mut self, p: Place) {
+        self.place = Some(p);
+        self.over_ui = true;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -167,6 +211,25 @@ impl WinKind {
                 IRect::new(1024 - layout.rect.w - 6, 82, layout.rect.w, layout.rect.h)
             }
             _ => layout.rect,
+        }
+    }
+
+    /// Место окна на экране больше 1024×768.
+    pub fn place(self) -> Place {
+        match self {
+            WinKind::Province => Place::TopRight,
+            WinKind::Town => Place::TopLeft,
+            WinKind::Legend | WinKind::LegendReligion => Place::BottomRight,
+            WinKind::Court => Place::Top,
+            WinKind::Castle
+            | WinKind::Zone
+            | WinKind::Army
+            | WinKind::Foreign
+            | WinKind::ForeignScroll
+            | WinKind::Camp
+            | WinKind::Recruit
+            | WinKind::Hire => Place::BottomLeft,
+            _ => Place::Center,
         }
     }
 
@@ -453,6 +516,7 @@ pub fn spawn_ui(
                 tooltip = format!("{tooltip} ({key})");
             }
             commands.spawn((
+                At(Place::BottomLeft),
                 HudButton {
                     name: c.name.clone(),
                     rect,
@@ -474,22 +538,32 @@ pub fn spawn_ui(
     }
     // подписи верхней панели («Сила державы», «Сокровищница») и название вида
     if let Some(top) = data.layout("top_toolbar") {
-        let root = commands
-            .spawn((
-                Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(Z_HUD_TEXT)),
-                Visibility::Inherited,
-            ))
-            .id();
-        spawn_layout_labels(
-            &mut commands,
-            root,
-            top,
-            &data,
-            &fonts,
-            HUD_GOLD,
-            &[],
-            Align::Center,
-        );
+        let mut root = |p: Place| {
+            commands
+                .spawn((
+                    At(p),
+                    Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(Z_HUD_TEXT)),
+                    Visibility::Inherited,
+                ))
+                .id()
+        };
+        let (left, mid, right) = (root(Place::TopLeft), root(Place::Top), root(Place::TopRight));
+        for (parent, skip) in [
+            (left, ["txt_resources", "view_title"]),
+            (right, ["txt_power", "view_title"]),
+        ] {
+            spawn_layout_labels(
+                &mut commands,
+                parent,
+                top,
+                &data,
+                &fonts,
+                HUD_GOLD,
+                &skip,
+                Align::Center,
+            );
+        }
+        let root = mid;
         if let Some(v) = top.control("view_title") {
             commands.spawn((
                 ChildOf(root),
@@ -507,6 +581,7 @@ pub fn spawn_ui(
     let tip = commands
         .spawn((
             Tooltip,
+            At(Place::BottomLeft),
             Transform::from_xyz(0.0, 0.0, Z_TOOLTIP),
             Visibility::Hidden,
         ))
@@ -527,25 +602,54 @@ pub fn spawn_ui(
     ));
 }
 
-/// Курсор и признак «над интерфейсом» — первым делом в кадре.
+/// Курсор и признак «над интерфейсом» — первым делом в кадре. Верхнее окно важнее рамы под ним.
 pub fn update_pointer(
     window: Single<&Window, With<PrimaryWindow>>,
     fit: Res<ScreenFit>,
     mask: Option<Res<HudMask>>,
     open: Res<OpenWindows>,
     wins: Query<&UiWindow>,
+    scene: Option<Res<super::battle_view::Scene>>,
     mut pointer: ResMut<UiPointer>,
 ) {
-    let cursor = cursor_virtual(&window, &fit);
-    let over_ui = cursor.is_some_and(|v| {
-        mask.as_ref().is_some_and(|m| m.covers(v))
-            || wins
-                .iter()
-                .any(|w| open.is_open(w.kind) && w.rect.contains(v.x, v.y))
-            || pointer.blocks.iter().any(|r| r.contains(v.x, v.y))
+    pointer.screen = cursor_virtual(&window, &fit);
+    pointer.size = fit.0.screen;
+    pointer.place = None;
+    pointer.over_ui = false;
+    let Some(v) = pointer.screen else { return };
+    let window = open.0.iter().rev().find_map(|&k| {
+        wins.iter()
+            .any(|w| w.kind == k && pointer.over(k.place(), w.rect))
+            .then_some(k.place())
     });
-    pointer.cursor = cursor;
-    pointer.over_ui = over_ui;
+    // боевая сцена — весь экран (Q16)
+    let battle = scene
+        .is_some_and(|s| s.battle.is_some())
+        .then_some(Place::Center);
+    let block = || {
+        pointer
+            .blocks
+            .iter()
+            .find(|(p, r)| pointer.over(*p, *r))
+            .map(|(p, _)| *p)
+    };
+    let hud = || mask.as_ref().and_then(|m| m.place_at(v, fit.0.screen));
+    match window.or(battle).or_else(block) {
+        Some(p) => pointer.claim(p),
+        None => {
+            if let Some(p) = hud() {
+                pointer.place = p;
+                pointer.over_ui = true;
+            }
+        }
+    }
+}
+
+/// Окна встают на доски своих мест.
+pub fn place_windows(mut commands: Commands, wins: Query<(Entity, &UiWindow), Added<UiWindow>>) {
+    for (e, w) in &wins {
+        commands.entity(e).insert(At(w.kind.place()));
+    }
 }
 
 /// Клики по интерфейсу: закрытие окон, кнопки панели, двор на верхней панели.
@@ -563,13 +667,18 @@ pub fn ui_clicks(
     if !buttons.just_pressed(MouseButton::Left) {
         return;
     }
-    let Some(v) = pointer.cursor else { return };
+    if pointer.screen.is_none() {
+        return;
+    }
     // верхнее открытое окно под курсором
-    let top = open.0.iter().rev().copied().find_map(|k| {
-        wins.iter()
-            .find(|w| w.kind == k && w.rect.contains(v.x, v.y))
-    });
+    let top = open
+        .0
+        .iter()
+        .rev()
+        .copied()
+        .find_map(|k| wins.iter().find(|w| w.kind == k && pointer.on(w)));
     if let Some(w) = top {
+        let v = pointer.at(w.kind.place()).unwrap_or(AWAY);
         let on_close = w.close.is_some_and(|c| c.contains(v.x, v.y));
         let back = w.kind == WinKind::Menu
             && data
@@ -586,6 +695,7 @@ pub fn ui_clicks(
     }
     // кнопки нижней панели под боевой сценой не кликаются (Q16)
     if scene.is_none_or(|s| s.battle.is_none())
+        && let Some(v) = pointer.at(Place::BottomLeft)
         && let Some(b) = hud_buttons.iter().find(|b| b.rect.contains(v.x, v.y))
     {
         if b.name == "polit_map" {
@@ -707,7 +817,7 @@ pub fn hud_buttons_hover(
     fonts: Option<Res<Fonts>>,
     scene: Option<Res<super::battle_view::Scene>>,
     mut buttons: Query<(&HudButton, &mut Sprite, &mut Visibility), Without<Tooltip>>,
-    mut tip: Single<(&mut Transform, &mut Visibility, &Children), With<Tooltip>>,
+    mut tip: Single<(&mut Transform, &mut Visibility, &Children, &mut At), With<Tooltip>>,
     mut tip_text: Query<&mut BitmapText>,
     mut tip_back: Query<&mut Sprite, (With<TooltipBack>, Without<HudButton>)>,
     wins: Query<&UiWindow>,
@@ -716,13 +826,9 @@ pub fn hud_buttons_hover(
     // кнопка под открытым окном (панель армии лежит поверх нижней панели) не подсвечивается;
     // под боевой сценой кнопки скрыты (Q16)
     let v = pointer
-        .cursor
+        .at(Place::BottomLeft)
         .filter(|_| scene.is_none_or(|s| s.battle.is_none()))
-        .filter(|v| {
-            !wins
-                .iter()
-                .any(|w| open.is_open(w.kind) && w.rect.contains(v.x, v.y))
-        });
+        .filter(|_| !wins.iter().any(|w| open.is_open(w.kind) && pointer.on(w)));
     let mut hovered: Option<(String, IRect)> = None;
     for (b, mut sprite, mut vis) in &mut buttons {
         let over = v.is_some_and(|v| b.rect.contains(v.x, v.y));
@@ -761,7 +867,13 @@ pub fn hud_buttons_hover(
     if hovered.is_none() {
         hovered = hot.and_then(|h| h.tip.clone());
     }
-    let (t, vis, children) = &mut *tip;
+    let (t, vis, children, at) = &mut *tip;
+    // подсказка — на доске того места, над которым курсор
+    if hovered.is_some()
+        && let Some(p) = pointer.place
+    {
+        at.set_if_neq(At(p));
+    }
     match hovered {
         Some((text, rect)) => {
             // длинные подсказки (описания `ui_help`) — в несколько строк до 420 px

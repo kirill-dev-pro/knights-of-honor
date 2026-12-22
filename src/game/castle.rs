@@ -27,7 +27,7 @@ use crate::sim::army_world::{RecruitBlock, RecruitInto, RecruitOption, RecruitTa
 use crate::sim::knights::{MAX_SKILLS, Skill};
 use crate::sim::tables::GoodId;
 use crate::sim::{SimTables, SimWorld};
-use crate::view::virtual_to_world;
+use crate::view::{Place as Board, virtual_to_world};
 
 pub const PANEL: IRect = IRect::new(0, 566, 793, 202);
 /// Непрозрачные части панели: стена, лента с названием, портрет гостя.
@@ -297,7 +297,7 @@ fn input(
         return;
     }
     let (Some(t), Some(kt), Some(session), Some(mut world), Some(v)) =
-        (tables, kt, session, world, pointer.cursor)
+        (tables, kt, session, world, pointer.at(Board::BottomLeft))
     else {
         return;
     };
@@ -584,11 +584,11 @@ fn draw(
     };
     let down = buttons.pressed(MouseButton::Left);
     let on_dialog = pointer
-        .cursor
+        .at(Board::BottomLeft)
         .is_some_and(|v| ui.dialog.is_some_and(|d| d.rect().contains(v.x, v.y)));
 
     let (root, mut surface) = panel.into_inner();
-    let cursor = pointer.cursor.filter(|_| !on_dialog);
+    let cursor = pointer.at(Board::BottomLeft).filter(|_| !on_dialog);
     let mut c = Canvas::new(&art, &fonts, (PANEL.x, PANEL.y), cursor, down);
     draw_panel(&mut c, &cx, &ui, open.is_open(WinKind::Town).then_some(town.page));
     if let Some(x) = c.tip.take() {
@@ -607,7 +607,7 @@ fn draw(
         let p = virtual_to_world(Vec2::new(r.x as f32, r.y as f32));
         tf.translation = p.extend(tf.translation.z);
     }
-    let mut c = Canvas::new(&art, &fonts, (r.x, r.y), pointer.cursor, down);
+    let mut c = Canvas::new(&art, &fonts, (r.x, r.y), pointer.at(Board::BottomLeft), down);
     match d {
         Dialog::Army | Dialog::Garrison => draw_buy(&mut c, &cx, d),
         Dialog::Siege => draw_siege(&mut c, &cx),

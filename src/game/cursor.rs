@@ -40,7 +40,8 @@ use crate::sim::SimWorld;
 use crate::sim::army::{ArmyId, BattleKind, CampId, MPX, Order, Side, Target};
 use crate::sim::zones::ZoneKind;
 use crate::view::strat::{castle_world, strat_to_world, world_to_strat};
-use crate::view::virtual_to_world;
+use crate::data::screens::IRect;
+use crate::view::{Place, screen_to_world, virtual_to_world};
 
 /// Курсор поверх окон, меню и подсказок (камера видит z до 1000).
 pub const Z_CURSOR: f32 = 900.0;
@@ -599,19 +600,20 @@ fn over_court_slot(v: Vec2) -> bool {
 }
 
 /// Кнопки, таблички, места двора, крестики открытых окон.
-fn over_clickable(c: &CursorCtx, v: Vec2) -> bool {
+fn over_clickable(c: &CursorCtx) -> bool {
+    let at = |p: Place, r: IRect| c.pointer.at(p).is_some_and(|v| r.contains(v.x, v.y));
     let battle = c.scene.as_ref().is_some_and(|s| s.battle.is_some());
-    (!battle && c.hud_buttons.iter().any(|b| b.rect.contains(v.x, v.y)))
-        || (!battle && c.tip.over(v))
+    (!battle && c.hud_buttons.iter().any(|b| at(Place::BottomLeft, b.rect)))
+        || (!battle && c.tip.over(&c.pointer))
         || (!battle
-            && over_court_slot(v)
+            && c.pointer.at(Place::Top).is_some_and(over_court_slot)
             && !c
                 .wins
                 .iter()
-                .any(|w| c.open.is_open(w.kind) && w.rect.contains(v.x, v.y)))
+                .any(|w| c.open.is_open(w.kind) && c.pointer.on(w)))
         || c.wins
             .iter()
-            .any(|w| c.open.is_open(w.kind) && w.close.is_some_and(|r| r.contains(v.x, v.y)))
+            .any(|w| c.open.is_open(w.kind) && w.close.is_some_and(|r| at(w.kind.place(), r)))
 }
 
 fn battle_state(c: &CursorCtx, v: Vec2) -> Option<BattleState> {
@@ -666,7 +668,7 @@ fn strat_state(c: &CursorCtx, v: Vec2, dragging: bool) -> StratState {
         loading,
         dragging,
         over_ui: c.pointer.over_ui,
-        over_clickable: c.pointer.over_ui && over_clickable(c, v),
+        over_clickable: c.pointer.over_ui && over_clickable(c),
         diplo: c.open.is_open(WinKind::Diplomacy),
         ..default()
     };
@@ -711,7 +713,7 @@ fn resolve_cursor(
     mut state: ResMut<CursorState>,
     mut press: Local<Option<(Vec2, bool)>>,
 ) {
-    let Some(v) = c.pointer.cursor else { return };
+    let Some(v) = c.pointer.screen else { return };
     // перетаскивание карты: нажата кнопка над картой и мышь ушла дальше 4 px
     let drag_buttons = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
     if c.buttons.any_just_pressed(drag_buttons) {
@@ -733,9 +735,9 @@ fn resolve_cursor(
         } else {
             CursorKind::Default
         }
-    } else if let Some(b) = battle_state(&c, v) {
+    } else if let Some(b) = battle_state(&c, c.pointer.raw(Place::Center).unwrap_or(v)) {
         battle_cursor(&BattleState {
-            over_clickable: over_clickable(&c, v),
+            over_clickable: over_clickable(&c),
             ..b
         })
     } else {
@@ -768,13 +770,13 @@ fn draw_cursor(
     if since.0 != state.kind {
         *since = (state.kind, now);
     }
-    let show = !os && pointer.cursor.is_some();
+    let show = !os && pointer.screen.is_some();
     if let Ok(mut o) = options.single_mut()
         && o.visible == show
     {
         o.visible = !show;
     }
-    let Some(v) = pointer.cursor.filter(|_| show) else {
+    let Some(v) = pointer.screen.filter(|_| show) else {
         vis.set_if_neq(Visibility::Hidden);
         return;
     };
@@ -791,7 +793,7 @@ fn draw_cursor(
     let hot = a.ani.frames[frame].hotspot;
     let k = fit.0.scale.max(1.0);
     let at = ((v - Vec2::new(hot.0 as f32, hot.1 as f32)) * k).floor() / k;
-    t.translation = virtual_to_world(at).extend(Z_CURSOR);
+    t.translation = screen_to_world(at, fit.0.screen).extend(Z_CURSOR);
     vis.set_if_neq(Visibility::Inherited);
 }
 

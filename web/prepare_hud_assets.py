@@ -24,7 +24,7 @@ import re
 import shutil
 import sys
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.environ.get('KOH_SRC', ROOT)
@@ -50,7 +50,7 @@ STRINGS = {
     'ui/piety': ('title',),
 }
 
-OUTPUTS = (['ui/hud_frame.png', 'ui/hud/power_pointer.png', 'ui/hud/minimap_buttons.png', 'cursors/hand.bmp',
+OUTPUTS = (['ui/hud_frame.png'] + ['ui/hud/%s.png' % n for n in ('top_l', 'top_c', 'top_r', 'bottom', 'minimap', 'fill_top', 'fill_bottom')] + [ 'ui/hud/power_pointer.png', 'ui/hud/minimap_buttons.png', 'cursors/hand.bmp',
             'data/hud.json'] + ['cursors/%s.ani' % c for c in CURSORS])
 
 
@@ -84,6 +84,47 @@ def ini_strings(text):
     return res
 
 
+# верх и низ рамы на 1024×768: высота верхней полосы, верх нижних панелей
+TOP_H, BOTTOM_Y = 95, 600
+
+
+def frame_parts(parts):
+    """Рама по частям для экрана шире 1024: верх — левая табличка, середина с местами двора, правая
+    табличка; низ — панель кнопок и миникарта; `fill_*` — плитки камня и доски для промежутков."""
+    import numpy as np
+    top, bottom, mini = parts
+    a = np.array(top.crop((0, 0, 1024, TOP_H)))
+    # доска (бурая) отличается от камня (серого): рога середины отделяются от доски под ними
+    r, b = a[..., 0].astype(int), a[..., 2].astype(int)
+    wood = np.asarray(Image.fromarray(((r - b > 14) * 255).astype('uint8')).filter(ImageFilter.MedianFilter(5))) > 127
+    ys, xs = np.mgrid[0:TOP_H, 0:1024]
+    left = np.where(ys < 19, xs < 184, (ys < 47) & (xs < 236) & (wood | (xs < 184)))
+    left |= (ys >= 19) & (ys < 47) & (xs < 206)
+    left |= (ys >= 47) & (xs < 206)
+    right = np.where(ys < 19, xs >= 838, (ys < 47) & (xs >= 790) & (wood | (xs >= 843)))
+    right |= (ys >= 47) & (xs >= 822)
+    left &= ~((ys >= 17) & (ys < 24) & (xs >= 184) & (xs < 206) & ~wood)
+    for n, m in (('top_l', left), ('top_r', right), ('top_c', ~(left | right))):
+        c = a.copy()
+        c[~m] = 0
+        Image.fromarray(c).save(out('ui/hud/%s.png' % n), optimize=True)
+    bottom.crop((0, BOTTOM_Y, 1024, 768)).save(out('ui/hud/bottom.png'), optimize=True)
+    mini.crop((0, BOTTOM_Y, 1024, 768)).save(out('ui/hud/minimap.png'), optimize=True)
+
+    def mirror(im):
+        t = Image.new('RGBA', (im.width * 2, im.height))
+        t.paste(im, (0, 0))
+        t.paste(im.transpose(Image.FLIP_LEFT_RIGHT), (im.width, 0))
+        return t
+    stone, plank = mirror(top.crop((996, 0, 1024, 19))), mirror(top.crop((940, 19, 1024, 52)))
+    fill = Image.new('RGBA', (168, 52))
+    for i in range(3):
+        fill.paste(stone, (i * 56, 0))
+    fill.paste(plank, (0, 19))
+    fill.save(out('ui/hud/fill_top.png'), optimize=True)
+    bottom.crop((64, 709, 95, 768)).save(out('ui/hud/fill_bottom.png'), optimize=True)
+
+
 def build_frame():
     import koh_rle
     import koh_screens
@@ -93,12 +134,17 @@ def build_frame():
     comp = koh_screens.Compositor(ctx)
     scr = os.path.join(FULL, 'Defs', 'Screens', 'PlayWnd')
     canvas = Image.new('RGBA', (1024, 768), (0, 0, 0, 0))
+    parts = []
     for f in ('top_toolbar.in2', 'main_world.in2', 'square_minimap.in2'):
         tree = koh_rle.parse_tree(koh_rle.read_text(os.path.join(scr, f)))
         win = [c for c in tree['children'] if c['name'].lower() == 'window'][0]
         win = dict(win, children=[c for c in win['children'] if c['name'].lower() != 'power_pointer'])
         comp.draw(canvas, win, 0, 0, 1024, 768, 0, dict(drawn=0, hidden=0))
+        part = Image.new('RGBA', (1024, 768), (0, 0, 0, 0))
+        comp.draw(part, win, 0, 0, 1024, 768, 0, dict(drawn=0, hidden=0))
+        parts.append(part)
     canvas.save(out('ui/hud_frame.png'), optimize=True)
+    frame_parts(parts)
 
     render_art.load_any(os.path.join(FULL, PW, 'Top toolbar world', 'power_pointer.rle')).convert('RGBA').save(
         out('ui/hud/power_pointer.png'), optimize=True)

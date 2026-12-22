@@ -39,7 +39,7 @@ use crate::sim::battle::{
 };
 use crate::sim::court::KnightId;
 use crate::view::strat::{depth, strat_local};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Панель боя над панелью армии.
 pub const BATTLE: IRect = IRect::new(214, 88, 596, 318);
@@ -363,6 +363,7 @@ fn spawn_windows(mut commands: Commands) {
     }
     commands.spawn((
         NewsRoot,
+        super::screen::At(Place::TopLeft),
         Transform::from_translation(
             virtual_to_world(Vec2::new(NEWS_POS.0 as f32, NEWS_POS.1 as f32))
                 .extend(Z_TOOLTIP - 2.0),
@@ -733,7 +734,7 @@ fn battle_input(
     if !buttons.just_pressed(MouseButton::Left) {
         return;
     }
-    let (Some(v), Some(tables), Some(mut world)) = (pointer.cursor, tables, world) else {
+    let (Some(v), Some(tables), Some(mut world)) = (pointer.at(Place::Center), tables, world) else {
         return;
     };
     let (x, y) = (v.x, v.y);
@@ -1268,8 +1269,11 @@ fn draw_news(
     }
     let now = time.elapsed_secs();
     // строки вестей — интерфейс: щелчок по ним не уходит карте и армиям
-    let blocks: Vec<IRect> = (0..news.items.len())
-        .map(|i| IRect::new(NEWS_POS.0 - 4, NEWS_POS.1 + i as i32 * 18, NEWS_W, 17))
+    let blocks: Vec<(Place, IRect)> = (0..news.items.len())
+        .map(|i| {
+            let r = IRect::new(NEWS_POS.0 - 4, NEWS_POS.1 + i as i32 * 18, NEWS_W, 17);
+            (Place::TopLeft, r)
+        })
         .collect();
     if pointer.blocks != blocks {
         pointer.blocks = blocks;

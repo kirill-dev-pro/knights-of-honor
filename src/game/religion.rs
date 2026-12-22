@@ -23,7 +23,7 @@ use crate::sim::religion::*;
 use crate::sim::tables::{Faith, ReligionState};
 use crate::sim::{SimTables, SimWorld};
 use crate::view::polit_lut::LUT_W;
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Окно «Церковь».
 pub const WIN: IRect = IRect::new(162, 96, 700, 560);
@@ -252,7 +252,7 @@ fn religion_input(
     else {
         return;
     };
-    let Some(v) = pointer.cursor else { return };
+    let Some(v) = pointer.at(Place::Center) else { return };
     if !WIN.contains(v.x, v.y) {
         return;
     }
@@ -442,7 +442,7 @@ fn rebuild_window(
         return;
     }
     let tip = pointer
-        .cursor
+        .at(Place::Center)
         .and_then(|v| hits.0.iter().find(|h| h.rect.contains(v.x, v.y)))
         .map(|h| h.tip.clone())
         .unwrap_or_default();

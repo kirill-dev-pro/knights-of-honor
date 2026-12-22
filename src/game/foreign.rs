@@ -27,7 +27,7 @@ use crate::sim::diplomacy::{DiplTables, REL_MAX, REL_MIN};
 use crate::sim::family::FamilyTables;
 use crate::sim::tables::Feature;
 use crate::sim::{SimTables, SimWorld};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Панель и свиток на экране.
 const PANEL: IRect = IRect::new(0, 595, 800, 173);
@@ -238,7 +238,7 @@ fn input(
     let (Some(world), Some(mut session)) = (world, session) else {
         return;
     };
-    let Some(act) = pointer.cursor.and_then(|v| hits.at(v)).map(|h| h.act) else {
+    let Some(act) = pointer.at(Place::BottomLeft).and_then(|v| hits.at(v)).map(|h| h.act) else {
         return;
     };
     match act {
@@ -584,7 +584,7 @@ fn rebuild(
         return;
     };
     // пересборка: состояние, провинция, кнопка под курсором; числа — раз в полсекунды
-    let hover = pointer.cursor.and_then(|v| hits.at(v)).map(|h| h.rect);
+    let hover = pointer.at(Place::BottomLeft).and_then(|v| hits.at(v)).map(|h| h.rect);
     *age += time.delta_secs();
     let now = (ui.clone(), session.selected, hover);
     if last.as_ref() == Some(&now) && *age < REFRESH_S {
@@ -623,7 +623,7 @@ fn rebuild(
             } else {
                 SCROLL
             },
-            cursor: pointer.cursor,
+            cursor: pointer.at(Place::BottomLeft),
             hits: Vec::new(),
         };
         if c.0 == WinKind::Foreign {
@@ -1046,7 +1046,7 @@ fn tooltip(
     mut out: ResMut<TipOut>,
 ) {
     let found = pointer
-        .cursor
+        .at(Place::BottomLeft)
         .filter(|_| open.is_open(WinKind::Foreign) && !open.center_open())
         .filter(|_| !open.is_open(WinKind::Diplomacy) && !open.is_open(WinKind::Offer))
         .and_then(|v| hits.at(v).map(|h| h.tip.as_str()))

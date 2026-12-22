@@ -22,6 +22,7 @@ use bevy::image::{ImageLoaderSettings, ImageSampler};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::view::Place;
 use super::army::{Army, SelectedArmy};
 use super::front::{Front, Screen};
 use super::load::{GameData, PolitFilter, Politmap, Session};
@@ -204,7 +205,7 @@ pub fn menu_clicks(
     if !open.is_open(WinKind::Menu) || !buttons.just_pressed(MouseButton::Left) {
         return;
     }
-    let (Some(data), Some(v)) = (data, pointer.cursor) else {
+    let (Some(data), Some(v)) = (data, pointer.at(Place::Center)) else {
         return;
     };
     let Some(layout) = data.layout("menu") else {

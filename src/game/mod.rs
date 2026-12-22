@@ -117,9 +117,14 @@ impl Plugin for KohPlugin {
             .init_resource::<ui::OpenWindows>()
             .add_systems(PreUpdate, screen::track_cursor)
             .add_systems(
+                PostUpdate,
+                screen::place_panels.before(bevy::transform::TransformSystems::Propagate),
+            )
+            .add_systems(
                 Startup,
                 (
                     screen::spawn_camera,
+                    screen::spawn_boards,
                     map::spawn_map,
                     hud::spawn_hud,
                     load::start_loading,
@@ -131,7 +136,7 @@ impl Plugin for KohPlugin {
                 Update,
                 (
                     screen::fit_viewport,
-                    hud::build_hud_mask,
+                    (hud::build_hud_mask, hud::stretch_fill, ui::place_windows),
                     load::finish_loading,
                     (
                         polit::spawn_polit_layer,

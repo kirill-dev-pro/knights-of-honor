@@ -30,7 +30,7 @@ use crate::sim::events::{
 use crate::sim::events_text::{
     EventTexts, Scroll, TextCtx, clock, kind_name, markup_rgb, msg_icon, parse_markup, strip_markup,
 };
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Свиток: `wndrectwh = -1,150,514,500` → по центру экрана 1024.
 const SCROLL: IRect = IRect::new(255, 150, 514, 500);
@@ -398,12 +398,16 @@ fn run_events(
 
 /// Курсор над иконками, свитком или журналом — карта и армии щелчок не получают.
 fn events_pointer(ui: Res<EventsUi>, hits: Res<EventHits>, mut pointer: ResMut<UiPointer>) {
-    let Some(v) = pointer.cursor else { return };
-    let over = (ui.scroll.is_some() && SCROLL.contains(v.x, v.y))
-        || (ui.journal && JOURNAL.contains(v.x, v.y))
-        || hits.icons.iter().any(|h| h.rect.contains(v.x, v.y));
-    if over {
-        pointer.over_ui = true;
+    if (ui.scroll.is_some() && pointer.over(Place::Center, SCROLL))
+        || (ui.journal && pointer.over(Place::Center, JOURNAL))
+    {
+        pointer.claim(Place::Center);
+    } else if hits
+        .icons
+        .iter()
+        .any(|h| pointer.over(Place::TopRight, h.rect))
+    {
+        pointer.claim(Place::TopRight);
     }
 }
 
@@ -491,7 +495,7 @@ fn events_input(
     time: Res<Time>,
 ) {
     // наведение на кнопку свитка — её описание под пергаментом
-    let hover = pointer.cursor.zip(ui.scroll).and_then(|(v, _)| {
+    let hover = pointer.at(Place::Center).zip(ui.scroll).and_then(|(v, _)| {
         hits.scroll
             .iter()
             .find(|h| h.rect.contains(v.x, v.y))
@@ -512,7 +516,11 @@ fn events_input(
     ]
     .iter()
     .position(|&k| keys.just_pressed(k));
-    let act = match (digit, pointer.cursor) {
+    let icon = pointer
+        .at(Place::TopRight)
+        .and_then(|v| hits.icons.iter().find(|h| h.rect.contains(v.x, v.y)))
+        .map(|h| h.act.clone());
+    let act = match (digit, pointer.at(Place::Center)) {
         (Some(n), _) if ui.scroll.is_some() => hits
             .scroll
             .iter()
@@ -520,16 +528,19 @@ fn events_input(
             .nth(n)
             .map(|h| h.act.clone()),
         (_, Some(v)) if buttons.just_pressed(MouseButton::Left) => {
-            let list: &[Hit] = if ui.scroll.is_some() && SCROLL.contains(v.x, v.y) {
+            let list: &[Hit] = if icon.is_some() {
+                &[]
+            } else if ui.scroll.is_some() && SCROLL.contains(v.x, v.y) {
                 &hits.scroll
             } else if ui.journal && JOURNAL.contains(v.x, v.y) {
                 &hits.journal
             } else {
-                &hits.icons
+                &[]
             };
             list.iter()
                 .find(|h| h.rect.contains(v.x, v.y))
                 .map(|h| h.act.clone())
+                .or(icon)
         }
         _ => None,
     };
@@ -766,6 +777,7 @@ fn rich(
 fn spawn_events_ui(mut commands: Commands) {
     commands.spawn((
         IconsRoot,
+        super::screen::At(Place::TopRight),
         Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(Z_HUD_TEXT + 2.0)),
         Visibility::Inherited,
     ));
@@ -786,6 +798,7 @@ fn spawn_events_ui(mut commands: Commands) {
     let tip = commands
         .spawn((
             EventTip,
+            super::screen::At(Place::TopRight),
             Transform::from_xyz(0.0, 0.0, Z_TOOLTIP + 2.0),
             Visibility::Hidden,
         ))
@@ -1420,24 +1433,27 @@ fn events_tooltip(
     hits: Res<EventHits>,
     ui: Res<EventsUi>,
     fonts: Option<Res<Fonts>>,
-    tip: Option<Single<(&mut Transform, &mut Visibility, &Children), With<EventTip>>>,
+    tip: Option<Single<(&mut Transform, &mut Visibility, &Children, &mut super::screen::At), With<EventTip>>>,
     mut texts: Query<&mut BitmapText>,
     mut backs: Query<&mut Sprite, With<EventTipBack>>,
 ) {
     let (Some(tip), Some(fonts)) = (tip, fonts) else {
         return;
     };
-    let (mut tf, mut vis, children) = tip.into_inner();
-    let over_scroll =
-        ui.scroll.is_some() && pointer.cursor.is_some_and(|v| SCROLL.contains(v.x, v.y));
-    let found = pointer.cursor.filter(|_| !over_scroll).and_then(|v| {
-        hits.icons
-            .iter()
-            .chain(hits.journal.iter())
+    let (mut tf, mut vis, children, mut at) = tip.into_inner();
+    let over_scroll = ui.scroll.is_some() && pointer.over(Place::Center, SCROLL);
+    let find = |list: &[Hit], p: Place| {
+        let v = pointer.at(p)?;
+        list.iter()
             .find(|h| h.rect.contains(v.x, v.y) && !h.tip.is_empty())
-            .map(|h| (h.tip.clone(), v))
-    });
-    let Some((text, v)) = found else {
+            .map(|h| (h.tip.clone(), v, p))
+    };
+    let found = if over_scroll {
+        None
+    } else {
+        find(&hits.icons, Place::TopRight).or_else(|| find(&hits.journal, Place::Center))
+    };
+    let Some((text, v, place)) = found else {
         vis.set_if_neq(Visibility::Hidden);
         return;
     };
@@ -1456,6 +1472,7 @@ fn events_tooltip(
     let x = (v.x - wmax - 20.0).max(4.0);
     let y = (v.y + 8.0).min(760.0 - h);
     tf.translation = virtual_to_world(Vec2::new(x, y)).extend(Z_TOOLTIP + 2.0);
+    at.set_if_neq(super::screen::At(place));
     vis.set_if_neq(Visibility::Inherited);
     let joined = wrapped.join("\n");
     for c in children.iter() {

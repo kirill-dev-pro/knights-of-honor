@@ -33,7 +33,7 @@ use crate::sim::tables::{BuildingId, Faith, Feature, SimTables};
 use crate::sim::town::Availability;
 use crate::sim::unrest::{DisorderState, Remedy};
 use crate::sim::world::{ProvinceState, SimWorld};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Над фоном окна города (`Z_WINDOW + 8·2`), под соседними центральными окнами.
 const TOWN_Z: f32 = Z_WINDOW + 17.0;
@@ -251,9 +251,10 @@ fn start_town_loading(mut commands: Commands, assets: Res<AssetServer>) {
     commands.insert_resource(TownArt { images });
     commands.insert_resource(TownPending(assets.load("data/town_texts.json")));
     let at = |z: f32| Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(z));
-    commands.spawn((TownRoot, at(TOWN_Z), Visibility::Inherited));
-    commands.spawn((TipRoot, at(Z_TOOLTIP + 1.0), Visibility::Hidden));
-    commands.spawn((FlashRoot, at(Z_TOOLTIP + 0.5), Visibility::Hidden));
+    let left = super::screen::At(Place::TopLeft);
+    commands.spawn((TownRoot, left, at(TOWN_Z), Visibility::Inherited));
+    commands.spawn((TipRoot, left, at(Z_TOOLTIP + 1.0), Visibility::Hidden));
+    commands.spawn((FlashRoot, left, at(Z_TOOLTIP + 0.5), Visibility::Hidden));
 }
 
 fn finish_town_loading(
@@ -371,13 +372,12 @@ fn town_console(
 
 /// Попап — тоже интерфейс (карта под ними щелчков не получает).
 fn town_pointer(open: Res<OpenWindows>, ui: Res<TownUi>, mut pointer: ResMut<UiPointer>) {
-    let Some(v) = pointer.cursor else { return };
-    if !open.is_open(WinKind::Town) || pointer.over_ui {
-        return;
-    }
-    let on_popup = ui.popup.is_some() && popup::RECT.contains(v.x, v.y);
-    if on_popup {
-        pointer.over_ui = true;
+    if open.is_open(WinKind::Town)
+        && !pointer.over_ui
+        && ui.popup.is_some()
+        && pointer.over(Place::TopLeft, popup::RECT)
+    {
+        pointer.claim(Place::TopLeft);
     }
 }
 
@@ -404,7 +404,7 @@ fn town_clicks(
     if !buttons.just_pressed(MouseButton::Left) || !open.is_open(WinKind::Town) {
         return;
     }
-    let Some(v) = pointer.cursor else { return };
+    let Some(v) = pointer.at(Place::TopLeft) else { return };
     let hit = hovered(hots.iter(), v).and_then(|(_, h)| h.act.clone());
     let Some(act) = hit else {
         // щелчок мимо попапа закрывает его
@@ -1680,7 +1680,7 @@ fn town_hover(
     art: Res<TownArt>,
     mut last: Local<Option<Entity>>,
 ) {
-    let v = pointer.cursor.filter(|_| open.is_open(WinKind::Town));
+    let v = pointer.at(Place::TopLeft).filter(|_| open.is_open(WinKind::Town));
     // верхняя область под курсором закрывает подсветки ниже (попап над колонкой)
     let top = v.and_then(|v| hovered(hots.iter(), v));
     let top_layer = top.map(|(_, h)| h.layer);

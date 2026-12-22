@@ -14,10 +14,11 @@ use bevy::sprite::{Anchor, BorderRect, SliceScaleMode, SpriteImageMode, TextureS
 
 use super::assets::RawBytes;
 use super::load::GameData;
+use super::screen::At;
 use super::text::{Align, BitmapText, Fonts, layout_bitmap_text};
 use super::ui::{UiPointer, UiWindow, WinKind, Z_TOOLTIP};
 use crate::data::screens::IRect;
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Шаг глубины между командами холста.
 const DZ: f32 = 0.004;
@@ -626,6 +627,7 @@ fn start(mut commands: Commands, assets: Res<AssetServer>) {
     commands.insert_resource(TextsPending(assets.load("data/orig_texts.json")));
     commands.spawn((
         TipRoot,
+        At(Place::BottomLeft),
         Surface::default(),
         Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(Z_TOOLTIP + 2.0)),
         Visibility::Inherited,
@@ -663,13 +665,17 @@ fn show_tip(
     _data: Option<Res<GameData>>,
     pointer: Res<UiPointer>,
     mut out: ResMut<TipOut>,
-    root: Single<(Entity, &mut Surface), With<TipRoot>>,
+    root: Single<(Entity, &mut Surface, &mut At), With<TipRoot>>,
 ) {
     let tip = out.bypass_change_detection().0.take();
-    let (e, mut surface) = root.into_inner();
+    let (e, mut surface, mut at) = root.into_inner();
     let Some(fonts) = fonts else { return };
-    let mut c: Canvas<()> = Canvas::new(&art, &fonts, (0, 0), pointer.cursor, false);
+    let mut c: Canvas<()> = Canvas::new(&art, &fonts, (0, 0), None, false);
     if let Some(t) = tip.filter(|t| !t.is_empty()) {
+        // подсказка — на доске той панели, над которой курсор
+        if let Some(p) = pointer.place {
+            at.set_if_neq(At(p));
+        }
         draw_tip(&mut c, &t);
     }
     c.finish(&mut commands, e, &mut surface);

@@ -15,7 +15,7 @@ use super::zones_ui::ZoneUi;
 use crate::data::politmap::ProvinceId;
 use crate::data::world::ProvinceInfo;
 use crate::view::strat::{castle_world, world_to_strat};
-use crate::view::{BASE_H, BASE_W, MapView, virtual_to_world};
+use crate::view::{MapView, screen_to_world};
 
 /// Размер политкарты (`realms.bmp`, `base.bmp`): 1400×1400.
 pub const POLITMAP_SIZE: f32 = 1400.0;
@@ -105,7 +105,7 @@ pub fn map_input(
     if scene.is_some_and(|s| s.battle.is_some()) {
         return;
     }
-    let cursor = pointer.cursor;
+    let cursor = pointer.screen;
     let over_map = cursor.filter(|_| !pointer.over_ui);
     let drag_buttons = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
 
@@ -224,7 +224,7 @@ pub fn map_input(
         cam.0
             .drag(-dir.normalize() * KEY_PAN_SPEED * time.delta_secs());
     }
-    let center = Vec2::new(BASE_W, BASE_H) / 2.0;
+    let center = cam.0.screen / 2.0;
     if keys.any_just_pressed([KeyCode::Equal, KeyCode::NumpadAdd]) {
         cam.0.zoom_at(center, MapView::WHEEL_STEP);
     }
@@ -252,7 +252,7 @@ pub fn apply_map_view(
         if is_strat == political {
             continue;
         }
-        t.translation = virtual_to_world(center_on_screen).extend(Z_MAP);
+        t.translation = screen_to_world(center_on_screen, v.screen).extend(Z_MAP);
         t.scale = Vec3::new(v.zoom, v.zoom, 1.0);
     }
 }
@@ -269,7 +269,7 @@ pub fn hover_province(
     let Some(pm) = pm else { return };
     let political = session.is_none_or(|s| s.political);
     let id = pointer
-        .cursor
+        .screen
         .filter(|_| !pointer.over_ui)
         .and_then(|v| province_under(v, &cam.0, political, &pm, strat.as_deref()));
     hovered.set_if_neq(Hovered(id));

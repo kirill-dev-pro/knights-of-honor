@@ -11,6 +11,7 @@
 
 use bevy::prelude::*;
 
+use crate::view::Place;
 use super::army::{ArmyUi, SelectedArmy, err_text, give_order};
 use super::court::{KnightTablesRes, portrait_src};
 use super::family::FamilyTablesRes;
@@ -293,7 +294,7 @@ fn panel_input(
         return;
     }
     let (Some(t), Some(kt), Some(mut w), Some(id), Some(v)) =
-        (tables, kt, world, selected.0, pointer.cursor)
+        (tables, kt, world, selected.0, pointer.at(Place::BottomLeft))
     else {
         return;
     };
@@ -477,9 +478,9 @@ fn draw(
     };
     let down = buttons.pressed(MouseButton::Left);
     let hiring = open.is_open(WinKind::Hire);
-    let on_hire = hiring && pointer.cursor.is_some_and(|v| HIRE.contains(v.x, v.y));
+    let on_hire = hiring && pointer.at(Place::BottomLeft).is_some_and(|v| HIRE.contains(v.x, v.y));
     let (root, mut surface) = panel.into_inner();
-    let cursor = pointer.cursor.filter(|_| !on_hire);
+    let cursor = pointer.at(Place::BottomLeft).filter(|_| !on_hire);
     let mut c = Canvas::new(&art, &fonts, ORIGIN, cursor, down);
     let own = a.owner.is_some() && a.owner == world.player;
     if own {
@@ -500,7 +501,7 @@ fn draw(
         hits.hire.clear();
         return;
     };
-    let mut c = Canvas::new(&art, &fonts, (HIRE.x, HIRE.y), pointer.cursor, down);
+    let mut c = Canvas::new(&art, &fonts, (HIRE.x, HIRE.y), pointer.at(Place::BottomLeft), down);
     c.image("army/hire_back", 0, 0);
     c.label(
         texts.one("wnd_mercenary;title"),
@@ -845,7 +846,7 @@ fn draw_camp(
     else {
         return;
     };
-    let mut c: Canvas<Act> = Canvas::new(&art, &fonts, (CAMP.x, CAMP.y), pointer.cursor, false);
+    let mut c: Canvas<Act> = Canvas::new(&art, &fonts, (CAMP.x, CAMP.y), pointer.at(Place::BottomLeft), false);
     c.image("army/mercenary_back", 0, 0);
     let r = IRect::new(296, 16, 230, 26);
     let grey = Some(rgb(180, 180, 180));

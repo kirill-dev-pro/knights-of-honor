@@ -392,6 +392,7 @@ pub fn build_select(
     let sel = commands
         .spawn((ChildOf(front_root), SelectRoot, Transform::default(), Visibility::Inherited))
         .id();
+    commands.spawn((ChildOf(sel), super::front::cover(&assets, "select")));
     let mut put = |b: (Handle<Image>, Option<Rect>, IRect, f32)| {
         commands.spawn((
             ChildOf(sel),

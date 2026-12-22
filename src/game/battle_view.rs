@@ -43,7 +43,7 @@ use crate::sim::battle::{Density, FState, FormKind, LeadChoice, Src};
 use crate::view::atmosphere::{MapWeather, battle_weather, field_particle_count, haze};
 use crate::view::raster::recolor;
 use crate::view::strat::{dir8, percent_hash};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Поле боя между панелями (виртуальные px).
 pub const FIELD: IRect = IRect::new(0, 64, 1024, 576);
@@ -483,6 +483,12 @@ fn spawn_windows(mut commands: Commands) {
         .id();
     // у слоёв тоже Visibility: наследование видимости не жалуется B0004
     // слои в координатах виртуального экрана 1024×768
+    // вокруг доски 1024×768 на большом экране
+    commands.spawn((
+        ChildOf(scene),
+        Sprite::from_color(Color::srgb_u8(0x1c, 0x1d, 0x1a), Vec2::splat(16_384.0)),
+        Transform::from_xyz(0.0, 0.0, -0.5),
+    ));
     let root_at = |z: f32| virtual_to_world(Vec2::ZERO).extend(z);
     // декор в координатах поля (0…1024, 0…576) под панелью верха
     commands.spawn((
@@ -794,7 +800,7 @@ fn lead_clicks(
     if !buttons.just_pressed(MouseButton::Left) {
         return;
     }
-    let (Some(v), Some(bid)) = (pointer.cursor, offer.0) else {
+    let (Some(v), Some(bid)) = (pointer.at(Place::Center), offer.0) else {
         return;
     };
     let Some(h) = hits.lead.iter().find(|h| h.rect.contains(v.x, v.y)) else {
@@ -813,6 +819,8 @@ fn lead_clicks(
             open.close(WinKind::Battle);
             open.close(WinKind::Army);
             open.close(WinKind::Recruit);
+            // боевой вид — весь экран: панели карты под ним закрыты
+            open.0.clear();
             enter(&mut scene, &world.0, bid);
         }
         _ => {}
@@ -839,7 +847,12 @@ fn rebuild_lead(
     let root = *content;
     commands.entity(root).despawn_children();
     hits.lead.clear();
-    if !open.is_open(WinKind::Lead) {
+    // бой мог кончиться, пока свиток ждал ответа
+    if !open.is_open(WinKind::Lead)
+        || offer
+            .0
+            .is_some_and(|b| !world.0.armies.battles.contains_key(&b))
+    {
         return;
     }
     let mut p = Paint {
@@ -872,7 +885,7 @@ fn rebuild_lead(
     );
     p.text(sub, "mon_cor_14", INK, 0, 52, LEAD.w as f32, Align::Center);
     p.text(
-        "«Веду сам» — боевой вид: развёртывание, построения,\nфильтры и медальоны. «Наблюдать» — autorасчёт\nвойск на карте, как доселе.",
+        "«Веду сам» — боевой вид: развёртывание, построения,\nфильтры и медальоны. «Наблюдать» — авторасчёт\nвойск на карте, как доселе.",
         "arial_10",
         INK,
         24,
@@ -1013,7 +1026,7 @@ fn scene_input(
     mut press: Local<[Option<(Vec2, f32)>; 2]>,
     mut open: ResMut<OpenWindows>,
 ) {
-    let (Some(mut world), Some(v)) = (world, pointer.cursor) else {
+    let (Some(mut world), Some(v)) = (world, pointer.at(Place::Center)) else {
         return;
     };
     let Some(bid) = scene.battle else {
@@ -1082,7 +1095,7 @@ fn scene_input(
                 scene.drag = Some((v, v));
             }
         }
-        if let (Some((_, moved)), Some(c)) = (press[i].as_mut(), pointer.cursor) {
+        if let (Some((_, moved)), Some(c)) = (press[i].as_mut(), pointer.at(Place::Center)) {
             *moved = moved.max((c - v).length());
         }
     }
@@ -1584,7 +1597,9 @@ fn scene_hud(
         }
         return;
     };
-    let b = &w.armies.battles[&bid];
+    let Some(b) = w.armies.battles.get(&bid) else {
+        return;
+    };
     let f = w.combat.fights.get(&bid);
     let round = f.map_or(0, |f| f.round);
     let (am, dm) = f.map_or((0, 0), |f| {

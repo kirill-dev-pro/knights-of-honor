@@ -47,7 +47,7 @@ use crate::data::politmap::ProvinceId;
 use crate::data::screens::{IRect, WindowLayout};
 use crate::sim::tables::{Advantage, AdvantageSet, EXOTICS_COUNT, GOODS_COUNT, GoodId, SimTables};
 use crate::sim::{ActionError, SimWorld};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Слой окна города (`town::TOWN_Z`): значок ввоза на слоте адмиралтейства — над слотом, под попапом.
 const SLOT_MARK_Z: f32 = Z_WINDOW + 17.9;
@@ -475,10 +475,12 @@ fn adv_pointer(
     hits: Res<ImportHits>,
     mut pointer: ResMut<UiPointer>,
 ) {
-    let Some(v) = pointer.cursor else { return };
-    let on_popup = ui.at.is_some() && hits.popup.is_some_and(|r| r.contains(v.x, v.y));
-    if (victory.dialog || on_popup) && !pointer.over_ui {
-        pointer.over_ui = true;
+    let on_popup = ui.at.is_some()
+        && hits
+            .popup
+            .is_some_and(|r| pointer.over(Place::Center, r));
+    if victory.dialog || on_popup {
+        pointer.claim(Place::Center);
     }
 }
 
@@ -510,7 +512,7 @@ fn adv_clicks(
     if !buttons.just_pressed(MouseButton::Left) {
         return;
     }
-    let Some(v) = pointer.cursor else { return };
+    let Some(v) = pointer.at(Place::Center) else { return };
     let (Some(data), Some(tables), Some(mut world)) = (data, tables, world) else {
         return;
     };
@@ -625,7 +627,7 @@ fn adv_debug(
     if v_key
         && open.is_open(WinKind::Advantages)
         && let Some(layout) = gd.layout("advantages")
-        && let Some(v) = pointer.cursor
+        && let Some(v) = pointer.at(Place::Center)
         && let Some(Hover::Card(i) | Hover::Good(i, _)) =
             adv_hover(&card_geometry(layout), &data.texts, v)
     {
@@ -969,7 +971,7 @@ fn rebuild_window(
     let x = &data.texts;
     let cards = card_geometry(layout);
     let hover = pointer
-        .cursor
+        .at(Place::Center)
         .filter(|_| shown)
         .and_then(|v| adv_hover(&cards, x, v));
     let kd = &w.kingdoms[k];
@@ -1284,7 +1286,7 @@ fn rebuild_import(
     let popup_at = slot.filter(|(_, pid, _)| ui.at == Some(*pid));
     let g = data.import;
     let origin = popup_at.map(|(_, _, r)| (IMPORT_X, (r.y - 24).clamp(56, 768 - 230)));
-    let hover_cell = match (origin, pointer.cursor) {
+    let hover_cell = match (origin, pointer.at(Place::Center)) {
         (Some((ox, oy)), Some(v)) => {
             (0..EXOTICS_COUNT).find(|&i| g.cell(i).offset(ox, oy).contains(v.x, v.y))
         }
@@ -1541,7 +1543,7 @@ fn rebuild_dialog(
     let root = *root;
     let d = data.dialog;
     let hover = pointer
-        .cursor
+        .at(Place::Center)
         .filter(|_| victory.dialog)
         .map(|v| (d.accept.contains(v.x, v.y), d.decline.contains(v.x, v.y)));
     let s = sig((victory.dialog, hover, fonts.0.len()));

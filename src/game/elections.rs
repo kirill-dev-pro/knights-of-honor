@@ -19,7 +19,7 @@ use super::ui::{OpenWindows, UiPointer, UiWindow, WinKind, Z_WINDOW};
 use crate::data::screens::IRect;
 use crate::sim::elections::*;
 use crate::sim::{SimTables, SimWorld};
-use crate::view::virtual_to_world;
+use crate::view::{Place, virtual_to_world};
 
 /// Окно выборов (как аудиенция Q11).
 pub const WIN: IRect = IRect::new(162, 96, 700, 560);
@@ -349,7 +349,7 @@ fn election_input(
     let (Some(tables), Some(mut world)) = (tables, world) else {
         return;
     };
-    let Some(v) = pointer.cursor else { return };
+    let Some(v) = pointer.at(Place::Center) else { return };
     if !WIN.contains(v.x, v.y) {
         return;
     }
@@ -465,7 +465,7 @@ fn rebuild_election(
         return;
     }
     let tip = pointer
-        .cursor
+        .at(Place::Center)
         .and_then(|v| hits.0.iter().find(|h| h.rect.contains(v.x, v.y)))
         .map(|h| h.tip.clone())
         .unwrap_or_default();

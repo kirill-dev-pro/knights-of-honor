@@ -133,8 +133,9 @@ fn draw(
     let mut c: Canvas<()> = Canvas::new(&art, &fonts, (PANEL.x, PANEL.y), None, false);
     let crown = p.owner.map_or(p.faith, |k| w.kingdoms[k].religion.faith());
     c.image(&picture(z.kind, z.level, z.is_ruined(), p.faith, crown), 0, TOP + 56);
-    c.image("zones/common/top_bar", 0, TOP + 50);
-    c.image("zones/common/bottom_bar", 0, TOP + 153);
+    // полосы длиннее панели: в 1024×768 их хвост закрывала миникарта
+    c.part("zones/common/top_bar", IRect::new(0, 0, PANEL.w, 13), 0, TOP + 50);
+    c.part("zones/common/bottom_bar", IRect::new(0, 0, PANEL.w, 15), 0, TOP + 153);
     if let Some(k) = p.owner {
         for x in [5, 710] {
             c.shield(&data, session.period, k, true, x, TOP + 70);
