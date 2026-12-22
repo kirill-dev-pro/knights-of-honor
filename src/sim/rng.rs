@@ -41,6 +41,8 @@ pub enum Stream {
     Atmosphere = 19,
     /// Звук Q24: выбор трека музыки состояния (меню / карта / бой) — 20 у концовок Q22.
     Sound = 21,
+    /// Realtime-бой Q28: удары, залпы, решения отрядов — свой поток на каждый тик боя.
+    BattleRt = 22,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

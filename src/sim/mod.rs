@@ -26,6 +26,8 @@
 //!   точки входа боя (`docs/ARMY.md`);
 //! * [`battle`], [`battle_world`] — авторасчёт боя Q15: формула убийства, `bonuses.ini`, мораль 0–10, бегство и
 //!   сдача, судьбы маршалов, опыт отрядов, подкрепления и отступление (`docs/BATTLE.md`);
+//! * [`battle_rt`], [`battle_rt_world`] — realtime-бой Q28, который игрок ведёт сам: порт боевого движка
+//!   оригинала — бойцы, строй, столкновения, залпы, выносливость, отход и сдача, ИИ (`docs/BATTLE-RT.md`);
 //! * [`ai`], [`ai_eval`], [`ai_econ`], [`ai_military`] — ИИ королевств Q21: оценка провинций, экономический и
 //!   военный ходы по `difficulty.in2`, найм, стройка по `ai_build.in2`, армии и вторжения, война и мир
 //!   (`docs/SIM-AI.md`);
@@ -54,6 +56,8 @@ pub mod army_map;
 pub mod army_nav;
 pub mod army_world;
 pub mod battle;
+pub mod battle_rt;
+pub mod battle_rt_world;
 pub mod battle_world;
 pub mod clock;
 pub mod court;
@@ -105,6 +109,8 @@ pub use world::{ActionError, SimEvent, SimWorld};
 mod ai_tests;
 #[cfg(test)]
 mod army_tests;
+#[cfg(test)]
+mod battle_rt_tests;
 #[cfg(test)]
 mod battle_tests;
 #[cfg(test)]

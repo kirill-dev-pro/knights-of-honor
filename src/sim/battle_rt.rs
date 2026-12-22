@@ -1,0 +1,2658 @@
+//! Realtime-бой Q28: порт боевого движка оригинала (`docs/BATTLE-RT-SPEC.md`), headless и целочисленный.
+//!
+//! Два уровня, как в оригинале: **отряд** ([`RtSquad`], `CSquad` + скрипты `sq_*.s`) выбирает врага, идёт
+//! центром, тратит выносливость и решает по морали; **боец** ([`Man`], `CUnit` + `u_march.s`) держит место в
+//! строю и сам бьёт ближайшего врага. Тик — 100 мс ([`TICK_MS`]). Здесь только движок: он не знает о
+//! `SimWorld`; мост (создание, поправки, исход, приказы игрока) — [`super::battle_rt_world`].
+//!
+//! Координаты — тысячные пикселя карты боя ([`PX`] = 1000), направления — векторы длины [`DIR`] = 1024.
+//! Случайность — свой поток на тик (`Stream::BattleRt`), поэтому состояние RNG в сохранение не входит.
+//!
+//! Что вошло, что отличается от оригинала и почему — `docs/BATTLE-RT.md`.
+
+use std::sync::OnceLock;
+
+use serde_json::Value;
+
+use super::army::{ArmyId, Side, UnitId};
+use super::battle::{BattleTables, MoraleKind, charge_pct, level_chance};
+use super::rng::{SimRng, Stream};
+
+/// Период тика (`x:6032f0`, у `CBattle` 100 мс).
+pub const TICK_MS: u64 = 100;
+/// Пиксель карты боя.
+pub const PX: i64 = 1000;
+/// Длина вектора направления.
+pub const DIR: i64 = 1024;
+/// Запас выносливости (`STMNA` пуст → 1000).
+pub const STAMINA: i32 = 1000;
+/// Залп (`firerate`).
+pub const FIRE_MS: u64 = 3000;
+/// Колчан, выстрелов на бойца.
+pub const QUIVER: i64 = 20;
+/// Радиус столкновения бойцов; своих с конницей и машинами — [`BODY_BIG`].
+const BODY: i64 = 24 * PX;
+const BODY_BIG: i64 = 36 * PX;
+/// Бойцы одного отряда ближе этого не сходятся (в оригинале — та же проверка 24 px; строй 16 px её ломает).
+const BODY_OWN: i64 = 13 * PX;
+/// Дистанция удара бойца; стрелка врукопашную.
+const REACH: i64 = 64 * PX;
+const REACH_RANGED: i64 = 32 * PX;
+const CELL: i64 = 64 * PX;
+/// Скорость в воде, px/с.
+const WATER_SPEED: i64 = 50;
+/// Шаг строя: пределы Widen / Narrow и сам шаг кнопки.
+pub const SPACING: (i32, i32) = (16, 48);
+pub const SPACING_STEP: i32 = 8;
+
+// ---------------------------------------------------------------------------------------------
+// геометрия
+// ---------------------------------------------------------------------------------------------
+
+/// Точка или вектор, тысячные пикселя.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct P {
+    pub x: i64,
+    pub y: i64,
+}
+
+impl P {
+    pub const fn new(x: i64, y: i64) -> Self {
+        Self { x, y }
+    }
+
+    /// Из целых пикселей.
+    pub const fn px(x: i64, y: i64) -> Self {
+        Self {
+            x: x * PX,
+            y: y * PX,
+        }
+    }
+
+    pub fn norm(self) -> i64 {
+        (self.x * self.x + self.y * self.y).isqrt()
+    }
+
+    pub fn dist(self, o: P) -> i64 {
+        (self - o).norm()
+    }
+
+    /// Единичный вектор × [`DIR`]; нулевой — `None`.
+    pub fn unit(self) -> Option<P> {
+        let l = self.norm();
+        (l > 0).then(|| P::new(self.x * DIR / l, self.y * DIR / l))
+    }
+
+    pub fn dot(self, o: P) -> i64 {
+        self.x * o.x + self.y * o.y
+    }
+
+    /// Вектор длины `l` вдоль направления `self` (длины [`DIR`]).
+    pub fn along(self, l: i64) -> P {
+        P::new(self.x * l / DIR, self.y * l / DIR)
+    }
+
+    /// Поворот на 90° (вправо от направления, экранные оси: y вниз).
+    pub fn right(self) -> P {
+        P::new(-self.y, self.x)
+    }
+
+    /// Поворот на 45°·`k`.
+    pub fn turned(self, k: i32) -> P {
+        // cos 45° = 724 / 1024
+        let mut v = self;
+        for _ in 0..k.rem_euclid(8) {
+            v = P::new((v.x - v.y) * 724 / DIR, (v.x + v.y) * 724 / DIR);
+        }
+        v.unit().unwrap_or(self)
+    }
+}
+
+impl std::ops::Add for P {
+    type Output = P;
+    fn add(self, o: P) -> P {
+        P::new(self.x + o.x, self.y + o.y)
+    }
+}
+
+impl std::ops::Sub for P {
+    type Output = P;
+    fn sub(self, o: P) -> P {
+        P::new(self.x - o.x, self.y - o.y)
+    }
+}
+
+/// Сторона листа спрайтов (как `view::strat::dir8`): 0 — юг, дальше по часовой на экране: 1 — юго-запад,
+/// 2 — запад … 7 — юго-восток.
+pub fn dir8(v: P) -> u8 {
+    let (ax, ay) = (v.x.abs(), v.y.abs());
+    if ax == 0 && ay == 0 {
+        return 0;
+    }
+    // tan 22,5° = 0,4142
+    let diag = ax * 1000 > ay * 414 && ay * 1000 > ax * 414;
+    match (diag, v.x > 0, v.y > 0) {
+        (true, false, true) => 1,
+        (true, false, false) => 3,
+        (true, true, false) => 5,
+        (true, true, true) => 7,
+        (false, right, down) => {
+            if ay >= ax {
+                if down { 0 } else { 4 }
+            } else if right {
+                6
+            } else {
+                2
+            }
+        }
+    }
+}
+
+/// Направление (вектор [`DIR`]) стороны листа.
+pub fn dir_of8(d: u8) -> P {
+    P::new(0, DIR).turned(d as i32)
+}
+
+// ---------------------------------------------------------------------------------------------
+// данные юнитов
+// ---------------------------------------------------------------------------------------------
+
+/// Анимация: длина цикла и момент кадра действия, мс.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Anim {
+    pub ms: u64,
+    pub hit: u64,
+}
+
+/// Числа юнита для realtime-боя (`data/battle_units.json`, `web/prepare_battle_units.py`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RtUnit {
+    /// Лист спрайтов `units/<sheet>.png`.
+    pub sheet: String,
+    pub walk: i64,
+    pub run: i64,
+    pub charge: i64,
+    pub mounted: bool,
+    pub siege: bool,
+    pub spacing: i32,
+    pub form: u8,
+    pub form_rnd: i64,
+    pub battle_pos: u8,
+    /// Запас HP машины (0 — обычный боец: удар убивает).
+    pub hp: i32,
+    pub ranged: bool,
+    pub min_range: i64,
+    pub max_range: i64,
+    pub dispersion: i64,
+    pub projectile: Projectile,
+    pub shot_speed: i64,
+    pub shot_radius: i64,
+    pub shots: (u64, u64),
+    pub fights: Vec<Anim>,
+    pub shoot: Anim,
+}
+
+/// Снаряд (имя анимации листа `units/arrows`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Projectile {
+    #[default]
+    Arrow,
+    Bolt,
+    Stone,
+}
+
+impl Default for RtUnit {
+    fn default() -> Self {
+        Self {
+            sheet: "swordsman".into(),
+            walk: 30,
+            run: 60,
+            charge: 80,
+            mounted: false,
+            siege: false,
+            spacing: 28,
+            form: 1,
+            form_rnd: 4,
+            battle_pos: 0,
+            hp: 0,
+            ranged: false,
+            min_range: 0,
+            max_range: 0,
+            dispersion: 0,
+            projectile: Projectile::Arrow,
+            shot_speed: 350,
+            shot_radius: 16,
+            shots: (1, 1),
+            fights: vec![Anim { ms: 1000, hit: 500 }],
+            shoot: Anim { ms: 1000, hit: 800 },
+        }
+    }
+}
+
+impl RtUnit {
+    fn from_value(v: &Value) -> Self {
+        let d = Self::default();
+        let i = |k: &str| v[k].as_i64().unwrap_or(0);
+        let anim = |k: &str| {
+            let a = &v["anims"][k];
+            Some(Anim {
+                ms: a["ms"].as_u64()?.max(1),
+                hit: a["hit"].as_u64()?,
+            })
+        };
+        let fights: Vec<Anim> = ["fight", "fight1"].iter().filter_map(|k| anim(k)).collect();
+        Self {
+            sheet: v["sheet"].as_str().unwrap_or(&d.sheet).to_owned(),
+            walk: i("walk").max(1),
+            run: i("run").max(1),
+            charge: i("charge").max(1),
+            mounted: i("mounted") == 1,
+            siege: i("siege") == 1,
+            spacing: i("spacing").max(SPACING.0 as i64) as i32,
+            form: i("form").clamp(1, 6) as u8,
+            form_rnd: i("form_rnd"),
+            battle_pos: i("battle_pos") as u8,
+            hp: if i("hashealth") == 1 {
+                (i("hp") as i32).max(1000)
+            } else {
+                0
+            },
+            ranged: i("ranged") == 1,
+            min_range: i("min_range"),
+            max_range: i("max_range"),
+            dispersion: i("dispersion"),
+            projectile: match v["projectile"].as_str() {
+                Some("arrow_ballista") => Projectile::Bolt,
+                Some("arrow_treb" | "treb_projectile") => Projectile::Stone,
+                _ => Projectile::Arrow,
+            },
+            shot_speed: i("shot_speed").max(100),
+            shot_radius: i("shot_radius").max(16),
+            shots: (
+                v["shots"][0].as_u64().unwrap_or(1).max(1),
+                v["shots"][1].as_u64().unwrap_or(1).max(1),
+            ),
+            fights: if fights.is_empty() { d.fights } else { fights },
+            shoot: anim("shoot").or(anim("fight")).unwrap_or(d.shoot),
+        }
+    }
+}
+
+fn rt_json() -> &'static Value {
+    static V: OnceLock<Value> = OnceLock::new();
+    V.get_or_init(|| {
+        serde_json::from_str(include_str!("../../web/assets/data/battle_units.json"))
+            .expect("battle_units.json")
+    })
+}
+
+/// Числа юнита по id (`units.json`); юнита нет в данных — мечник.
+pub fn rt_unit(id: &str) -> RtUnit {
+    let v = &rt_json()[id];
+    if v.is_null() {
+        RtUnit::default()
+    } else {
+        RtUnit::from_value(v)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// строй
+// ---------------------------------------------------------------------------------------------
+
+/// Классы строя оригинала (`x:69b930`): 1 — квадрат, 2 — линия, 3 — клин, 5 / 6 — вольный.
+pub const FORM_SQUARE: u8 = 1;
+pub const FORM_LINE: u8 = 2;
+pub const FORM_WEDGE: u8 = 3;
+pub const FORM_FREE: u8 = 5;
+
+/// Ряды строя: сколько бойцов в каждом (первый — передний).
+pub fn form_rows(form: u8, n: usize) -> Vec<usize> {
+    let mut left = n;
+    let mut rows = Vec::new();
+    let cols = match form {
+        FORM_LINE => n.isqrt() * 2,
+        _ => n.isqrt(),
+    }
+    .max(1);
+    while left > 0 {
+        let c = if form == FORM_WEDGE {
+            rows.len() + 1
+        } else {
+            cols
+        };
+        rows.push(c.min(left));
+        left -= c.min(left);
+    }
+    rows
+}
+
+/// Места строя: (поперёк вправо, вперёд) в тысячных px, передний ряд первым (`x:5bf2c0`): в глубину
+/// −(ряд − перёд) × шаг; поперёк ±((кол − 1) / 2 + 1) × шаг, нечётные влево, + шаг / 2 при чётной ширине.
+pub fn form_slots(form: u8, n: usize, spacing: i32, rnd: i64, salt: u32) -> Vec<(i32, i32)> {
+    let rows = form_rows(form, n);
+    let front = if form == FORM_WEDGE {
+        (rows.len() / 2).min(4) as i64
+    } else {
+        0
+    };
+    let step = spacing as i64 * PX;
+    let rnd = if form >= FORM_FREE { rnd.max(12) } else { rnd } * PX;
+    let mut out = Vec::with_capacity(n);
+    for (r, &c) in rows.iter().enumerate() {
+        for k in 0..c as i64 {
+            let side = if k == 0 {
+                0
+            } else {
+                ((k - 1) / 2 + 1) * if k % 2 == 1 { -1 } else { 1 }
+            };
+            let mut x = side * step;
+            if c % 2 == 0 {
+                x += step / 2;
+            }
+            let y = -(r as i64 - front) * step;
+            let h = hash2(out.len() as u32, salt);
+            let j = |v: u32| (v as i64 % (2 * rnd + 1)) - rnd;
+            out.push(((x + j(h & 0xffff)) as i32, (y + j(h >> 16)) as i32));
+        }
+    }
+    out
+}
+
+fn hash2(a: u32, b: u32) -> u32 {
+    let mut h = a.wrapping_mul(0x9e37_79b9) ^ b.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^ (h >> 13)
+}
+
+// ---------------------------------------------------------------------------------------------
+// состояние
+// ---------------------------------------------------------------------------------------------
+
+/// Приказ отряда.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Order {
+    /// `sq_idle`: стоит на месте, сам берёт близкого врага.
+    #[default]
+    None,
+    /// `sq_move`: к точке, там развернуться в `face`.
+    Move { to: P, face: P },
+    /// `sq_fight` по приказу: сближаться и бить отряд.
+    Attack { squad: u16 },
+}
+
+/// Статус отряда (поле 0xe8 оригинала; исчезнувшие — отдельно).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Status {
+    #[default]
+    Idle,
+    Moving,
+    Engaging,
+    Fighting,
+    /// Отход по морали: временный, на [`super::battle::BattleTables::nearby_range`] px.
+    Retreating,
+    /// Бегство с поля вместе с армией.
+    Fleeing,
+    Surrendered,
+    /// Ушёл с поля.
+    Gone,
+    Dead,
+}
+
+impl Status {
+    /// На поле и подчиняется (не бежит, не сдался, жив).
+    pub fn active(self) -> bool {
+        matches!(
+            self,
+            Status::Idle
+                | Status::Moving
+                | Status::Engaging
+                | Status::Fighting
+                | Status::Retreating
+        )
+    }
+
+    pub fn on_field(self) -> bool {
+        self.active() || self == Status::Fleeing
+    }
+}
+
+/// Ход отряда (поле 0x150).
+pub const GAIT_WALK: u8 = 0;
+pub const GAIT_RUN: u8 = 1;
+pub const GAIT_CHARGE: u8 = 2;
+pub const GAIT_RETREAT: u8 = 3;
+
+/// Поправки отряда от моста (навыки маршала, вера, вожди…), обновляются раз в секунду.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SquadCtx {
+    /// Постоянная часть морали вместе с базой 10 и событиями всей стороны.
+    pub morale: i64,
+    pub attack_pct: i64,
+    pub ranged_pct: i64,
+    /// Навык «запас стрел»: + % к колчану.
+    pub arrows_pct: i64,
+}
+
+/// Отряд на поле. Номер = номер бойца `Fight::fighters`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RtSquad {
+    pub side: Side,
+    pub unit: UnitId,
+    pub level: u8,
+    pub army: Option<ArmyId>,
+    /// Ведёт игрок (иначе — ИИ).
+    pub player: bool,
+    /// Гвардия маршала: последний боец — сам маршал.
+    pub guard: bool,
+    pub king: bool,
+    pub prince: bool,
+    /// Башня: не ходит, её не бьют.
+    pub tower: bool,
+    /// Машина: не считается силой стороны.
+    pub engine: bool,
+    /// Первый боец в `RtBattle::men` и сколько их было.
+    pub first: u32,
+    pub n0: u32,
+    pub alive: u32,
+    pub pos: P,
+    /// Куда смотрит строй.
+    pub face: P,
+    pub form: u8,
+    pub spacing: i32,
+    /// Места живых: (вправо, вперёд).
+    pub slots: Vec<(i32, i32)>,
+    pub order: Order,
+    pub status: Status,
+    pub gait: u8,
+    pub enemy: Option<u16>,
+    /// Точка отхода / бегства.
+    pub away: P,
+    /// Куда вернуться после самовольной схватки.
+    pub home: P,
+    pub home_face: P,
+    /// Обход: сперва сюда.
+    pub detour: Option<P>,
+    pub stamina: i32,
+    /// Запас натиска после контакта (0 — контакта не было).
+    pub charge: i32,
+    pub charge_ms: u64,
+    pub arrows: i32,
+    pub arrows_max: i32,
+    pub next_volley: u64,
+    pub next_think: u64,
+    pub moved_ms: u64,
+    /// Последний раз кто-то из бойцов бился, мс.
+    pub contact_ms: u64,
+    pub run_ms: u64,
+    pub morale: i64,
+    pub ctx: SquadCtx,
+    /// Времена потерь (фактор `loses` — за 30 с).
+    pub losses: Vec<u64>,
+    /// События `range`: (вид, значение, до какого времени).
+    pub mods: Vec<(MoraleKind, i64, u64)>,
+    pub stand: bool,
+    pub hold: bool,
+    pub regroup: bool,
+    pub surrender_ms: u64,
+    pub kills: u32,
+    pub kill_xp: u32,
+    /// Кто убил последнего бойца.
+    pub last_by: Option<u16>,
+}
+
+impl RtSquad {
+    pub fn right(&self) -> P {
+        self.face.right()
+    }
+
+    /// Место строя `k` в координатах поля.
+    pub fn slot_pos(&self, k: usize) -> P {
+        let Some(&(r, f)) = self.slots.get(k) else {
+            return self.pos;
+        };
+        self.pos + self.right().along(r as i64) + self.face.along(f as i64)
+    }
+
+    /// Полуширина занятого места — «радиус» отряда.
+    pub fn radius(&self) -> i64 {
+        (self.alive as i64).isqrt().max(1) * self.spacing as i64 * PX / 2
+    }
+
+    pub fn targetable(&self) -> bool {
+        self.status.on_field() && !self.tower && self.alive > 0
+    }
+}
+
+/// Что делает боец (имена анимаций листа).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Act {
+    #[default]
+    Stand,
+    Walk,
+    Run,
+    Charge,
+    /// Столкнулся: ждёт до `until`.
+    Hold,
+    Fight,
+    Shoot,
+    Die,
+    Gone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Man {
+    pub squad: u16,
+    pub slot: u16,
+    pub pos: P,
+    /// Скорость последнего тика (упреждение стрелков, вид).
+    pub vel: P,
+    pub face: u8,
+    pub act: Act,
+    /// Начало действия и его конец, мс боя.
+    pub t0: u64,
+    pub until: u64,
+    /// Момент удара / выстрела (0 — уже был).
+    pub hit: u64,
+    pub target: u32,
+    /// Какая из анимаций `fight*`.
+    pub var: u8,
+    pub hp: i32,
+    pub marshal: bool,
+}
+
+impl Man {
+    pub fn alive(&self) -> bool {
+        !matches!(self.act, Act::Die | Act::Gone)
+    }
+
+    fn busy(&self, now: u64) -> bool {
+        matches!(self.act, Act::Fight | Act::Shoot | Act::Hold) && now < self.until
+    }
+
+    fn set(&mut self, act: Act, now: u64) {
+        if self.act != act {
+            self.act = act;
+            self.t0 = now;
+        }
+    }
+}
+
+/// Снаряд в полёте.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Shot {
+    pub from: P,
+    pub to: P,
+    pub t0: u64,
+    pub land: u64,
+    pub by: u16,
+    pub kind: Projectile,
+    /// Камень по стене: людей не бьёт.
+    pub wall: bool,
+}
+
+/// Проход в стене.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum OpeningKind {
+    Gate,
+    Breach,
+    /// Лестница: только пешие, медленно.
+    Ladder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Opening {
+    pub y: i64,
+    pub half: i64,
+    pub kind: OpeningKind,
+}
+
+/// Стена города: вертикаль `x`, атакующий слева.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Wall {
+    pub x: i64,
+    pub openings: Vec<Opening>,
+    /// Куда бьют машины, пока стена цела.
+    pub bombard: Option<P>,
+}
+
+/// Заметка для вида (звук, сообщение).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RtNote {
+    Clash,
+    ChargeFailed,
+    Exhausted,
+    Retreat,
+    FallBack,
+    Surrender,
+    Flee,
+    Destroyed,
+    NoArrows,
+    Volley,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RtBattle {
+    pub tick: u64,
+    /// Сторона поля, тысячные px.
+    pub size: P,
+    pub squads: Vec<RtSquad>,
+    pub men: Vec<Man>,
+    pub shots: Vec<Shot>,
+    pub wall: Option<Wall>,
+    /// Река: полоса по y (тысячные px), скорость 50 px/с.
+    pub river: Option<(i64, i64)>,
+    /// Откуда смотрит атакующий (от него к защитнику).
+    pub axis: P,
+    /// ИИ этой стороны держит место, пока враг не подойдёт (штурм, лагерь, переправа).
+    pub defends: Option<Side>,
+    /// Заметки вида, новые в конце (хвост).
+    pub notes: Vec<(u64, u16, RtNote)>,
+    /// Исход решён: (победитель, когда закрыть).
+    pub ended: Option<(Side, u64)>,
+}
+
+/// Обстановка тика от моста.
+pub struct RtEnv<'a> {
+    pub bt: &'a BattleTables,
+    pub seed: u64,
+    pub battle: u32,
+    pub forest: bool,
+    /// Защитник выше атакующего на столько (−150…150).
+    pub height: i64,
+}
+
+const NOTES_CAP: usize = 64;
+
+// ---------------------------------------------------------------------------------------------
+// сетка соседей
+// ---------------------------------------------------------------------------------------------
+
+struct Grid {
+    w: i64,
+    h: i64,
+    head: Vec<u32>,
+    next: Vec<u32>,
+}
+
+const NONE: u32 = u32::MAX;
+
+impl Grid {
+    fn build(size: P, men: &[Man]) -> Self {
+        let (w, h) = (size.x / CELL + 1, size.y / CELL + 1);
+        let mut g = Self {
+            w,
+            h,
+            head: vec![NONE; (w * h) as usize],
+            next: vec![NONE; men.len()],
+        };
+        for (i, m) in men.iter().enumerate().rev() {
+            if m.alive() {
+                let c = g.cell(m.pos);
+                g.next[i] = g.head[c];
+                g.head[c] = i as u32;
+            }
+        }
+        g
+    }
+
+    fn cell(&self, p: P) -> usize {
+        let x = (p.x / CELL).clamp(0, self.w - 1);
+        let y = (p.y / CELL).clamp(0, self.h - 1);
+        (y * self.w + x) as usize
+    }
+
+    /// Бойцы в клетках вокруг `p` (радиус поиска ≤ [`CELL`]).
+    fn near(&self, p: P, mut f: impl FnMut(u32)) {
+        let (cx, cy) = (p.x / CELL, p.y / CELL);
+        for y in (cy - 1).max(0)..=(cy + 1).min(self.h - 1) {
+            for x in (cx - 1).max(0)..=(cx + 1).min(self.w - 1) {
+                let mut i = self.head[(y * self.w + x) as usize];
+                while i != NONE {
+                    f(i);
+                    i = self.next[i as usize];
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// движок
+// ---------------------------------------------------------------------------------------------
+
+/// Новый отряд для [`RtBattle::add_squad`].
+#[derive(Debug, Clone)]
+pub struct NewSquad {
+    pub side: Side,
+    pub unit: UnitId,
+    pub level: u8,
+    pub men: u32,
+    pub army: Option<ArmyId>,
+    pub player: bool,
+    pub guard: bool,
+    pub king: bool,
+    pub prince: bool,
+    pub tower: bool,
+    pub engine: bool,
+    pub pos: P,
+    pub face: P,
+    pub ctx: SquadCtx,
+}
+
+impl RtBattle {
+    pub fn new(size_px: i64) -> Self {
+        Self {
+            tick: 0,
+            size: P::px(size_px, size_px),
+            squads: Vec::new(),
+            men: Vec::new(),
+            shots: Vec::new(),
+            wall: None,
+            river: None,
+            axis: P::new(DIR, 0),
+            defends: None,
+            notes: Vec::new(),
+            ended: None,
+        }
+    }
+
+    pub fn now(&self) -> u64 {
+        self.tick * TICK_MS
+    }
+
+    pub fn note(&mut self, i: usize, n: RtNote) {
+        let now = self.now();
+        self.notes.push((now, i as u16, n));
+        if self.notes.len() > NOTES_CAP {
+            self.notes.remove(0);
+        }
+    }
+
+    pub fn add_squad(&mut self, bt: &BattleTables, n: NewSquad) -> usize {
+        let u = bt.rt(n.unit);
+        let i = self.squads.len();
+        let now = self.now();
+        let arrows = if u.ranged {
+            (n.men as i64 * QUIVER * (100 + n.ctx.arrows_pct) / 100) as i32
+        } else {
+            0
+        };
+        let first = self.men.len() as u32;
+        let mut s = RtSquad {
+            side: n.side,
+            unit: n.unit,
+            level: n.level,
+            army: n.army,
+            player: n.player,
+            guard: n.guard,
+            king: n.king,
+            prince: n.prince,
+            tower: n.tower,
+            engine: n.engine,
+            first,
+            n0: n.men,
+            alive: n.men,
+            pos: n.pos,
+            face: n.face,
+            form: u.form,
+            spacing: u.spacing,
+            slots: Vec::new(),
+            order: Order::None,
+            status: Status::Idle,
+            gait: GAIT_WALK,
+            enemy: None,
+            away: n.pos,
+            home: n.pos,
+            home_face: n.face,
+            detour: None,
+            stamina: if u.hp > 0 { 0 } else { STAMINA },
+            charge: 0,
+            charge_ms: 0,
+            arrows,
+            arrows_max: arrows,
+            next_volley: now,
+            next_think: now,
+            moved_ms: 0,
+            contact_ms: 0,
+            run_ms: 0,
+            morale: n.ctx.morale,
+            ctx: n.ctx,
+            losses: Vec::new(),
+            mods: Vec::new(),
+            stand: false,
+            hold: false,
+            regroup: false,
+            surrender_ms: 0,
+            kills: 0,
+            kill_xp: 0,
+            last_by: None,
+        };
+        s.slots = form_slots(s.form, n.men as usize, s.spacing, u.form_rnd, i as u32);
+        for k in 0..n.men {
+            self.men.push(Man {
+                squad: i as u16,
+                slot: k as u16,
+                pos: s.slot_pos(k as usize),
+                vel: P::default(),
+                face: dir8(n.face),
+                act: Act::Stand,
+                t0: now,
+                until: 0,
+                hit: 0,
+                target: NONE,
+                var: 0,
+                hp: u.hp,
+                marshal: n.guard && k == 0,
+            });
+        }
+        self.squads.push(s);
+        self.reform(bt, i);
+        // на поле бойцы встают сразу в строй
+        self.snap(i);
+        i
+    }
+
+    fn men_of(&self, i: usize) -> std::ops::Range<usize> {
+        let s = &self.squads[i];
+        s.first as usize..(s.first + s.n0) as usize
+    }
+
+    /// Поставить бойцов на места без хода (расстановка).
+    fn snap(&mut self, i: usize) {
+        let face = dir8(self.squads[i].face);
+        for m in self.men_of(i) {
+            if self.men[m].alive() {
+                self.men[m].pos = self.squads[i].slot_pos(self.men[m].slot as usize);
+                self.men[m].face = face;
+            }
+        }
+    }
+
+    /// Перестроить отряд под живых: места заново, бойцы — на ближайшие (`x:5c06e0`: обмен парами, до 100
+    /// проходов). Маршал — в середине среднего ряда.
+    pub fn reform(&mut self, bt: &BattleTables, i: usize) {
+        let u = bt.rt(self.squads[i].unit);
+        let mut men: Vec<usize> = self.men_of(i).filter(|&m| self.men[m].alive()).collect();
+        let s = &mut self.squads[i];
+        s.slots = form_slots(s.form, men.len(), s.spacing, u.form_rnd, i as u32);
+        if men.is_empty() {
+            return;
+        }
+        let s = &self.squads[i];
+        let (right, face) = (s.right(), s.face);
+        // ряды спереди назад, в ряду слева направо: раскладка без пересечений
+        let mut slots: Vec<usize> = (0..s.slots.len()).collect();
+        let rows = form_rows(s.form, s.slots.len());
+        if let Some(mk) = men.iter().position(|&m| self.men[m].marshal) {
+            let m = men.remove(mk);
+            let mid = rows.len() / 2;
+            // место 0 ряда — его середина
+            let k: usize = rows[..mid].iter().sum();
+            slots.retain(|&x| x != k);
+            self.men[m].slot = k as u16;
+        }
+        men.sort_by_key(|&m| (-(self.men[m].pos - s.pos).dot(face), m));
+        let mut at = 0;
+        let mut pairs: Vec<(usize, usize)> = Vec::with_capacity(men.len());
+        let mut start = 0;
+        for &c in &rows {
+            let mut row: Vec<usize> = slots
+                .iter()
+                .copied()
+                .filter(|k| (start..start + c).contains(k))
+                .collect();
+            start += c;
+            row.sort_by_key(|&k| s.slots[k].0);
+            let mut part: Vec<usize> = men[at..at + row.len()].to_vec();
+            at += row.len();
+            part.sort_by_key(|&m| ((self.men[m].pos - s.pos).dot(right), m));
+            pairs.extend(part.into_iter().zip(row));
+        }
+        let cost = |m: usize, k: usize| {
+            let d = self.men[m].pos - s.slot_pos(k);
+            (d.x / PX).pow(2) + (d.y / PX).pow(2)
+        };
+        for _ in 0..100 {
+            let mut swapped = false;
+            for a in 0..pairs.len() {
+                for b in a + 1..pairs.len() {
+                    let ((ma, ka), (mb, kb)) = (pairs[a], pairs[b]);
+                    if cost(ma, kb) + cost(mb, ka) < cost(ma, ka) + cost(mb, kb) {
+                        pairs[a].1 = kb;
+                        pairs[b].1 = ka;
+                        swapped = true;
+                    }
+                }
+            }
+            if !swapped {
+                break;
+            }
+        }
+        for (m, k) in pairs {
+            self.men[m].slot = k as u16;
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // приказы
+    // -----------------------------------------------------------------------------------------
+
+    fn commandable(&self, i: usize) -> bool {
+        self.squads
+            .get(i)
+            .is_some_and(|s| s.status.active() && !s.tower && s.alive > 0)
+    }
+
+    fn clamp(&self, p: P) -> P {
+        let m = 48 * PX;
+        P::new(p.x.clamp(m, self.size.x - m), p.y.clamp(m, self.size.y - m))
+    }
+
+    /// Развернуть строй: на 45° и больше — раздать места заново.
+    fn turn(&mut self, bt: &BattleTables, i: usize, face: P) {
+        let old = self.squads[i].face;
+        self.squads[i].face = face;
+        if old.dot(face) < 724 * DIR {
+            self.reform(bt, i);
+        }
+    }
+
+    /// Идти к точке (ПКМ), там встать лицом `face` (перетаскивание) или по ходу.
+    pub fn order_move(&mut self, bt: &BattleTables, i: usize, to: P, face: Option<P>, run: bool) {
+        if !self.commandable(i) {
+            return;
+        }
+        let to = self.clamp(to);
+        let s = &self.squads[i];
+        let go = (to - s.pos).unit().unwrap_or(s.face);
+        let face = face.and_then(P::unit).unwrap_or(go);
+        let s = &mut self.squads[i];
+        s.order = Order::Move { to, face };
+        s.status = Status::Moving;
+        s.gait = if run && s.stamina > 0 {
+            GAIT_RUN
+        } else {
+            GAIT_WALK
+        };
+        s.enemy = None;
+        s.detour = None;
+        s.charge = 0;
+        s.home = to;
+        s.home_face = face;
+        s.next_think = 0;
+        self.turn(bt, i, go);
+    }
+
+    /// Бить отряд врага; `run` — натиск (ближний бой) или бегом (стрелки).
+    pub fn order_attack(&mut self, bt: &BattleTables, i: usize, target: usize, run: bool) {
+        if !self.commandable(i)
+            || self
+                .squads
+                .get(target)
+                .is_none_or(|t| !t.targetable() || t.side == self.squads[i].side)
+        {
+            return;
+        }
+        let ranged = bt.rt(self.squads[i].unit).ranged;
+        let now = self.now();
+        let s = &mut self.squads[i];
+        let same = s.order
+            == Order::Attack {
+                squad: target as u16,
+            };
+        s.order = Order::Attack {
+            squad: target as u16,
+        };
+        s.enemy = Some(target as u16);
+        s.status = Status::Engaging;
+        s.next_think = 0;
+        if !same {
+            s.detour = None;
+        }
+        s.gait = match (run, ranged) {
+            _ if s.stamina <= 0 => GAIT_WALK,
+            (true, false) => GAIT_CHARGE,
+            (true, true) => GAIT_RUN,
+            _ => GAIT_WALK,
+        };
+        if s.gait == GAIT_CHARGE {
+            s.charge = 0;
+            s.charge_ms = now;
+        }
+        let d = self.squads[target].pos - self.squads[i].pos;
+        if let Some(f) = d.unit() {
+            self.turn(bt, i, f);
+        }
+    }
+
+    /// Остановиться.
+    pub fn order_halt(&mut self, i: usize) {
+        if !self.commandable(i) {
+            return;
+        }
+        let s = &mut self.squads[i];
+        s.order = Order::None;
+        s.status = Status::Idle;
+        s.enemy = None;
+        s.detour = None;
+        s.gait = GAIT_WALK;
+        s.home = s.pos;
+        s.home_face = s.face;
+    }
+
+    pub fn set_form(&mut self, bt: &BattleTables, i: usize, form: u8) {
+        if self.commandable(i) && self.squads[i].form != form {
+            self.squads[i].form = form;
+            self.reform(bt, i);
+        }
+    }
+
+    /// Widen / Narrow: шаг строя ±8 px в пределах 16…48.
+    pub fn set_spacing(&mut self, bt: &BattleTables, i: usize, by: i32) {
+        if self.commandable(i) {
+            let v = (self.squads[i].spacing + by).clamp(SPACING.0, SPACING.1);
+            if v != self.squads[i].spacing {
+                self.squads[i].spacing = v;
+                self.reform(bt, i);
+            }
+        }
+    }
+
+    /// Разворот на 45°·`k`.
+    pub fn wheel(&mut self, bt: &BattleTables, i: usize, k: i32) {
+        if self.commandable(i) {
+            let f = self.squads[i].face.turned(k);
+            self.squads[i].home_face = f;
+            self.turn(bt, i, f);
+            self.reform(bt, i);
+        }
+    }
+
+    /// Расстановка до боя: отряд сразу на месте.
+    pub fn place(&mut self, bt: &BattleTables, i: usize, to: P, face: Option<P>) {
+        if !self.commandable(i) {
+            return;
+        }
+        let to = self.clamp(to);
+        let s = &mut self.squads[i];
+        s.pos = to;
+        s.face = face.and_then(P::unit).unwrap_or(s.face);
+        s.home = to;
+        s.home_face = s.face;
+        self.reform(bt, i);
+        self.snap(i);
+    }
+
+    /// Армия покидает поле (`CArmy::LeaveBattle`): её отряды бегут к своему краю.
+    pub fn army_leaves(&mut self, army: ArmyId) {
+        for i in 0..self.squads.len() {
+            if self.squads[i].army == Some(army) {
+                self.flee(i);
+            }
+        }
+    }
+
+    pub fn flee(&mut self, i: usize) {
+        if !self.squads[i].status.active() {
+            return;
+        }
+        let s = &self.squads[i];
+        let back = match s.side {
+            Side::Attacker => P::default() - self.axis,
+            Side::Defender => self.axis,
+        };
+        // до края поля по своей стороне
+        let far = self.size.x.max(self.size.y);
+        let raw = s.pos + back.along(far);
+        let to = P::new(raw.x.clamp(0, self.size.x), raw.y.clamp(0, self.size.y));
+        let s = &mut self.squads[i];
+        s.away = to;
+        s.status = Status::Fleeing;
+        s.order = Order::None;
+        s.enemy = None;
+        s.detour = None;
+        s.gait = GAIT_RETREAT;
+        self.note(i, RtNote::Flee);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // тик
+    // -----------------------------------------------------------------------------------------
+
+    pub fn step(&mut self, env: &RtEnv) {
+        self.tick += 1;
+        let now = self.now();
+        let mut rng = SimRng::stream(
+            env.seed,
+            Stream::BattleRt,
+            (env.battle as u64) << 32 | self.tick,
+        );
+        self.strikes(env, now, &mut rng);
+        self.land_shots(env, now, &mut rng);
+        for i in 0..self.squads.len() {
+            self.squad_upkeep(env, i, now, &mut rng);
+        }
+        if self.tick.is_multiple_of(10) {
+            self.ai(env, now);
+            self.spread_idle(now);
+        }
+        for i in 0..self.squads.len() {
+            self.squad_think(env, i, now, &mut rng);
+        }
+        self.men_step(env, now, &mut rng);
+    }
+
+    // --- удары и выстрелы ---------------------------------------------------------------------
+
+    fn strikes(&mut self, env: &RtEnv, now: u64, rng: &mut SimRng) {
+        for m in 0..self.men.len() {
+            let x = &self.men[m];
+            if x.hit == 0 || now < x.hit || !x.alive() {
+                continue;
+            }
+            let (act, tg) = (x.act, x.target);
+            self.men[m].hit = 0;
+            match act {
+                Act::Fight => {
+                    let t = &self.men[tg as usize];
+                    // цель пала или отошла
+                    if t.alive() && t.pos.dist(self.men[m].pos) <= REACH + BODY {
+                        let c = self.melee_chance(env, m, tg as usize);
+                        self.wound(env, tg as usize, c, self.men[m].squad, now, rng);
+                    }
+                }
+                Act::Shoot => self.launch(env, m, now, rng),
+                _ => {}
+            }
+        }
+    }
+
+    /// Нанести удар с шансом `c` ‰: бойца убивает, у машины снимает HP.
+    fn wound(&mut self, env: &RtEnv, tg: usize, c: i64, by: u16, now: u64, rng: &mut SimRng) {
+        if self.men[tg].hp > 0 {
+            self.men[tg].hp -= (c as i32).min(self.men[tg].hp);
+            if self.men[tg].hp == 0 {
+                self.kill(env, tg, by, now);
+            }
+        } else if (rng.below(1000) as i64) < c {
+            self.kill(env, tg, by, now);
+        }
+    }
+
+    fn kill(&mut self, env: &RtEnv, tg: usize, by: u16, now: u64) {
+        let i = self.men[tg].squad as usize;
+        let slot = self.men[tg].slot as usize;
+        let m = &mut self.men[tg];
+        m.act = Act::Die;
+        m.t0 = now;
+        m.until = 0;
+        m.hit = 0;
+        m.vel = P::default();
+        let s = &mut self.squads[i];
+        s.alive -= 1;
+        s.losses.push(now);
+        s.last_by = Some(by);
+        let enemy = self.squads[by as usize].side != self.squads[i].side;
+        if enemy {
+            let b = &mut self.squads[by as usize];
+            b.kills += 1;
+            b.kill_xp += env.bt.xp.kill;
+        }
+        let s = &self.squads[i];
+        if s.alive == 0 {
+            if s.status.on_field() {
+                self.squads[i].status = Status::Dead;
+                self.note(i, RtNote::Destroyed);
+            }
+            return;
+        }
+        // малый отряд перестраивается целиком, большой смыкает колонну
+        if s.alive <= 10 {
+            self.reform(env.bt, i);
+        } else {
+            self.close_file(i, slot);
+        }
+    }
+
+    /// Место убитого занимает боец ряда сзади, его место — следующий (`x:6a1520`).
+    fn close_file(&mut self, i: usize, mut slot: usize) {
+        let range = self.men_of(i);
+        loop {
+            let s = &self.squads[i];
+            let Some(&(r, f)) = s.slots.get(slot) else {
+                return;
+            };
+            let step = s.spacing as i64 * PX;
+            let next = range
+                .clone()
+                .filter(|&m| self.men[m].alive() && !self.men[m].marshal)
+                .filter_map(|m| {
+                    let &(r2, f2) = s.slots.get(self.men[m].slot as usize)?;
+                    let back = (f - f2) as i64;
+                    let side = (r - r2).abs() as i64;
+                    (back > step / 2 && back < step * 3 / 2 && side <= step * 3 / 4)
+                        .then_some((side, m))
+                })
+                .min();
+            let Some((_, m)) = next else { return };
+            let free = self.men[m].slot as usize;
+            self.men[m].slot = slot as u16;
+            slot = free;
+        }
+    }
+
+    /// Шанс удара бойца `a` по бойцу `tg`, ‰ (`x:6bd140`, спека §5).
+    pub fn melee_chance(&self, env: &RtEnv, a: usize, tg: usize) -> i64 {
+        let (ia, it) = (self.men[a].squad as usize, self.men[tg].squad as usize);
+        let (sa, st) = (&self.squads[ia], &self.squads[it]);
+        let bt = env.bt;
+        let eff = bt.eff_melee[sa.unit as usize][st.unit as usize];
+        let mut c = level_chance(eff, sa.level, st.level);
+        if sa.gait == GAIT_RETREAT {
+            c /= 2;
+        }
+        if sa.gait == GAIT_CHARGE && sa.enemy == Some(it as u16) {
+            let v = if sa.charge > 0 { sa.charge } else { sa.stamina };
+            c = c * charge_pct(v as i64) / 100;
+        }
+        // отряды сошлись вплотную — сторона по самому бойцу
+        let from = if sa.pos.dist(st.pos) > 32 * PX {
+            sa.pos
+        } else {
+            self.men[a].pos
+        };
+        c = c * quarter_pct(from - st.pos, st.face) / 100;
+        c = c * (100 + sa.ctx.attack_pct) / 100;
+        if env.forest {
+            let (ua, ut) = (bt.unit(sa.unit).special, bt.unit(st.unit).special);
+            if ut.defence_low_in_forest {
+                c = c * 13 / 10;
+            }
+            if ut.defence_hi_in_forest {
+                c = c * 10 / 13;
+            }
+            if ua.attack_hi_in_forest {
+                c = c * 13 / 10;
+            }
+            if ua.attack_low_in_forest {
+                c = c * 10 / 13;
+            }
+        }
+        c.max(0)
+    }
+
+    /// Шанс попадания снаряда отряда `by` в бойца, ‰ (спека §6).
+    pub fn ranged_chance(&self, env: &RtEnv, by: usize, tg: usize) -> i64 {
+        let it = self.men[tg].squad as usize;
+        let (sa, st) = (&self.squads[by], &self.squads[it]);
+        let bt = env.bt;
+        let eff = bt.eff_ranged[sa.unit as usize][st.unit as usize];
+        let mut c = level_chance(eff, sa.level, st.level);
+        c = c * (100 + sa.ctx.attack_pct + sa.ctx.ranged_pct) / 100;
+        if env.forest {
+            c /= 2;
+        }
+        // высота: только обычные стрелки
+        if env.height != 0 && !bt.unit(sa.unit).machine {
+            let d = match sa.side {
+                Side::Defender => env.height,
+                Side::Attacker => -env.height,
+            }
+            .clamp(-150, 150);
+            c = if d > 0 {
+                c * (100 + d / 3) / 100
+            } else {
+                c * (100 + d / 6) / 100
+            };
+        }
+        if self.on_wall(it) {
+            c = c * 40 / 100;
+        }
+        c.max(0)
+    }
+
+    /// Отряд защитника на стене: у самой стены изнутри.
+    pub fn on_wall(&self, i: usize) -> bool {
+        let s = &self.squads[i];
+        self.wall.as_ref().is_some_and(|w| {
+            s.side == Side::Defender
+                && s.pos.x > w.x
+                && s.pos.x < w.x + 160 * PX
+                && s.status != Status::Fighting
+        })
+    }
+
+    fn launch(&mut self, env: &RtEnv, m: usize, now: u64, rng: &mut SimRng) {
+        let i = self.men[m].squad as usize;
+        let u = env.bt.rt(self.squads[i].unit);
+        if self.squads[i].arrows <= 0 {
+            return;
+        }
+        let from = self.men[m].pos;
+        let tg = self.men[m].target;
+        let bombard = self.wall.as_ref().and_then(|w| w.bombard);
+        let (aim, vel, wall) = if tg != NONE {
+            let t = &self.men[tg as usize];
+            (t.pos, t.vel, false)
+        } else if let Some(p) = bombard {
+            (p, P::default(), true)
+        } else {
+            return;
+        };
+        self.squads[i].arrows -= 1;
+        if self.squads[i].arrows == 0 {
+            self.note(i, RtNote::NoArrows);
+        }
+        let n = rng.range(u.shots.0, u.shots.1);
+        for _ in 0..n {
+            let fly = |to: P| (from.dist(to) / PX) as u64 * 1000 / u.shot_speed as u64;
+            // упреждение: куда цель дойдёт за время полёта
+            let t = fly(aim) as i64;
+            let mut to = aim + P::new(vel.x * t / TICK_MS as i64, vel.y * t / TICK_MS as i64);
+            let d = u.dispersion.max(0) as u64;
+            let mut r = || (rng.below(2 * d + 1) as i64 - d as i64) * PX;
+            to = to + P::new(r(), r());
+            self.shots.push(Shot {
+                from,
+                to,
+                t0: now,
+                land: now + fly(to).max(TICK_MS),
+                by: i as u16,
+                kind: u.projectile,
+                wall,
+            });
+        }
+    }
+
+    fn land_shots(&mut self, env: &RtEnv, now: u64, rng: &mut SimRng) {
+        if self.shots.iter().all(|s| s.land > now) {
+            return;
+        }
+        let (due, fly): (Vec<Shot>, Vec<Shot>) = std::mem::take(&mut self.shots)
+            .into_iter()
+            .partition(|s| s.land <= now);
+        self.shots = fly;
+        let grid = Grid::build(self.size, &self.men);
+        for s in due.iter().filter(|s| !s.wall) {
+            let u = env.bt.rt(self.squads[s.by as usize].unit);
+            let r = u.shot_radius * PX;
+            let mut hit: Vec<(i64, u32)> = Vec::new();
+            grid.near(s.to, |j| {
+                let m = &self.men[j as usize];
+                let d = m.pos.dist(s.to);
+                if d <= r && m.alive() && !self.squads[m.squad as usize].tower {
+                    hit.push((d, j));
+                }
+            });
+            hit.sort_unstable();
+            // стрела — в ближайшего (и в своего), камень — во всех под ударом
+            if s.kind != Projectile::Stone {
+                hit.truncate(1);
+            }
+            for (_, j) in hit {
+                let c = self.ranged_chance(env, s.by as usize, j as usize);
+                self.wound(env, j as usize, c, s.by, now, rng);
+            }
+        }
+    }
+
+    // --- отряд: выносливость, мораль ------------------------------------------------------------
+
+    fn squad_upkeep(&mut self, env: &RtEnv, i: usize, now: u64, rng: &mut SimRng) {
+        let s = &self.squads[i];
+        if !s.status.on_field() || s.tower {
+            return;
+        }
+        let u = env.bt.rt(s.unit);
+        // выносливость (`x:6a09f0`)
+        if u.hp == 0 {
+            let moved = now.saturating_sub(s.moved_ms) <= TICK_MS && s.moved_ms > 0;
+            let contact = s.contact_ms > 0 && now.saturating_sub(s.contact_ms) <= 1000;
+            let d = match s.gait {
+                GAIT_CHARGE if moved || contact => -8,
+                GAIT_RUN | GAIT_RETREAT if moved => -5,
+                _ if contact => -2,
+                _ if s.status == Status::Fighting => -1,
+                _ if moved => 1,
+                _ => 2,
+            };
+            let s = &mut self.squads[i];
+            let before = s.stamina;
+            s.stamina = (s.stamina + d).clamp(0, STAMINA);
+            if s.gait == GAIT_RUN || s.gait == GAIT_CHARGE {
+                s.run_ms = now;
+            }
+            if s.gait == GAIT_CHARGE {
+                if s.charge > 0 {
+                    s.charge -= 8;
+                    if s.charge <= 0 {
+                        s.charge = 0;
+                        s.gait = GAIT_WALK;
+                    }
+                } else if contact && s.contact_ms >= s.charge_ms {
+                    // контакт: запас натиска — сколько разбега потрачено
+                    if s.stamina > STAMINA / 2 {
+                        s.charge = (STAMINA - s.stamina).max(1);
+                        self.note(i, RtNote::Clash);
+                    } else {
+                        s.gait = GAIT_RUN;
+                    }
+                } else if !moved && now.saturating_sub(s.moved_ms.max(s.charge_ms)) >= 500 {
+                    s.gait = GAIT_WALK;
+                    self.note(i, RtNote::ChargeFailed);
+                }
+            }
+            let s = &mut self.squads[i];
+            if s.stamina == 0 && before > 0 && s.gait != GAIT_RETREAT {
+                s.gait = GAIT_WALK;
+                self.note(i, RtNote::Exhausted);
+            }
+        }
+        // мораль и решения — раз в секунду, у каждого отряда свой тик
+        if (self.tick + i as u64).is_multiple_of(10) {
+            self.squad_morale(env, i, now, rng);
+        }
+    }
+
+    /// Мораль отряда сейчас (`x:691650`): постоянная часть, потери за 30 с, перевес, события `range`, бег.
+    pub fn morale_of(&self, bt: &BattleTables, i: usize, now: u64) -> i64 {
+        let s = &self.squads[i];
+        let mut m = s.ctx.morale;
+        let l = bt.ev(MoraleKind::Loses);
+        let lost = s.losses.iter().filter(|&&t| t + l.time_ms > now).count() as i64;
+        m += l.clamp(l.max * lost / s.n0.max(1) as i64);
+        // перевес сил: линейно, втрое больше — край ±2
+        let (mut mine, mut theirs) = (0i64, 0i64);
+        for x in &self.squads {
+            if x.status.active() && !x.engine && !x.tower {
+                if x.side == s.side {
+                    mine += x.alive as i64;
+                } else {
+                    theirs += x.alive as i64;
+                }
+            }
+        }
+        if mine > 0 && theirs > 0 {
+            let o = bt.ev(MoraleKind::Outnumber);
+            let (pct, edge) = if mine >= theirs {
+                (mine * 100 / theirs, o.max)
+            } else {
+                (theirs * 100 / mine, o.min)
+            };
+            m += edge * (pct.min(300) - 100) / 200;
+        }
+        let r = bt.ev(MoraleKind::Running);
+        if s.run_ms > 0 && s.run_ms + r.time_ms > now {
+            m += r.value();
+        }
+        for k in [
+            MoraleKind::RetreatFriend,
+            MoraleKind::RetreatEnemy,
+            MoraleKind::SurrenderFriend,
+            MoraleKind::SurrenderEnemy,
+        ] {
+            let sum: i64 = s
+                .mods
+                .iter()
+                .filter(|x| x.0 == k && x.2 > now)
+                .map(|x| x.1)
+                .sum();
+            m += bt.ev(k).capped(sum);
+        }
+        m
+    }
+
+    fn squad_morale(&mut self, env: &RtEnv, i: usize, now: u64, rng: &mut SimRng) {
+        let bt = env.bt;
+        let keep = bt.ev(MoraleKind::Loses).time_ms;
+        let s = &mut self.squads[i];
+        s.losses.retain(|&t| t + keep > now);
+        s.mods.retain(|m| m.2 > now);
+        let m = self.morale_of(bt, i, now);
+        let lv = bt.levels;
+        let s = &mut self.squads[i];
+        s.morale = m;
+        if s.engine || !s.status.active() {
+            return;
+        }
+        // Regroup
+        if m <= 5 || s.stamina <= 100 {
+            s.regroup = true;
+        } else if s.stamina >= STAMINA {
+            s.regroup = false;
+        }
+        if m <= lv.surrender && self.surrenders(i, now, rng) {
+            self.surrender(bt, i, now);
+            return;
+        }
+        let s = &self.squads[i];
+        let recent = s
+            .losses
+            .last()
+            .is_some_and(|&t| now.saturating_sub(t) < 2000);
+        let again = s.status != Status::Retreating;
+        if m <= lv.retreat && !s.stand && again && (recent || s.contact_ms + 5000 > now) {
+            self.retreat(bt, i, now);
+        }
+    }
+
+    /// Сдаётся ли отряд при морали ≤ 0: обычный — да, маршал — по броску `x:696380` (раз в 30 с).
+    fn surrenders(&mut self, i: usize, now: u64, rng: &mut SimRng) -> bool {
+        let s = &self.squads[i];
+        if !s.guard {
+            return true;
+        }
+        if s.surrender_ms > now {
+            return false;
+        }
+        let (mut mine, mut theirs) = (0, 0);
+        let mut sides = [false; 4];
+        for x in &self.squads {
+            if !x.targetable() || x.pos.dist(s.pos) > 1000 * PX {
+                continue;
+            }
+            if x.side == s.side {
+                mine += x.alive;
+            } else {
+                theirs += x.alive;
+                sides[quarter(x.pos - s.pos, s.face) as usize] = true;
+            }
+        }
+        let mut pct = 10;
+        if theirs >= mine * 2 {
+            pct += 20;
+        }
+        if sides.iter().filter(|x| **x).count() >= 3 {
+            pct += 30;
+        }
+        pct -= if s.king {
+            30
+        } else if s.prince {
+            10
+        } else {
+            0
+        };
+        self.squads[i].surrender_ms = now + 30_000;
+        rng.chance_pct(pct)
+    }
+
+    fn surrender(&mut self, bt: &BattleTables, i: usize, now: u64) {
+        self.squads[i].status = Status::Surrendered;
+        self.squads[i].order = Order::None;
+        self.squads[i].enemy = None;
+        for m in self.men_of(i) {
+            if self.men[m].alive() {
+                self.men[m].act = Act::Stand;
+                self.men[m].hit = 0;
+                self.men[m].vel = P::default();
+                self.men[m].t0 = now;
+            }
+        }
+        self.note(i, RtNote::Surrender);
+        self.broadcast(
+            bt,
+            i,
+            MoraleKind::SurrenderFriend,
+            MoraleKind::SurrenderEnemy,
+            now,
+        );
+    }
+
+    /// Событие `range`: своим и врагам в 1000 px.
+    fn broadcast(
+        &mut self,
+        bt: &BattleTables,
+        i: usize,
+        friend: MoraleKind,
+        enemy: MoraleKind,
+        now: u64,
+    ) {
+        let (pos, side) = (self.squads[i].pos, self.squads[i].side);
+        let r = bt.nearby_range * PX;
+        for (j, x) in self.squads.iter_mut().enumerate() {
+            if j == i || !x.status.active() {
+                continue;
+            }
+            let d = x.pos - pos;
+            if d.x.abs().max(d.y.abs()) > r {
+                continue;
+            }
+            let k = if x.side == side { friend } else { enemy };
+            let e = bt.ev(k);
+            x.mods.push((k, e.value(), now + e.time_ms));
+        }
+    }
+
+    /// Временный отход (`x:69bdd0`): от врагов вокруг на 1000 px. Врагов рядом нет — отхода нет.
+    fn retreat(&mut self, bt: &BattleTables, i: usize, now: u64) {
+        let s = &self.squads[i];
+        let r = bt.nearby_range * PX;
+        let mut away = P::default();
+        for x in &self.squads {
+            if x.side != s.side && x.targetable() && x.pos.dist(s.pos) <= r {
+                away = away + (s.pos - x.pos).unit().unwrap_or(P::default() - s.face);
+            }
+        }
+        let Some(dir) = away.unit() else { return };
+        let to = self.clamp(s.pos + dir.along(r));
+        let s = &mut self.squads[i];
+        s.away = to;
+        s.status = Status::Retreating;
+        s.gait = GAIT_RETREAT;
+        s.order = Order::None;
+        s.enemy = None;
+        s.detour = None;
+        s.charge = 0;
+        self.note(i, RtNote::Retreat);
+        self.broadcast(
+            bt,
+            i,
+            MoraleKind::RetreatFriend,
+            MoraleKind::RetreatEnemy,
+            now,
+        );
+    }
+
+    // --- отряд: враг и ход центра --------------------------------------------------------------
+
+    /// Просвет между отрядами: расстояние центров без их «радиусов».
+    pub fn gap(&self, a: usize, b: usize) -> i64 {
+        let (x, y) = (&self.squads[a], &self.squads[b]);
+        (x.pos.dist(y.pos) - x.radius() - y.radius()).max(0)
+    }
+
+    fn nearest_enemy(&self, i: usize, range: i64) -> Option<usize> {
+        (0..self.squads.len())
+            .filter(|&j| self.squads[j].side != self.squads[i].side && self.squads[j].targetable())
+            .filter(|&j| self.squads[j].status != Status::Fleeing)
+            .map(|j| (self.gap(i, j), j))
+            .filter(|&(d, j)| d <= range && !self.walled_off(i, j))
+            .min()
+            .map(|(_, j)| j)
+    }
+
+    /// Между отрядами стена без прохода.
+    fn walled_off(&self, i: usize, j: usize) -> bool {
+        let Some(w) = &self.wall else { return false };
+        let (a, b) = (self.squads[i].pos, self.squads[j].pos);
+        (a.x < w.x) != (b.x < w.x) && w.openings.is_empty()
+    }
+
+    /// Цель стрелков: приказанная в дальности, иначе ближайшая между min и max.
+    fn shoot_target(&self, bt: &BattleTables, i: usize) -> Option<usize> {
+        let s = &self.squads[i];
+        let u = bt.rt(s.unit);
+        let (lo, hi) = (u.min_range * PX, u.max_range * PX);
+        let ok = |j: usize| {
+            let x = &self.squads[j];
+            let d = x.pos.dist(s.pos);
+            x.side != s.side && x.targetable() && x.status != Status::Fleeing && d >= lo && d <= hi
+        };
+        if let Order::Attack { squad } = s.order
+            && ok(squad as usize)
+        {
+            return Some(squad as usize);
+        }
+        (0..self.squads.len())
+            .filter(|&j| ok(j))
+            .min_by_key(|&j| (self.squads[j].pos.dist(s.pos), j))
+    }
+
+    fn squad_think(&mut self, env: &RtEnv, i: usize, now: u64, rng: &mut SimRng) {
+        let bt = env.bt;
+        let s = &self.squads[i];
+        if !s.status.on_field() || s.alive == 0 {
+            return;
+        }
+        let u = bt.rt(s.unit);
+        if u.ranged {
+            self.volley(env, i, now, rng);
+        }
+        if self.squads[i].tower {
+            return;
+        }
+        match self.squads[i].status {
+            Status::Fleeing => {
+                let to = self.squads[i].away;
+                self.advance(bt, i, to, now, true);
+                return;
+            }
+            Status::Retreating => {
+                let to = self.squads[i].away;
+                if self.advance(bt, i, to, now, true) {
+                    let m = self.morale_of(bt, i, now);
+                    let s = &self.squads[i];
+                    let recent = s
+                        .losses
+                        .last()
+                        .is_some_and(|&t| now.saturating_sub(t) < 2000);
+                    if m <= bt.levels.retreat && recent && !s.stand {
+                        self.retreat(bt, i, now);
+                    }
+                    let s = &mut self.squads[i];
+                    if s.pos.dist(s.away) <= PX {
+                        s.status = Status::Idle;
+                        s.gait = GAIT_WALK;
+                        s.home = s.pos;
+                        self.note(i, RtNote::FallBack);
+                        // разворот к врагу
+                        if let Some(j) = self.nearest_enemy(i, 2000 * PX)
+                            && let Some(f) = (self.squads[j].pos - self.squads[i].pos).unit()
+                        {
+                            self.squads[i].home_face = f;
+                            self.turn(bt, i, f);
+                        }
+                        self.reform(bt, i);
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+        // приказ
+        match self.squads[i].order {
+            Order::Move { to, face } => {
+                self.squads[i].status = Status::Moving;
+                if self.advance(bt, i, to, now, false) {
+                    let s = &mut self.squads[i];
+                    s.order = Order::None;
+                    s.status = Status::Idle;
+                    s.gait = GAIT_WALK;
+                    s.next_think = now + 1000;
+                    self.turn(bt, i, face);
+                    self.reform(bt, i);
+                }
+            }
+            Order::Attack { squad } => {
+                let t = &self.squads[squad as usize];
+                if !t.targetable() || t.status == Status::Fleeing {
+                    self.order_halt(i);
+                    self.reform(bt, i);
+                    return;
+                }
+                self.squads[i].enemy = Some(squad);
+                self.engage(bt, i, squad as usize, now);
+            }
+            Order::None => self.idle(bt, i, now),
+        }
+    }
+
+    /// `sq_idle`: ближайший враг в радиусе — в бой; врага нет — на своё место.
+    fn idle(&mut self, bt: &BattleTables, i: usize, now: u64) {
+        let u = bt.rt(self.squads[i].unit);
+        if u.siege {
+            self.squads[i].status = Status::Idle;
+            return;
+        }
+        let s = &self.squads[i];
+        let range = if s.stand || now < 10_000 && !s.player {
+            16
+        } else if s.player {
+            100
+        } else {
+            300
+        } * PX;
+        let leash = range + 200 * PX;
+        if now >= s.next_think {
+            self.squads[i].next_think = now + 1000;
+            let cur = self.squads[i].enemy.map(|e| e as usize).filter(|&e| {
+                self.squads[e].targetable()
+                    && self.squads[e].status != Status::Fleeing
+                    && self.gap(i, e) <= leash
+                    && self.squads[i].pos.dist(self.squads[i].home) <= 600 * PX
+            });
+            // стрелки со стрелами стоят и бьют залпами: врукопашную — только вплотную
+            let shoots = u.ranged && self.squads[i].arrows > 0 && !self.squads[i].hold;
+            let r = if shoots { 16 * PX } else { range };
+            let e = cur.or_else(|| self.nearest_enemy(i, r));
+            self.squads[i].enemy = e.map(|e| e as u16);
+        }
+        if let Some(e) = self.squads[i].enemy {
+            if self.squads[i].stand {
+                // держит место: бойцы бьют сами
+                self.squads[i].status = Status::Fighting;
+            } else {
+                self.engage(bt, i, e as usize, now);
+            }
+            return;
+        }
+        let (home, face) = (self.squads[i].home, self.squads[i].home_face);
+        if !self.squads[i].stand && self.squads[i].pos.dist(home) > 24 * PX {
+            self.squads[i].status = Status::Moving;
+            self.squads[i].gait = GAIT_WALK;
+            if self.advance(bt, i, home, now, false) {
+                self.turn(bt, i, face);
+                self.reform(bt, i);
+            }
+        } else if self.squads[i].status != Status::Idle {
+            self.squads[i].status = Status::Idle;
+            self.squads[i].gait = GAIT_WALK;
+            self.turn(bt, i, face);
+            self.reform(bt, i);
+        }
+    }
+
+    /// `sq_fight`: сблизиться и биться. Стрелки со стрелами встают на дальности.
+    fn engage(&mut self, bt: &BattleTables, i: usize, e: usize, now: u64) {
+        let u = bt.rt(self.squads[i].unit);
+        let d = self.squads[e].pos.dist(self.squads[i].pos);
+        if u.ranged && self.squads[i].arrows > 0 && !self.squads[i].hold {
+            if d <= u.max_range * PX - 24 * PX {
+                self.squads[i].status = if d < REACH + self.squads[i].radius() {
+                    Status::Fighting
+                } else {
+                    Status::Engaging
+                };
+                self.squads[i].gait = GAIT_WALK;
+                if let Some(f) = (self.squads[e].pos - self.squads[i].pos).unit() {
+                    self.turn(bt, i, f);
+                }
+                return;
+            }
+        } else if u.siege {
+            return;
+        }
+        if let Some(p) = self.squads[i].detour {
+            self.squads[i].status = Status::Engaging;
+            if self.advance(bt, i, p, now, false) || d < 300 * PX {
+                self.squads[i].detour = None;
+            }
+            return;
+        }
+        let contact = {
+            let s = &self.squads[i];
+            s.contact_ms > 0 && now.saturating_sub(s.contact_ms) <= 1000
+        };
+        self.squads[i].status = if contact || d <= 16 * PX {
+            Status::Fighting
+        } else {
+            Status::Engaging
+        };
+        // своей полосой: отряды, идущие на одного врага, не ложатся друг на друга
+        let to = self.lane(i, e);
+        if self.squads[i].pos.dist(to) > 16 * PX {
+            self.advance(bt, i, to, now, false);
+        }
+    }
+
+    /// Точка у врага `e` против нынешней полосы отряда `i`: вбок не дальше половины радиуса врага.
+    fn lane(&self, i: usize, e: usize) -> P {
+        let t = &self.squads[e];
+        let r = t.face.right();
+        let half = t.radius() / 2;
+        let off = (self.squads[i].pos - t.pos).dot(r) / DIR;
+        t.pos + r.along(off.clamp(-half, half))
+    }
+
+    /// Шаг центра к точке. `true` — дошёл. Центр ждёт бойцов, если они отстали в среднем больше чем на два
+    /// шага строя (в схватке их держат удары), — кроме отхода и бегства.
+    fn advance(&mut self, bt: &BattleTables, i: usize, to: P, now: u64, flight: bool) -> bool {
+        let u = bt.rt(self.squads[i].unit);
+        let s = &self.squads[i];
+        if !flight && self.lag(i) > 2 * s.spacing as i64 * PX {
+            return false;
+        }
+        let mut v = match s.gait {
+            GAIT_WALK => u.walk,
+            GAIT_RUN | GAIT_CHARGE => u.run,
+            _ => u.charge,
+        };
+        if self.in_water(s.pos) {
+            v = v.min(WATER_SPEED);
+        }
+        let (way, end) = self.route(s.pos, to, u.mounted || u.siege, i as u64);
+        // стена без прохода: к воротам — рубить их
+        let Some(way) = way.or_else(|| {
+            let w = self.wall.as_ref()?;
+            let side = if s.pos.x < w.x { -1 } else { 1 };
+            let y = hash2(i as u32, 11) as i64 % 241 - 120;
+            Some(P::new(w.x + side * 120 * PX, self.size.y / 2 + y * PX))
+        }) else {
+            return false;
+        };
+        let step = v * PX * TICK_MS as i64 / 1000;
+        let d = way - s.pos;
+        let l = d.norm();
+        if l > 0 {
+            let dir = d.unit().unwrap_or(s.face);
+            // лицом по ходу: поворот не больше 45° за тик
+            let want = dir8(dir);
+            let cur = dir8(s.face);
+            let face = if want == cur {
+                dir
+            } else {
+                dir_of8(turn8(cur, want))
+            };
+            let s = &mut self.squads[i];
+            s.pos = if l <= step {
+                way
+            } else {
+                s.pos + dir.along(step)
+            };
+            s.moved_ms = now;
+            if l > 4 * PX {
+                self.turn(bt, i, face);
+            }
+        }
+        end && l <= step
+    }
+
+    /// Среднее отставание бойцов от мест.
+    fn lag(&self, i: usize) -> i64 {
+        let s = &self.squads[i];
+        let sum: i64 = self
+            .men_of(i)
+            .filter(|&m| self.men[m].alive())
+            .map(|m| self.men[m].pos.dist(s.slot_pos(self.men[m].slot as usize)))
+            .sum();
+        sum / s.alive.max(1) as i64
+    }
+
+    pub fn in_water(&self, p: P) -> bool {
+        self.river.is_some_and(|(a, b)| p.y >= a && p.y <= b)
+    }
+
+    /// Ближайшая точка пути: через стену — проходом. Второе — точка конечная. `None` — прохода нет.
+    fn route(&self, from: P, to: P, heavy: bool, salt: u64) -> (Option<P>, bool) {
+        let Some(w) = &self.wall else {
+            return (Some(to), true);
+        };
+        if (from.x < w.x) == (to.x < w.x) {
+            return (Some(to), true);
+        }
+        let near = |o: &&Opening| {
+            let p = P::new(w.x, o.y);
+            from.dist(p) + to.dist(p)
+        };
+        let Some(o) = w
+            .openings
+            .iter()
+            .filter(|o| !heavy || o.kind != OpeningKind::Ladder)
+            .min_by_key(near)
+        else {
+            return (None, false);
+        };
+        // свой след в проходе, чтобы не толкаться
+        let y = o.y + (hash2(salt as u32, 7) as i64 % (2 * o.half + 1)) - o.half;
+        let side = if from.x < w.x { -1 } else { 1 };
+        let gate = P::new(w.x + side * 24 * PX, y);
+        if (from.y - o.y).abs() > o.half + 8 * PX || (from.x - w.x).abs() > 60 * PX {
+            (Some(gate), false)
+        } else {
+            (Some(P::new(w.x - side * 24 * PX, y)), false)
+        }
+    }
+
+    /// Праздные свои отряды ближе 100 px расходятся (`x:69e8f0`).
+    fn spread_idle(&mut self, now: u64) {
+        let idle = |s: &RtSquad| {
+            s.status == Status::Idle
+                && s.order == Order::None
+                && s.enemy.is_none()
+                && !s.tower
+                && !s.stand
+                && now > 1000
+        };
+        for i in 0..self.squads.len() {
+            for j in i + 1..self.squads.len() {
+                let (a, b) = (&self.squads[i], &self.squads[j]);
+                if a.side != b.side || !idle(a) || !idle(b) || a.home.dist(b.home) >= 60 * PX {
+                    continue;
+                }
+                let dir = (b.home - a.home).unit().unwrap_or_else(|| a.face.right());
+                let p = self.clamp(b.home + dir.along(40 * PX));
+                self.squads[j].home = p;
+            }
+        }
+    }
+
+    // --- залп -----------------------------------------------------------------------------------
+
+    fn volley(&mut self, env: &RtEnv, i: usize, now: u64, rng: &mut SimRng) {
+        let s = &self.squads[i];
+        let u = env.bt.rt(s.unit);
+        if now < s.next_volley
+            || s.arrows <= 0
+            || s.hold
+            || matches!(s.status, Status::Retreating | Status::Fleeing)
+            || (s.moved_ms > 0 && now.saturating_sub(s.moved_ms) < 300)
+        {
+            return;
+        }
+        let bombard = s.engine
+            && u.projectile == Projectile::Stone
+            && self.wall.as_ref().is_some_and(|w| w.bombard.is_some());
+        let target = if bombard {
+            None
+        } else {
+            match self.shoot_target(env.bt, i) {
+                Some(t) => Some(t),
+                None => return,
+            }
+        };
+        let (lo, hi) = (u.min_range * PX, u.max_range * PX);
+        let foes: Vec<usize> = target.map_or(Vec::new(), |t| {
+            self.men_of(t)
+                .filter(|&m| self.men[m].alive() && !self.shielded(m))
+                .collect()
+        });
+        let mut shot = false;
+        for m in self.men_of(i) {
+            if !self.men[m].alive() || self.men[m].busy(now) {
+                continue;
+            }
+            let from = self.men[m].pos;
+            let mut tg = NONE;
+            if !bombard {
+                let mut best = i64::MAX;
+                let mut ties = 0;
+                for &f in &foes {
+                    let d = self.men[f].pos.dist(from);
+                    if d < lo || d > hi {
+                        continue;
+                    }
+                    let q = (d / PX).pow(2) / 2500;
+                    if q < best {
+                        (best, ties, tg) = (q, 1, f as u32);
+                    } else if q == best {
+                        ties += 1;
+                        if rng.below(ties) == 0 {
+                            tg = f as u32;
+                        }
+                    }
+                }
+                if tg == NONE {
+                    continue;
+                }
+            }
+            let aim = if tg == NONE {
+                self.wall.as_ref().and_then(|w| w.bombard).unwrap_or(from)
+            } else {
+                self.men[tg as usize].pos
+            };
+            let x = &mut self.men[m];
+            x.act = Act::Shoot;
+            x.t0 = now;
+            x.hit = now + u.shoot.hit.max(1);
+            x.until = now + u.shoot.ms;
+            x.target = tg;
+            x.face = dir8(aim - from);
+            x.vel = P::default();
+            shot = true;
+        }
+        if shot {
+            self.squads[i].next_volley = now + FIRE_MS.max(u.shoot.ms);
+            self.note(i, RtNote::Volley);
+        }
+    }
+
+    /// Маршала не бьют, пока с ним есть гвардия (`CanAttack`).
+    fn shielded(&self, m: usize) -> bool {
+        self.men[m].marshal && self.squads[self.men[m].squad as usize].alive > 1
+    }
+
+    // --- боец -----------------------------------------------------------------------------------
+
+    fn men_step(&mut self, env: &RtEnv, now: u64, rng: &mut SimRng) {
+        let grid = Grid::build(self.size, &self.men);
+        for m in 0..self.men.len() {
+            if !self.men[m].alive() || self.men[m].busy(now) {
+                continue;
+            }
+            let i = self.men[m].squad as usize;
+            let s = &self.squads[i];
+            if !s.status.on_field() || s.tower {
+                self.men[m].set(Act::Stand, now);
+                continue;
+            }
+            let u = env.bt.rt(s.unit);
+            let running = matches!(s.status, Status::Retreating | Status::Fleeing);
+            let melee = env.bt.unit(s.unit);
+            let can = !running && !u.siege && !melee.machine;
+            let foe = can.then(|| self.man_enemy(m, &grid, now)).flatten();
+            let slot = s.slot_pos(self.men[m].slot as usize);
+            let reach = if u.ranged { REACH_RANGED } else { REACH };
+            if let Some(f) = foe {
+                let fp = self.men[f as usize].pos;
+                let d = fp.dist(self.men[m].pos);
+                if d <= reach {
+                    self.begin_strike(u, m, f, now, rng);
+                    continue;
+                }
+                self.man_move(env, m, fp, u.run, now, &grid);
+                continue;
+            }
+            // бежавший дошёл до края — ушёл с поля
+            if s.status == Status::Fleeing
+                && (self.at_edge(self.men[m].pos)
+                    || s.pos.dist(s.away) <= PX && slot.dist(self.men[m].pos) <= 2 * PX)
+            {
+                self.man_gone(m);
+                continue;
+            }
+            let v = if running || s.form >= FORM_FREE {
+                let (a, b) = (u.run.min(u.charge), u.run.max(u.charge));
+                a + (hash2(m as u32, 3) as i64) % (b - a + 1)
+            } else if s.gait == GAIT_WALK {
+                u.run
+            } else {
+                u.charge
+            };
+            if slot.dist(self.men[m].pos) > 2 * PX {
+                self.man_move(env, m, slot, v, now, &grid);
+            } else {
+                let want = dir8(self.squads[i].face);
+                let x = &mut self.men[m];
+                x.vel = P::default();
+                x.face = turn8(x.face, want);
+                x.set(Act::Stand, now);
+            }
+        }
+    }
+
+    fn at_edge(&self, p: P) -> bool {
+        let e = 40 * PX;
+        p.x <= e || p.y <= e || p.x >= self.size.x - e || p.y >= self.size.y - e
+    }
+
+    fn man_gone(&mut self, m: usize) {
+        self.men[m].act = Act::Gone;
+        let i = self.men[m].squad as usize;
+        if self.men_of(i).all(|k| !self.men[k].alive()) {
+            self.squads[i].status = Status::Gone;
+        }
+    }
+
+    /// Враг бойца (`x:6bd380`): ближайший в 32 + ¾ шага строя; далеко от места и отряд шёл — лишь из
+    /// отряда-цели.
+    fn man_enemy(&self, m: usize, grid: &Grid, now: u64) -> Option<u32> {
+        let me = &self.men[m];
+        let s = &self.squads[me.squad as usize];
+        let r = 32 * PX + s.spacing as i64 * PX * 3 / 4;
+        let away = me.pos.dist(s.slot_pos(me.slot as usize)) > s.spacing as i64 * PX
+            && now.saturating_sub(s.moved_ms) < 500
+            && s.enemy.is_some();
+        let mut best: Option<(i64, u32)> = None;
+        grid.near(me.pos, |j| {
+            let x = &self.men[j as usize];
+            let t = &self.squads[x.squad as usize];
+            if t.side == s.side || !t.targetable() || !x.alive() || self.shielded(j as usize) {
+                return;
+            }
+            if away && s.enemy != Some(x.squad) {
+                return;
+            }
+            if let Some(w) = &self.wall
+                && (x.pos.x < w.x) != (me.pos.x < w.x)
+                && !w
+                    .openings
+                    .iter()
+                    .any(|o| (me.pos.y - o.y).abs() <= o.half + 8 * PX)
+            {
+                return;
+            }
+            let d = x.pos.dist(me.pos);
+            if d <= r && best.is_none_or(|b| (d, j) < b) {
+                best = Some((d, j));
+            }
+        });
+        if let Some(b) = best {
+            return Some(b.1);
+        }
+        // передний ряд (у клина — и края) идёт в отряд-цель, когда отряды сошлись (`x:623820`, `6940c0`)
+        let e = s.enemy? as usize;
+        if !self.front(m) || s.stand || !self.squads[e].targetable() {
+            return None;
+        }
+        if s.pos.dist(self.squads[e].pos) > 32 * PX + s.radius() {
+            return None;
+        }
+        self.men_of(e)
+            .filter(|&j| self.men[j].alive() && !self.shielded(j))
+            .map(|j| (self.men[j].pos.dist(me.pos), j as u32))
+            .min()
+            .map(|b| b.1)
+    }
+
+    /// Боец на краю строя, который первым встречает врага: ряд 0, у клина — ещё и концы рядов. Остаток
+    /// отряда (до 10) дерётся весь: иначе колонна в одного бойца билась бы по очереди.
+    fn front(&self, m: usize) -> bool {
+        let me = &self.men[m];
+        let s = &self.squads[me.squad as usize];
+        if s.alive <= 10 {
+            return true;
+        }
+        let mut k = me.slot as usize;
+        for (r, c) in form_rows(s.form, s.slots.len()).into_iter().enumerate() {
+            if k < c {
+                return r == 0 || s.form == FORM_WEDGE && k + 2 >= c;
+            }
+            k -= c;
+        }
+        false
+    }
+
+    fn begin_strike(&mut self, u: &RtUnit, m: usize, f: u32, now: u64, rng: &mut SimRng) {
+        let var = rng.below(u.fights.len() as u64) as usize;
+        let a = u.fights[var];
+        let jitter = rng.below(21);
+        let to = self.men[f as usize].pos;
+        let (i, fi) = (self.men[m].squad, self.men[f as usize].squad);
+        let x = &mut self.men[m];
+        x.act = Act::Fight;
+        x.var = var as u8;
+        x.t0 = now;
+        x.hit = (now + a.hit + jitter).saturating_sub(10).max(now + 1);
+        x.until = now + a.ms.max(TICK_MS);
+        x.target = f;
+        x.face = dir8(to - x.pos);
+        x.vel = P::default();
+        self.squads[i as usize].contact_ms = now;
+        if self.squads[i as usize].enemy.is_none() && self.squads[i as usize].order == Order::None {
+            self.squads[i as usize].enemy = Some(fi);
+        }
+    }
+
+    /// Шаг бойца к точке: поворот 45° за тик, столкновения (`x:622c10`…).
+    fn man_move(&mut self, env: &RtEnv, m: usize, to: P, v: i64, now: u64, grid: &Grid) {
+        let me = &self.men[m];
+        let i = me.squad as usize;
+        let u = env.bt.rt(self.squads[i].unit);
+        let v = if self.in_water(me.pos) {
+            v.min(WATER_SPEED)
+        } else {
+            v
+        };
+        let (way, _) = self.route(me.pos, to, u.mounted || u.siege, m as u64);
+        let Some(way) = way else {
+            self.men[m].vel = P::default();
+            self.men[m].set(Act::Stand, now);
+            return;
+        };
+        let d = way - me.pos;
+        let l = d.norm();
+        let Some(dir) = d.unit() else { return };
+        let full = v * PX * TICK_MS as i64 / 1000;
+        let mut step = if l <= full { d } else { dir.along(full) };
+        match self.collide(env, m, me.pos + step, grid, now) {
+            Hit::Free => {}
+            Hit::Own => {
+                // свой: обойти сбоку
+                let k = if hash2(m as u32, (now / 500) as u32) & 1 == 0 {
+                    2
+                } else {
+                    -2
+                };
+                step = dir.turned(k).along(full.min(l));
+                if !matches!(
+                    self.collide(env, m, self.men[m].pos + step, grid, now),
+                    Hit::Free
+                ) {
+                    self.wait(m, now, 200);
+                    return;
+                }
+            }
+            Hit::Push(j) => {
+                // другого отодвинуть до радиуса
+                let p = self.men[m].pos + step;
+                let other = &self.men[j as usize];
+                let r = self.body(env, i, other.squad as usize) + PX;
+                let out = (other.pos - p).unit().unwrap_or(dir.right());
+                let q = p + out.along(r);
+                self.men[j as usize].pos = self.keep_side(other.pos, self.clamp(q));
+            }
+            Hit::Stop => {
+                self.wait(m, now, 500);
+                return;
+            }
+        }
+        let p = self.clamp_field(self.men[m].pos + step);
+        let x = &mut self.men[m];
+        x.vel = p - x.pos;
+        x.pos = p;
+        x.face = turn8(x.face, dir8(step));
+        let speed = step.norm() * 1000 / (PX * TICK_MS as i64);
+        let s = &self.squads[i];
+        let act = if s.gait == GAIT_CHARGE && speed > u.walk * 5 / 4 {
+            Act::Charge
+        } else if speed > u.walk * 5 / 4 {
+            Act::Run
+        } else {
+            Act::Walk
+        };
+        self.men[m].set(act, now);
+    }
+
+    fn clamp_field(&self, p: P) -> P {
+        P::new(p.x.clamp(0, self.size.x), p.y.clamp(0, self.size.y))
+    }
+
+    /// Толчок не переносит через стену.
+    fn keep_side(&self, from: P, to: P) -> P {
+        match &self.wall {
+            Some(w) if (from.x < w.x) != (to.x < w.x) => from,
+            _ => to,
+        }
+    }
+
+    fn wait(&mut self, m: usize, now: u64, ms: u64) {
+        let x = &mut self.men[m];
+        x.vel = P::default();
+        x.act = Act::Hold;
+        x.t0 = now;
+        x.until = now + ms;
+    }
+
+    fn body(&self, env: &RtEnv, i: usize, j: usize) -> i64 {
+        let big = |k: usize| {
+            let u = env.bt.rt(self.squads[k].unit);
+            u.mounted || u.siege
+        };
+        if self.squads[i].side == self.squads[j].side && (big(i) || big(j)) {
+            BODY_BIG
+        } else {
+            BODY
+        }
+    }
+
+    fn collide(&self, env: &RtEnv, m: usize, p: P, grid: &Grid, now: u64) -> Hit {
+        let me = &self.men[m];
+        let i = me.squad as usize;
+        let s = &self.squads[i];
+        let mut res = Hit::Free;
+        if s.status == Status::Fleeing || s.status == Status::Retreating {
+            return res;
+        }
+        let mut best = i64::MAX;
+        grid.near(me.pos, |j| {
+            if j as usize == m {
+                return;
+            }
+            let x = &self.men[j as usize];
+            let k = x.squad as usize;
+            let t = &self.squads[k];
+            if !x.alive() || !t.status.active() || t.tower {
+                return;
+            }
+            let (was, d) = (x.pos.dist(me.pos), x.pos.dist(p));
+            // считается лишь сближение
+            if d >= was || d >= best {
+                return;
+            }
+            let hit = if k == i {
+                if d < BODY_OWN { Hit::Own } else { return }
+            } else {
+                if d >= self.body(env, i, k) {
+                    return;
+                }
+                // чужие отряды сталкиваются, только если кто-то в бою
+                if t.side == s.side && s.enemy.is_none() && t.enemy.is_none() {
+                    return;
+                }
+                // своего отодвигают и из ожидания (`x:6bd670` не смотрит на состояние), но не из удара;
+                // иначе обходят сбоку
+                if t.side != s.side {
+                    Hit::Stop
+                } else if (!x.busy(now) || x.act == Act::Hold)
+                    && hash2(m as u32 ^ j, (now / 500) as u32) & 1 == 0
+                {
+                    Hit::Push(j)
+                } else {
+                    Hit::Own
+                }
+            };
+            best = d;
+            res = hit;
+        });
+        res
+    }
+
+    // --- ИИ («RAKIA», спека §10) ----------------------------------------------------------------
+
+    fn ai(&mut self, env: &RtEnv, now: u64) {
+        for side in [Side::Attacker, Side::Defender] {
+            self.ai_side(env, side, now);
+        }
+    }
+
+    fn ai_side(&mut self, env: &RtEnv, side: Side, now: u64) {
+        let bt = env.bt;
+        let mine: Vec<usize> = (0..self.squads.len())
+            .filter(|&i| {
+                let s = &self.squads[i];
+                s.side == side && !s.player && !s.tower && s.alive > 0 && s.status.active()
+            })
+            .filter(|&i| {
+                self.squads[i].status != Status::Retreating && !bt.rt(self.squads[i].unit).siege
+            })
+            .collect();
+        if mine.is_empty() {
+            return;
+        }
+        // оборона: ждать на месте, пока враг не подойдёт
+        let holds = self.defends == Some(side);
+        let mut tasks: Vec<(i64, usize)> = (0..self.squads.len())
+            .filter(|&j| self.squads[j].side != side && self.squads[j].targetable())
+            .filter(|&j| self.squads[j].status != Status::Fleeing && !self.squads[j].engine)
+            .map(|j| {
+                let d = mine.iter().map(|&i| self.gap(i, j)).min().unwrap_or(0);
+                // маршал первым; иначе по расстоянию до ближайшего своего
+                (if self.squads[j].guard { d / 4 } else { d }, j)
+            })
+            .collect();
+        tasks.sort_unstable();
+        let mut free: Vec<usize> = Vec::new();
+        let mut given = vec![[0u32; 2]; self.squads.len()];
+        for &i in &mine {
+            let s = &self.squads[i];
+            // занятый натиском или уже дерущийся цель не меняет
+            let busy = s.gait == GAIT_CHARGE
+                || s.contact_ms > 0 && now.saturating_sub(s.contact_ms) < 2000;
+            match s.enemy {
+                Some(e) if busy && self.squads[e as usize].targetable() => {
+                    given[e as usize][bt.rt(s.unit).ranged as usize] += 1;
+                }
+                _ => free.push(i),
+            }
+        }
+        let mut given_all = (mine.len() - free.len()) as u32;
+        // кому не хватило места по квотам — второй круг с двойными: стоять без дела хуже
+        for (round, &(_, j)) in [1, 2]
+            .into_iter()
+            .flat_map(|r| tasks.iter().map(move |t| (r, t)))
+        {
+            let t_guard = self.squads[j].guard;
+            // таблица `0x867b28`: ближних, стрелковых, всего
+            let (melee, shooters, total) = if t_guard { (5, 3, 8) } else { (3, 3, 3) };
+            free.sort_by_key(|&i| {
+                let s = &self.squads[i];
+                (s.guard || s.regroup, self.gap(i, j), i)
+            });
+            let mut left = Vec::new();
+            for &i in &free {
+                let s = &self.squads[i];
+                let r = bt.rt(s.unit).ranged as usize;
+                let g = given[j];
+                let room = g[r] < [melee, shooters][r] * round && g[0] + g[1] < total * round;
+                // свой маршал и Regroup идут, лишь пока назначено не больше двух отрядов
+                let late = (s.guard || s.regroup) && given_all > 2;
+                let far = holds && self.gap(i, j) > bt.rt(s.unit).max_range.max(500) * PX;
+                if !room || late || far || self.screened(i, j) {
+                    left.push(i);
+                    continue;
+                }
+                given[j][r] += 1;
+                given_all += 1;
+                self.ai_attack(env, i, j, (g[0] + g[1]) as usize, now);
+            }
+            free = left;
+        }
+        // без задачи — стоять
+        for i in free {
+            if matches!(self.squads[i].order, Order::Attack { .. }) {
+                self.order_halt(i);
+            }
+        }
+    }
+
+    /// Цель за чужим строем (`x:6a7e80`, `6aab40`): в 200…1500 px на прямой к ней (шаг 100) другой вражеский
+    /// отряд ближе 300 px и ближе самой цели.
+    fn screened(&self, i: usize, j: usize) -> bool {
+        let (a, b) = (self.squads[i].pos, self.squads[j].pos);
+        let l = a.dist(b);
+        if !(200 * PX..=1500 * PX).contains(&l) {
+            return false;
+        }
+        let Some(dir) = (b - a).unit() else {
+            return false;
+        };
+        (0..=l / (100 * PX)).any(|k| {
+            let p = a + dir.along(k * 100 * PX);
+            let own = p.dist(b);
+            self.squads.iter().enumerate().any(|(k, s)| {
+                k != j && s.side == self.squads[j].side && s.targetable() && {
+                    let d = s.pos.dist(p);
+                    d <= 300 * PX && d < own
+                }
+            })
+        })
+    }
+
+    /// Через сколько отряд дойдёт до врага нынешним ходом, мс (`x:629070`); стоит — 0.
+    fn arrival(&self, bt: &BattleTables, i: usize, now: u64) -> i64 {
+        let s = &self.squads[i];
+        let Order::Attack { squad } = s.order else {
+            return 0;
+        };
+        if s.moved_ms == 0 || now.saturating_sub(s.moved_ms) > 1000 {
+            return 0;
+        }
+        self.march_ms(bt, i, squad as usize)
+    }
+
+    fn march_ms(&self, bt: &BattleTables, i: usize, j: usize) -> i64 {
+        let u = bt.rt(self.squads[i].unit);
+        let v = match self.squads[i].gait {
+            GAIT_WALK => u.walk,
+            _ => u.run,
+        };
+        self.squads[i].pos.dist(self.squads[j].pos) / v.max(1)
+    }
+
+    /// «Hold ...» (`x:694bb0`, `694960`): быстрый отряд (бег ≥ 100) ждёт медленных, идущих на врага не дальше
+    /// 1000 px от его цели, если пришёл бы раньше них: путь × 4/3 < их путь − 5 с (стрелки 10 с).
+    fn waits_for_slow(&self, bt: &BattleTables, i: usize, j: usize, now: u64) -> bool {
+        let u = bt.rt(self.squads[i].unit);
+        let mine = self.march_ms(bt, i, j);
+        if u.run < 100 || mine <= 15_000 {
+            return false;
+        }
+        let first = (0..self.squads.len())
+            .filter(|&k| {
+                let s = &self.squads[k];
+                k != i
+                    && s.side == self.squads[i].side
+                    && s.status.active()
+                    && !s.engine
+                    && bt.rt(s.unit).run < 100
+            })
+            .filter(|&k| match self.squads[k].order {
+                Order::Attack { squad } => {
+                    let e = self.squads[squad as usize].pos;
+                    e.dist(self.squads[j].pos) <= 1000 * PX
+                }
+                _ => false,
+            })
+            .map(|k| self.arrival(bt, k, now))
+            .min();
+        let spare = if u.ranged { 10_000 } else { 5000 };
+        first.is_some_and(|t| t >= spare && mine * 4 / 3 < t - spare)
+    }
+
+    fn ai_attack(&mut self, env: &RtEnv, i: usize, j: usize, nth: usize, now: u64) {
+        let bt = env.bt;
+        let u = bt.rt(self.squads[i].unit);
+        let gap = self.gap(i, j);
+        if self.waits_for_slow(bt, i, j, now) {
+            if self.squads[i].order != Order::None {
+                self.order_halt(i);
+            }
+            return;
+        }
+        let same = self.squads[i].order == Order::Attack { squad: j as u16 };
+        let fresh = !same || self.squads[i].status == Status::Idle;
+        // натиск: до контакта меньше 15 с, выносливость > 749, не стрелок; начинают с 400 px
+        let charge = !u.ranged
+            && self.squads[i].stamina > 749
+            && gap / PX * 1000 / u.run.max(1) < 15_000
+            && gap < 400 * PX
+            && self.squads[i].gait != GAIT_CHARGE
+            && now.saturating_sub(self.squads[i].contact_ms) > 5000;
+        if fresh || charge {
+            self.order_attack(bt, i, j, charge);
+        }
+        // обход: фланг стоящей цели, вторым и дальше
+        let still = now.saturating_sub(self.squads[j].moved_ms) > 1000;
+        if fresh
+            && !u.ranged
+            && nth >= 1
+            && still
+            && self.wall.is_none()
+            && gap > 300 * PX
+            && gap < 1500 * PX
+            && u.mounted
+        {
+            let t = &self.squads[j];
+            let k = if (self.squads[i].pos - t.pos).dot(t.face.right()) >= 0 {
+                1
+            } else {
+                -1
+            };
+            let side = t.face.right().along(k * 400 * PX);
+            let p = self.clamp(t.pos + side);
+            self.squads[i].detour = Some(p);
+        }
+    }
+}
+
+enum Hit {
+    Free,
+    /// Свой боец: обойти.
+    Own,
+    /// Боец другого своего отряда уступает.
+    Push(u32),
+    Stop,
+}
+
+/// Поворот стороны листа `a` к `b` на один шаг (45°).
+fn turn8(a: u8, b: u8) -> u8 {
+    match (b as i32 - a as i32).rem_euclid(8) {
+        0 => a,
+        1..=4 => (a + 1) % 8,
+        _ => (a + 7) % 8,
+    }
+}
+
+/// Четверть вокруг отряда, откуда идёт удар (`x:690c90`): 0 — фронт, 1 — тыл, 2 — лево, 3 — право.
+pub fn quarter(from: P, face: P) -> u8 {
+    let f = from.dot(face);
+    let r = from.dot(face.right());
+    if f.abs() >= r.abs() {
+        if f >= 0 { 0 } else { 1 }
+    } else if r < 0 {
+        2
+    } else {
+        3
+    }
+}
+
+/// Множитель стороны: фланг × 1,1, тыл × 1,2.
+pub fn quarter_pct(from: P, face: P) -> i64 {
+    match quarter(from, face) {
+        0 => 100,
+        1 => 120,
+        _ => 110,
+    }
+}

@@ -12,6 +12,7 @@ use super::army::{
 };
 use super::army_world::ArmyError;
 use super::battle::{FState, Src};
+use super::battle_rt_world::{rt_at_gate, rt_rams_ready};
 use super::rng::{SimRng, Stream};
 use super::siege::{
     EngineHp, Fortification, SiegeEvent, SiegeWorks, TAKEN_CAP, Taken, WallLevel, side_mult,
@@ -479,10 +480,19 @@ impl SimWorld {
                     .sum()
             })
             .unwrap_or(0);
+        // realtime-бой (Q28): к воротам надо дойти
+        let rt = self.combat.fights.get(&bid).and_then(|f| f.rt.as_deref());
+        let rams = if rt.is_none_or(rt_rams_ready) {
+            rams
+        } else {
+            0
+        };
         let chop: i64 = self.combat.fights.get(&bid).map_or(0, |f| {
             f.fighters
                 .iter()
-                .filter(|x| {
+                .enumerate()
+                .filter(|&(i, _)| rt.is_none_or(|rt| rt_at_gate(rt, i)))
+                .filter(|(_, x)| {
                     x.side == Side::Attacker
                         && x.state == FState::Fighting
                         && x.src.targetable()

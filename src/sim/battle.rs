@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::Value;
 
 use super::army::{ArmyId, ArmyTables, BattleId, BattleKind, Fate, Side, UnitId};
+use super::battle_rt::{RtBattle, RtUnit, rt_unit};
 use super::court::KnightId;
 use super::knights_skills::{MarshalBonuses, UnitClass};
 use crate::data::politmap::ProvinceId;
@@ -254,6 +255,8 @@ pub struct BattleTables {
     /// Башня укреплений (`guard_towerunit`): стреляет при штурме укреплённого лагеря и на переправе.
     pub tower: Option<UnitId>,
     pub castle_guard: Option<UnitId>,
+    /// Числа realtime-боя Q28 (`battle_units.json`) по номеру отряда.
+    pub rt: Vec<RtUnit>,
 }
 
 fn num(v: &Value) -> Option<i64> {
@@ -533,6 +536,7 @@ impl BattleTables {
             nearby_range: num(&e["SquadsNearbyRange"]).unwrap_or(1000),
             tower: army.unit("guard_towerunit"),
             castle_guard: army.unit("castle guard"),
+            rt: army.units.iter().map(|u| rt_unit(&u.id)).collect(),
         }
     }
 
@@ -542,6 +546,11 @@ impl BattleTables {
 
     pub fn in_group(&self, g: &str, u: UnitId) -> bool {
         self.groups.get(g).is_some_and(|v| v[u as usize])
+    }
+
+    /// Числа юнита в realtime-бою Q28.
+    pub fn rt(&self, u: UnitId) -> &RtUnit {
+        &self.rt[u as usize]
     }
 
     pub fn unit(&self, u: UnitId) -> &CombatUnit {
@@ -647,6 +656,8 @@ pub struct CombatRules {
     pub night_pct: u32,
     pub rain_pct: u32,
     pub snow_pct: u32,
+    /// `REALTIME_LEAD` (Q28): бой, который игрок ведёт сам, идёт realtime-движком; иначе — раундами Q15.
+    pub realtime_lead: bool,
 }
 
 impl Default for CombatRules {
@@ -687,6 +698,7 @@ impl Default for CombatRules {
             night_pct: 20,
             rain_pct: 15,
             snow_pct: 10,
+            realtime_lead: true,
         }
     }
 }
@@ -973,6 +985,10 @@ pub struct Fight {
     /// Свиток «I'll Lead» ставит `false`; авторасчёт — сразу `true`.
     #[serde(default = "default_deployed")]
     pub deployed: bool,
+    /// Realtime-бой Q28: есть у боя, который игрок ведёт сам («I'll Lead»), — тогда вместо раундов идут
+    /// тики движка ([`super::battle_rt`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rt: Option<Box<RtBattle>>,
 }
 
 fn default_deployed() -> bool {

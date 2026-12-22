@@ -1,0 +1,872 @@
+//! Realtime-бой Q28 в мире: мост между движком [`super::battle_rt`] и боем Q15 ([`super::battle::Fight`]).
+//!
+//! Realtime идёт только в бою, который игрок ведёт сам (`LeadChoice::Lead`, флаг `REALTIME_LEAD`): отряды
+//! `Fight::fighters` встают на поле ([`RtBattle`], номер отряда = номер бойца `fighters`), каждые 100 мс — тик
+//! движка вместо раундов, раз в секунду — поправки (мораль, навыки), стена и ворота Q17, сверка с армиями.
+//! Потери, бегство, судьба маршала и исход идут обычной дорогой Q15: `write_back`, `marshal_falls`,
+//! `fight_finish`. Описание — `docs/BATTLE-RT.md`.
+
+use super::army::{ArmyId, Battle, BattleId, BattleKind, Fate, Side, Terrain};
+use super::army_world::ArmyError;
+use super::battle::{
+    Density, FState, Fight, FormKind, Formation, LeadChoice, MoraleKind, Note, Src, TimedMod,
+    other, side_index,
+};
+use super::battle_rt::{
+    FORM_LINE, FORM_SQUARE, FORM_WEDGE, NewSquad, Opening, OpeningKind, P, PX, RtBattle, RtEnv,
+    SPACING_STEP, SquadCtx, Status, TICK_MS, Wall,
+};
+use super::rng::{SimRng, Stream};
+use super::tables::SimTables;
+use super::world::SimWorld;
+
+/// Поле боя, px (`map.ini sizepels`): чистое поле и замок, лагерь, переправа.
+const FIELD: i64 = 10240;
+const FIELD_CAMP: i64 = 9216;
+const FIELD_RIVER: i64 = 6144;
+/// Отрядов в ряду расстановки и просвет между ними (`x:55a910`).
+const ROW: usize = 6;
+const GAP: i64 = 64 * PX;
+/// Исход решён — бой закрывается через столько (`x:57f610`).
+const CLOSE_MS: u64 = 5000;
+/// Штурм: атакующие строятся в стольких px от стены, машины — ближе (осада уже идёт).
+const ASSAULT_FROM: i64 = 1400;
+const ENGINES_FROM: i64 = 700;
+/// Таранам нужно столько, чтобы дойти до ворот, мс.
+const RAM_WALK_MS: u64 = 40_000;
+/// Пехота рубит ворота не дальше этого от стены.
+const GATE_REACH: i64 = 300;
+
+/// Приказ игрока отряду (боевой вид).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RtOrder {
+    /// К точке (px поля), лицом туда-то; бегом.
+    Move {
+        to: P,
+        face: Option<P>,
+        run: bool,
+    },
+    /// Бить отряд врага; `run` — натиск.
+    Attack {
+        target: usize,
+        run: bool,
+    },
+    Halt,
+    Form(FormKind),
+    /// Widen (+) / Narrow (−), шагов по 8 px.
+    Spacing(i32),
+    /// Разворот на 45°·k.
+    Wheel(i32),
+    StandGround(bool),
+    HoldFire(bool),
+}
+
+pub fn form_code(k: FormKind) -> u8 {
+    match k {
+        FormKind::Square => FORM_SQUARE,
+        FormKind::Line => FORM_LINE,
+        FormKind::Wedge => FORM_WEDGE,
+    }
+}
+
+fn form_kind(code: u8) -> FormKind {
+    match code {
+        FORM_LINE => FormKind::Line,
+        FORM_WEDGE => FormKind::Wedge,
+        _ => FormKind::Square,
+    }
+}
+
+impl SimWorld {
+    /// Realtime-бой `bid`, если он идёт.
+    pub fn rt_battle(&self, bid: BattleId) -> Option<&RtBattle> {
+        self.combat.fights.get(&bid)?.rt.as_deref()
+    }
+
+    /// Ведёт ли этот бой realtime-движок: игрок ответил «Веду сам», бой не морской и не гонка осады.
+    fn rt_wanted(&self, b: &Battle) -> bool {
+        self.combat.rules.realtime_lead
+            && self.combat.lead.get(&b.id) == Some(&LeadChoice::Lead)
+            && !b.kind.auto_only()
+            && b.siege.is_none()
+    }
+
+    /// Шаг realtime-боя (100 мс). `false` — бой идёт раундами Q15.
+    pub(crate) fn rt_step(&mut self, t: &SimTables, bid: BattleId) -> bool {
+        let Some(b) = self.armies.battles.get(&bid).cloned() else {
+            return false;
+        };
+        let Some(f) = self.combat.fights.get(&bid) else {
+            return false;
+        };
+        // раунды уже шли — бой остаётся на них
+        if f.rt.is_none() && (f.round > 0 || !self.rt_wanted(&b)) {
+            return false;
+        }
+        let fresh = f.rt.is_none();
+        if fresh && b.kind == BattleKind::TownAssault && !self.sieges.works.contains_key(&bid) {
+            self.siege_open(t, bid);
+        }
+        let mut f = self.combat.fights.remove(&bid).unwrap();
+        if fresh {
+            f.rt = Some(Box::new(self.rt_open(&b)));
+        }
+        let second = f.rt.as_ref().unwrap().tick.is_multiple_of(10);
+        if fresh || second {
+            self.fight_sync(t, &b, &mut f);
+            self.rt_sync(t, &b, &mut f);
+        }
+        if !f.deployed {
+            self.rt_mirror(t, &mut f);
+            self.combat.fights.insert(bid, f);
+            return true;
+        }
+        let rt = f.rt.as_mut().unwrap();
+        rt.step(&RtEnv {
+            bt: &t.battle,
+            seed: self.seed,
+            battle: bid,
+            forest: b.terrain == Terrain::Forest,
+            height: match b.terrain {
+                Terrain::Hills => self.combat.rules.hill_height,
+                Terrain::Mountains => self.combat.rules.mountain_height,
+                _ => 0,
+            },
+        });
+        let (tick, rt_now) = (rt.tick, rt.now());
+        self.rt_mirror(t, &mut f);
+        self.rt_marshals(t, &b, &mut f);
+        let mut left = Vec::new();
+        if tick.is_multiple_of(10) {
+            f.round += 1;
+            self.rt_ai_leaves(t, &b, &mut f);
+            left = Self::rt_left(&f);
+        }
+        f.next_ms = self.armies.time_ms + TICK_MS;
+        self.write_back(&b, &f);
+
+        // исход: на стороне некому драться
+        let fighting = |s: Side| {
+            f.fighters
+                .iter()
+                .any(|x| x.side == s && x.state == FState::Fighting && x.src.targetable())
+        };
+        let winner = match (fighting(Side::Attacker), fighting(Side::Defender)) {
+            (true, true) => None,
+            (true, false) => Some(Side::Attacker),
+            _ => Some(Side::Defender),
+        };
+        let rt = f.rt.as_mut().unwrap();
+        match (rt.ended, winner) {
+            (None, Some(w)) => rt.ended = Some((w, rt_now + CLOSE_MS)),
+            // подошло подкрепление — бой продолжается
+            (Some(_), None) => rt.ended = None,
+            _ => {}
+        }
+        if let Some((w, at)) = rt.ended {
+            if rt_now >= at {
+                // Q17: отбитая вылазка — гарнизон за стенами, осада идёт дальше
+                if w == Side::Attacker && self.siege_sally_back(bid) {
+                    return true;
+                }
+                self.combat.fights.insert(bid, f);
+                self.fight_finish(t, bid, w);
+                return true;
+            }
+            self.combat.fights.insert(bid, f);
+            return true;
+        }
+        self.combat.fights.insert(bid, f);
+        if tick.is_multiple_of(10) {
+            // Q17: машины по стене, таран и пехота по воротам, башни по машинам
+            self.siege_assault_round(t, bid);
+        }
+        for a in left {
+            let _ = self.retreat(t, a);
+        }
+        true
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // поле и расстановка
+    // -----------------------------------------------------------------------------------------
+
+    fn rt_walls(&self, b: &Battle) -> bool {
+        b.kind == BattleKind::TownAssault
+            && !self.siege_sally(b.id)
+            && self
+                .sieges
+                .works
+                .get(&b.id)
+                .is_some_and(|w| w.walls != super::siege::WallLevel::None)
+    }
+
+    fn rt_open(&self, b: &Battle) -> RtBattle {
+        let size = match b.kind {
+            BattleKind::CampAssault | BattleKind::FortifiedCampAssault => FIELD_CAMP,
+            BattleKind::RiverCross => FIELD_RIVER,
+            _ => FIELD,
+        };
+        let mut rt = RtBattle::new(size);
+        if b.kind == BattleKind::RiverCross {
+            rt.axis = P::new(0, super::battle_rt::DIR);
+            // река — посередине между сторонами (атакующий y = ⅔, защитник у нижнего края)
+            let mid = (size * 2 / 3 + size - 100) / 2 * PX;
+            rt.river = Some((mid - 160 * PX, mid + 160 * PX));
+        }
+        if matches!(
+            b.kind,
+            BattleKind::TownAssault
+                | BattleKind::CampAssault
+                | BattleKind::FortifiedCampAssault
+                | BattleKind::RiverCross
+        ) && !self.siege_sally(b.id)
+        {
+            rt.defends = Some(Side::Defender);
+        }
+        rt
+    }
+
+    /// Центр расстановки стороны.
+    fn rt_base(rt: &RtBattle, b: &Battle, side: Side) -> P {
+        let (w, h) = (rt.size.x, rt.size.y);
+        if b.kind == BattleKind::RiverCross {
+            return match side {
+                Side::Attacker => P::new(w / 2, h * 2 / 3),
+                Side::Defender => P::new(w / 2, h - 300 * PX),
+            };
+        }
+        if let Some(wall) = &rt.wall {
+            return match side {
+                Side::Attacker => P::new(wall.x - ASSAULT_FROM * PX, h / 2),
+                Side::Defender => P::new(wall.x + 400 * PX, h / 2),
+            };
+        }
+        match side {
+            Side::Attacker => P::new(w / 4, h / 2),
+            Side::Defender => P::new(w * 3 / 4, h / 2),
+        }
+    }
+
+    /// Сверить поле с бойцами `fighters`: новые отряды — на места, поправки — всем, стена — по Q17.
+    fn rt_sync(&self, t: &SimTables, b: &Battle, f: &mut Fight) {
+        let mut rt = f.rt.take().unwrap();
+        let bt = &t.battle;
+        self.rt_wall(t, b, &mut rt);
+        let ctx: Vec<SquadCtx> = (0..f.fighters.len())
+            .map(|i| self.rt_ctx(t, b, f, i))
+            .collect();
+        for (s, c) in rt.squads.iter_mut().zip(&ctx) {
+            s.ctx = *c;
+        }
+        let from = rt.squads.len();
+        for (i, x) in f.fighters.iter().enumerate().skip(from) {
+            let owner = match x.src.army() {
+                Some(a) => f.army(a).and_then(|a| a.kingdom),
+                None => b.defender_kingdom,
+            };
+            let army = x.src.army().and_then(|a| f.army(a));
+            let guard = matches!(x.src, Src::Guard(_));
+            let axis = rt.axis;
+            let face = match x.side {
+                Side::Attacker => axis,
+                Side::Defender => P::default() - axis,
+            };
+            let pos = Self::rt_base(&rt, b, x.side);
+            rt.add_squad(
+                bt,
+                NewSquad {
+                    side: x.side,
+                    unit: x.unit,
+                    level: x.level,
+                    men: x.men,
+                    army: x.src.army(),
+                    player: owner.is_some() && owner == self.player,
+                    guard,
+                    king: guard && army.is_some_and(|a| a.king),
+                    prince: guard && army.is_some_and(|a| a.prince),
+                    tower: matches!(x.src, Src::Tower(_)),
+                    engine: matches!(x.src, Src::Engine(..)),
+                    pos,
+                    face,
+                    ctx: ctx[i],
+                },
+            );
+        }
+        for side in [Side::Attacker, Side::Defender] {
+            let new: Vec<usize> = (from..f.fighters.len())
+                .filter(|&i| f.fighters[i].side == side)
+                .collect();
+            Self::rt_place(t, b, f, &mut rt, side, &new, from > 0);
+        }
+        f.rt = Some(rt);
+    }
+
+    /// Расставить новые отряды стороны рядами по `battle_pos` (`x:55a910`): пехота и конница, стрелки,
+    /// машины, маршал; гарнизон — вдоль стены, башни — на ней.
+    fn rt_place(
+        t: &SimTables,
+        b: &Battle,
+        f: &Fight,
+        rt: &mut RtBattle,
+        side: Side,
+        ids: &[usize],
+        late: bool,
+    ) {
+        let bt = &t.battle;
+        let mut base = Self::rt_base(rt, b, side);
+        let fwd = match side {
+            Side::Attacker => rt.axis,
+            Side::Defender => P::default() - rt.axis,
+        };
+        if late {
+            // подкрепление выходит от своего края
+            base = base - fwd.along(rt.size.x / 8);
+        }
+        let right = fwd.right();
+        let (mut rows, mut walls, mut towers) = (Vec::new(), Vec::new(), Vec::new());
+        for &i in ids {
+            match f.fighters[i].src {
+                Src::Tower(_) => towers.push(i),
+                Src::Garrison(..) | Src::TownGuard if rt.wall.is_some() => walls.push(i),
+                Src::Engine(..) if rt.wall.is_some() && side == Side::Attacker => {
+                    let x = rt.wall.as_ref().unwrap().x - ENGINES_FROM * PX;
+                    let n = i as i64 % 7 - 3;
+                    rt.place(bt, i, P::new(x, base.y + n * 200 * PX), Some(fwd));
+                }
+                _ => rows.push(i),
+            }
+        }
+        // ряды
+        rows.sort_by_key(|&i| (bt.rt(f.fighters[i].unit).battle_pos, i));
+        let mut depth = 0;
+        let mut at = 0;
+        while at < rows.len() {
+            let pos = bt.rt(f.fighters[rows[at]].unit).battle_pos;
+            let n = rows[at..]
+                .iter()
+                .take(ROW)
+                .take_while(|&&i| bt.rt(f.fighters[i].unit).battle_pos == pos)
+                .count();
+            let row = &rows[at..at + n];
+            at += n;
+            let size = |i: usize| rt_extent(rt, i);
+            let width: i64 = row.iter().map(|&i| size(i).0).sum::<i64>() + GAP * (n as i64 - 1);
+            let deep = row.iter().map(|&i| size(i).1).max().unwrap_or(0);
+            let spots: Vec<(usize, P)> = {
+                let mut x = -width / 2;
+                row.iter()
+                    .map(|&i| {
+                        let w = size(i).0;
+                        let p = base + right.along(x + w / 2) - fwd.along(depth);
+                        x += w + GAP;
+                        (i, p)
+                    })
+                    .collect()
+            };
+            for (i, p) in spots {
+                rt.place(bt, i, p, Some(fwd));
+            }
+            depth += deep + GAP;
+        }
+        // гарнизон — вдоль стены, стрелки у самой стены
+        if let Some(x) = rt.wall.as_ref().map(|w| w.x) {
+            for (k, &i) in walls.iter().enumerate() {
+                let k = k as i64;
+                let y = (k + 1) / 2 * if k % 2 == 1 { -1 } else { 1 } * 260 * PX;
+                let back = if bt.rt(f.fighters[i].unit).ranged {
+                    110
+                } else {
+                    220
+                };
+                rt.place(bt, i, P::new(x + back * PX, base.y + y), Some(fwd));
+            }
+        }
+        for (k, &i) in towers.iter().enumerate() {
+            let k = k as i64;
+            let y = ((k / 2 + 1) * 220 - 40) * if k % 2 == 0 { -1 } else { 1 } * PX;
+            let p = match &rt.wall {
+                Some(w) => P::new(w.x + 20 * PX, base.y + y),
+                None => base + fwd.along(200 * PX) + right.along(y),
+            };
+            let s = &mut rt.squads[i];
+            s.pos = p;
+            let first = s.first as usize;
+            rt.men[first].pos = p;
+        }
+    }
+
+    /// Стена и проходы по работам осады Q17.
+    fn rt_wall(&self, t: &SimTables, b: &Battle, rt: &mut RtBattle) {
+        if !self.rt_walls(b) {
+            rt.wall = None;
+            return;
+        }
+        let w = &self.sieges.works[&b.id];
+        let (x, mid) = (rt.size.x / 2, rt.size.y / 2);
+        let mut openings = Vec::new();
+        if w.gate_down() {
+            openings.push(Opening {
+                y: mid,
+                half: 40 * PX,
+                kind: OpeningKind::Gate,
+            });
+        }
+        let seg_y = |i: usize| rt_segment_y(rt.size, i, w.segments.len());
+        for (i, &h) in w.segments.iter().enumerate() {
+            if h <= 0 {
+                openings.push(Opening {
+                    y: seg_y(i),
+                    half: 50 * PX,
+                    kind: OpeningKind::Breach,
+                });
+            }
+        }
+        if self.siege_engines_of(t, b.id, "ladderman") > 0 {
+            for k in [-450, -150, 150, 450] {
+                openings.push(Opening {
+                    y: mid + k * PX,
+                    half: 12 * PX,
+                    kind: OpeningKind::Ladder,
+                });
+            }
+        }
+        let bombard = (!w.open())
+            .then(|| w.target_segment())
+            .flatten()
+            .map(|i| P::new(x, seg_y(i)));
+        rt.wall = Some(Wall {
+            x,
+            openings,
+            bombard,
+        });
+    }
+
+    /// Поправки отряда: мораль без потерь и перевеса, события всей стороны, навыки маршала.
+    fn rt_ctx(&self, t: &SimTables, b: &Battle, f: &Fight, i: usize) -> SquadCtx {
+        let x = &f.fighters[i];
+        let now = self.armies.time_ms;
+        let mut morale = self.morale_standing(t, b, f, i);
+        let mut sums = std::collections::BTreeMap::<MoraleKind, i64>::new();
+        for m in &f.mods {
+            if m.side == x.side && m.until_ms > now && m.army.is_none() {
+                *sums.entry(m.kind).or_default() += m.value;
+            }
+        }
+        for (k, sum) in sums {
+            morale += t.battle.ev(k).capped(sum);
+        }
+        let mut c = SquadCtx {
+            morale,
+            ..Default::default()
+        };
+        if let Some(id) = x.src.army()
+            && let Some(fa) = f.army(id)
+        {
+            let e = self.edge(id);
+            c.attack_pct = e.bonuses().attack_pct_in(self.battle_ctx(b, f, fa));
+            if let Some(a) = self.armies.get(id) {
+                c.attack_pct += a.attack_pct;
+            }
+            if matches!(x.src, Src::Guard(_)) {
+                c.attack_pct += e.guard_attack_pct;
+            }
+            c.ranged_pct = e.ranged_damage_pct;
+            c.arrows_pct = e.arrows_pct;
+        }
+        c
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // поле → бой Q15
+    // -----------------------------------------------------------------------------------------
+
+    /// Числа отрядов поля — в бойцов боя: люди, мораль, убитые, состояние, построение.
+    fn rt_mirror(&self, t: &SimTables, f: &mut Fight) {
+        let lv = t.battle.levels;
+        let rt = f.rt.take().unwrap();
+        let mut kills = [0u32; 2];
+        for (x, s) in f.fighters.iter_mut().zip(&rt.squads) {
+            x.men = s.alive;
+            x.kills = s.kills;
+            x.kill_xp = s.kill_xp;
+            kills[side_index(x.side)] += s.kills;
+            if !s.tower {
+                x.morale = s.morale.clamp(lv.min, lv.max);
+            }
+            let base = t.battle.rt(s.unit).spacing;
+            x.formation = Formation {
+                kind: form_kind(s.form),
+                density: match s.spacing.cmp(&base) {
+                    std::cmp::Ordering::Less => Density::Narrow,
+                    std::cmp::Ordering::Equal => Density::Normal,
+                    std::cmp::Ordering::Greater => Density::Wide,
+                },
+                facing: super::battle_rt::dir8(s.face),
+                stand_ground: s.stand,
+                hold_fire: s.hold,
+            };
+            if x.state != FState::Fighting {
+                continue;
+            }
+            let (side, unit) = (x.side, x.unit);
+            match s.status {
+                Status::Dead => {
+                    x.state = FState::Dead;
+                    f.notes.push((f.round, Note::Destroyed { side, unit }));
+                }
+                Status::Surrendered => {
+                    x.state = FState::Surrendered;
+                    f.notes.push((f.round, Note::Surrendered { side, unit }));
+                }
+                Status::Gone => {
+                    x.state = FState::Fled;
+                    f.notes.push((f.round, Note::Fled { side, unit }));
+                }
+                _ => {}
+            }
+        }
+        f.kills = kills;
+        f.rt = Some(rt);
+    }
+
+    /// Гвардия перебита или сдалась — маршал пал (`marshal_falls`), его армия бежит с поля.
+    fn rt_marshals(&self, t: &SimTables, b: &Battle, f: &mut Fight) {
+        let now = self.armies.time_ms;
+        for ai in 0..f.armies.len() {
+            let a = f.armies[ai].clone();
+            if a.marshal.is_none() || a.fallen {
+                continue;
+            }
+            let Some(gi) = f.fighters.iter().position(|x| x.src == Src::Guard(a.army)) else {
+                continue;
+            };
+            let fate = match f.fighters[gi].state {
+                FState::Dead => {
+                    let mut rng = SimRng::stream(
+                        self.seed,
+                        Stream::BattleRt,
+                        (b.id as u64) << 32 | 0xf000_0000 | a.army as u64,
+                    );
+                    // убийство рыцаря / принца / короля — по своей цене
+                    let rt = f.rt.as_mut().unwrap();
+                    let xp = &t.battle.xp;
+                    if let Some(by) = rt.squads[gi].last_by
+                        && rt.squads[by as usize].side != a.side
+                    {
+                        rt.squads[by as usize].kill_xp += if a.king {
+                            xp.king
+                        } else if a.prince {
+                            xp.prince
+                        } else {
+                            xp.noble
+                        };
+                    }
+                    if rng.chance_pct(self.combat.rules.capture_pct) {
+                        Fate::Captured
+                    } else {
+                        Fate::Killed
+                    }
+                }
+                FState::Surrendered => Fate::Captured,
+                FState::Fled => Fate::Survives,
+                _ => continue,
+            };
+            self.marshal_falls(t, f, ai, fate, now);
+            f.rt.as_mut().unwrap().army_leaves(a.army);
+        }
+    }
+
+    /// ИИ уводит безнадёжную армию (`x:57c280`): перевес врага хуже −49 после первых схваток; часть армий
+    /// (бросок) не уходит никогда, обороняющийся вне чистого поля — тоже.
+    fn rt_ai_leaves(&self, t: &SimTables, b: &Battle, f: &mut Fight) {
+        let rt = f.rt.as_ref().unwrap();
+        if rt.squads.iter().all(|s| s.contact_ms == 0) || !rt.tick.is_multiple_of(50) {
+            return;
+        }
+        let force = |side: Side| -> i64 {
+            rt.squads
+                .iter()
+                .filter(|s| s.side == side && s.status.active() && !s.engine && !s.tower)
+                .map(|s| {
+                    let d = t.army.def(s.unit);
+                    s.alive as i64 * (d.ctk_melee.max(d.ctk_ranged) + 20)
+                })
+                .sum()
+        };
+        let forces = [force(Side::Attacker), force(Side::Defender)];
+        let mut go = Vec::new();
+        for a in &f.armies {
+            let own = a.kingdom.is_some() && a.kingdom == self.player;
+            if own || a.fallen {
+                continue;
+            }
+            if a.side == Side::Defender
+                && !matches!(b.kind, BattleKind::OpenField | BattleKind::Plunder)
+            {
+                continue;
+            }
+            let (mine, theirs) = (
+                forces[side_index(a.side)],
+                forces[side_index(other(a.side))],
+            );
+            if mine + theirs == 0 || (mine - theirs) * 100 / (mine + theirs) >= -49 {
+                continue;
+            }
+            let mut rng = SimRng::stream(
+                self.seed,
+                Stream::BattleRt,
+                (b.id as u64) << 32 | 0xe000_0000 | a.army as u64,
+            );
+            if rng.chance_pct(80) {
+                go.push(a.army);
+            }
+        }
+        for a in go {
+            self.rt_leave(t, f, a);
+        }
+    }
+
+    /// Армия уходит с поля: её отряды бегут к своему краю, свои теряют дух, враг воодушевлён.
+    fn rt_leave(&self, t: &SimTables, f: &mut Fight, army: ArmyId) {
+        let Some(side) = f.army(army).map(|a| a.side) else {
+            return;
+        };
+        let now = self.armies.time_ms;
+        let mut any = false;
+        for x in &mut f.fighters {
+            if x.src.army() == Some(army) && x.state == FState::Fighting {
+                x.state = FState::Left;
+                any = true;
+            }
+        }
+        if !any {
+            return;
+        }
+        for (kind, s) in [
+            (MoraleKind::FleeFriend, side),
+            (MoraleKind::FleeEnemy, other(side)),
+        ] {
+            let e = t.battle.ev(kind);
+            f.mods.push(TimedMod {
+                kind,
+                side: s,
+                army: None,
+                value: e.value(),
+                until_ms: now + e.time_ms,
+            });
+        }
+        f.notes.push((f.round, Note::Retreated { side, army }));
+        f.rt.as_mut().unwrap().army_leaves(army);
+    }
+
+    /// Армии, которые ушли с поля целиком (их пора вывести из боя).
+    fn rt_left(f: &Fight) -> Vec<ArmyId> {
+        let rt = f.rt.as_ref().unwrap();
+        f.armies
+            .iter()
+            .filter(|a| {
+                let mut mine = f
+                    .fighters
+                    .iter()
+                    .zip(&rt.squads)
+                    .filter(|(x, _)| x.src.army() == Some(a.army))
+                    .peekable();
+                // ушла по приказу, а не пала вместе с маршалом (та остаётся до конца боя)
+                !a.fallen
+                    && mine.peek().is_some()
+                    && mine.clone().any(|(x, _)| x.state == FState::Left)
+                    && mine.all(|(_, s)| !s.status.on_field())
+            })
+            .map(|a| a.army)
+            .collect()
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // приказы игрока
+    // -----------------------------------------------------------------------------------------
+
+    /// «Отступить» в realtime-бою: `Some` — приказ принят движком.
+    pub(crate) fn rt_retreat(
+        &mut self,
+        t: &SimTables,
+        bid: BattleId,
+        army: ArmyId,
+    ) -> Option<Result<(), ArmyError>> {
+        let mut f = self.combat.fights.remove(&bid)?;
+        let ok = f.rt.is_some() && f.army(army).is_some();
+        if ok {
+            self.rt_leave(t, &mut f, army);
+        }
+        self.combat.fights.insert(bid, f);
+        ok.then_some(Ok(()))
+    }
+
+    /// Приказ отрядам игрока. До начала боя `Move` сразу ставит отряд на место (расстановка).
+    /// Возвращает, сколько отрядов его приняли.
+    pub fn rt_order(
+        &mut self,
+        t: &SimTables,
+        bid: BattleId,
+        squads: &[usize],
+        order: RtOrder,
+    ) -> usize {
+        let bt = &t.battle;
+        let Some(f) = self.combat.fights.get_mut(&bid) else {
+            return 0;
+        };
+        let deployed = f.deployed;
+        let Some(rt) = f.rt.as_mut() else { return 0 };
+        let ids: Vec<usize> = squads
+            .iter()
+            .copied()
+            .filter(|&i| {
+                rt.squads.get(i).is_some_and(|s| {
+                    s.player
+                        && !s.tower
+                        && s.alive > 0
+                        && s.status.active()
+                        && s.status != Status::Retreating
+                })
+            })
+            .collect();
+        if ids.is_empty() {
+            return 0;
+        }
+        let mut done = ids.len();
+        match order {
+            RtOrder::Move { to, face, run } => {
+                let spots = rt_group_spots(rt, bt, &ids, to, face);
+                for (i, p) in spots {
+                    if deployed {
+                        rt.order_move(bt, i, p, face, run);
+                    } else if rt_deploy_ok(rt, i, p) {
+                        rt.place(bt, i, p, face);
+                    } else {
+                        done -= 1;
+                    }
+                }
+            }
+            RtOrder::Attack { target, run } => {
+                for &i in &ids {
+                    rt.order_attack(bt, i, target, run);
+                }
+            }
+            RtOrder::Halt => ids.iter().for_each(|&i| rt.order_halt(i)),
+            RtOrder::Form(k) => ids.iter().for_each(|&i| rt.set_form(bt, i, form_code(k))),
+            RtOrder::Spacing(n) => ids
+                .iter()
+                .for_each(|&i| rt.set_spacing(bt, i, n * SPACING_STEP)),
+            RtOrder::Wheel(k) => ids.iter().for_each(|&i| rt.wheel(bt, i, k)),
+            RtOrder::StandGround(on) => ids.iter().for_each(|&i| {
+                rt.squads[i].stand = on;
+                rt.squads[i].enemy = None;
+            }),
+            RtOrder::HoldFire(on) => ids.iter().for_each(|&i| rt.squads[i].hold = on),
+        }
+        done
+    }
+}
+
+/// Игровой y участка стены `i` из `n`: участки по обе стороны от ворот.
+pub fn rt_segment_y(size: P, i: usize, n: usize) -> i64 {
+    let k = 2 * i as i64 - (n as i64 - 1);
+    // при нечётном числе средний участок — рядом с воротами, не на них
+    let k = if k == 0 { 1 } else { k };
+    size.y / 2 + k * 150 * PX
+}
+
+/// Ширина и глубина строя отряда, тысячные px.
+fn rt_extent(rt: &RtBattle, i: usize) -> (i64, i64) {
+    let s = &rt.squads[i];
+    let span = |f: fn(&(i32, i32)) -> i32| {
+        let lo = s.slots.iter().map(f).min().unwrap_or(0);
+        let hi = s.slots.iter().map(f).max().unwrap_or(0);
+        (hi - lo) as i64 + s.spacing as i64 * PX
+    };
+    (span(|p| p.0), span(|p| p.1))
+}
+
+/// Расстановка до боя: только своя половина (до стены — с запасом, до реки — свой берег).
+fn rt_deploy_ok(rt: &RtBattle, i: usize, p: P) -> bool {
+    let s = &rt.squads[i];
+    if let Some((a, b)) = rt.river {
+        return match s.side {
+            Side::Attacker => p.y < a - 40 * PX,
+            Side::Defender => p.y > b + 40 * PX,
+        };
+    }
+    if let Some(w) = &rt.wall {
+        return match s.side {
+            Side::Attacker => p.x < w.x - 500 * PX,
+            Side::Defender => p.x > w.x + 60 * PX,
+        };
+    }
+    let mid = rt.size.x / 2;
+    match s.side {
+        Side::Attacker => p.x < mid - 500 * PX,
+        Side::Defender => p.x > mid + 500 * PX,
+    }
+}
+
+/// Места группы отрядов у точки: без разворота — сохраняя взаимное расположение, с разворотом — рядами
+/// поперёк `face` (по 6, стрелки за пехотой), как при расстановке.
+fn rt_group_spots(
+    rt: &RtBattle,
+    bt: &super::battle::BattleTables,
+    ids: &[usize],
+    to: P,
+    face: Option<P>,
+) -> Vec<(usize, P)> {
+    if ids.len() == 1 {
+        return vec![(ids[0], to)];
+    }
+    let n = ids.len() as i64;
+    let mid = ids.iter().fold(P::default(), |a, &i| a + rt.squads[i].pos);
+    let mid = P::new(mid.x / n, mid.y / n);
+    let Some(face) = face.and_then(P::unit) else {
+        return ids
+            .iter()
+            .map(|&i| (i, to + rt.squads[i].pos - mid))
+            .collect();
+    };
+    let right = face.right();
+    let mut order: Vec<usize> = ids.to_vec();
+    order.sort_by_key(|&i| {
+        let s = &rt.squads[i];
+        (bt.rt(s.unit).battle_pos, s.pos.dot(right), i)
+    });
+    let mut out = Vec::new();
+    let mut depth = 0;
+    for row in order.chunk_by(|&a, &b| {
+        bt.rt(rt.squads[a].unit).battle_pos == bt.rt(rt.squads[b].unit).battle_pos
+    }) {
+        for row in row.chunks(ROW) {
+            let ext: Vec<(i64, i64)> = row.iter().map(|&i| rt_extent(rt, i)).collect();
+            let width = ext.iter().map(|e| e.0).sum::<i64>() + GAP * (row.len() as i64 - 1);
+            let mut x = -width / 2;
+            for (&i, e) in row.iter().zip(&ext) {
+                out.push((i, to + right.along(x + e.0 / 2) - face.along(depth)));
+                x += e.0 + GAP;
+            }
+            depth += ext.iter().map(|e| e.1).max().unwrap_or(0) + GAP;
+        }
+    }
+    out
+}
+
+/// Пехота у ворот: рубит ли отряд `i` ворота (realtime — только дойдя до стены).
+pub(crate) fn rt_at_gate(rt: &RtBattle, i: usize) -> bool {
+    match (&rt.wall, rt.squads.get(i)) {
+        (Some(w), Some(s)) => {
+            s.status.active()
+                && s.pos.dist(P::new(w.x, rt.size.y / 2)) <= GATE_REACH * PX + s.radius()
+        }
+        _ => false,
+    }
+}
+
+/// Тараны дошли до ворот.
+pub(crate) fn rt_rams_ready(rt: &RtBattle) -> bool {
+    rt.now() >= RAM_WALK_MS
+}

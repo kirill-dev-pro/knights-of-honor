@@ -97,6 +97,10 @@ impl SimWorld {
                 self.combat.fights.insert(bid, f);
             }
         }
+        // бой, который ведёт игрок, идёт тиками realtime-движка (Q28)
+        if self.rt_step(t, bid) {
+            return;
+        }
         // свиток боя игрока не отвечен — раунды (и с ними ворота `RAM_APPROACH`) ждут ответа
         let waiting = self.lead_pending(bid);
         let due = self
@@ -335,6 +339,10 @@ impl SimWorld {
         if !self.combat.rules.live || !self.combat.fights.contains_key(&bid) {
             return self.retreat(t, army);
         }
+        // realtime-бой: армия бежит к своему краю, из боя выходит, когда уйдёт с поля (Q28)
+        if let Some(r) = self.rt_retreat(t, bid, army) {
+            return r;
+        }
         let b = self.armies.battles[&bid].clone();
         let mut f = self.combat.fights.remove(&bid).unwrap();
         let Some(side) = f.army(army).map(|a| a.side) else {
@@ -416,13 +424,14 @@ impl SimWorld {
                 starving: false,
                 was_siege: siege,
                 deployed,
+                rt: None,
             },
         );
     }
 
     /// Сверить бойцов с армиями боя: новые армии (подкрепления) встают в строй, ушедшие — `Left`;
     /// гарнизон, стража и башни — один раз.
-    fn fight_sync(&self, t: &SimTables, b: &Battle, f: &mut Fight) {
+    pub(crate) fn fight_sync(&self, t: &SimTables, b: &Battle, f: &mut Fight) {
         let bt = &t.battle;
         let now = self.armies.time_ms;
         let present: Vec<(ArmyId, Side)> = b
@@ -595,7 +604,7 @@ impl SimWorld {
     }
 
     /// Потери бойцов — в отряды армий и гарнизона (живые числа для панели и фигур).
-    fn write_back(&mut self, b: &Battle, f: &Fight) {
+    pub(crate) fn write_back(&mut self, b: &Battle, f: &Fight) {
         for x in &f.fighters {
             let men = if x.state == FState::Surrendered {
                 0
@@ -657,7 +666,7 @@ impl SimWorld {
     }
 
     /// Обстоятельства боя для навыков маршала армии `a` (Q9 `BattleContext`).
-    fn battle_ctx(&self, b: &Battle, f: &Fight, a: &FightArmy) -> BattleContext {
+    pub(crate) fn battle_ctx(&self, b: &Battle, f: &Fight, a: &FightArmy) -> BattleContext {
         let enemy = other(a.side);
         let enemy_rebels = f
             .armies
@@ -686,13 +695,14 @@ impl SimWorld {
         }
     }
 
-    fn edge(&self, a: ArmyId) -> Edge {
+    pub(crate) fn edge(&self, a: ArmyId) -> Edge {
         self.combat.edges.get(&a).copied().unwrap_or_default()
     }
 
-    /// Мораль бойца `i` сейчас: база 10 + события `morale.csv` + юнит, вера, преимущества, Стратегия
-    /// короля, навыки маршалов; итог — в `0…10` (`morale.in2`).
-    pub fn fighter_morale(&self, t: &SimTables, b: &Battle, f: &Fight, i: usize) -> i64 {
+    /// Постоянная часть морали бойца `i` без перевеса сил: база 10, юнит, вожди и навыки маршалов, вера,
+    /// преимущества, Стратегия короля, голод, море, лагерь, недавние победы. Общая для раундов Q15 и
+    /// realtime-боя Q28.
+    pub(crate) fn morale_standing(&self, t: &SimTables, b: &Battle, f: &Fight, i: usize) -> i64 {
         let bt = &t.battle;
         let ev = |k| bt.ev(k);
         let x = &f.fighters[i];
@@ -759,25 +769,6 @@ impl SimWorld {
         } else if own_army.is_some_and(|a| a.hungry) {
             m += ev(MoraleKind::Hunger).min;
         }
-        // перевес в числе
-        let (mine, theirs) = (f.side_men(side) as i64, f.side_men(other(side)) as i64);
-        let r = &self.combat.rules;
-        let o = ev(MoraleKind::Outnumber);
-        if theirs > 0 && mine > 0 {
-            let pct = mine * 100 / theirs;
-            let inv = theirs * 100 / mine;
-            m += if pct >= r.outnumber_2_pct {
-                o.max
-            } else if pct >= r.outnumber_1_pct {
-                o.max / 2
-            } else if inv >= r.outnumber_2_pct {
-                o.min
-            } else if inv >= r.outnumber_1_pct {
-                o.min / 2
-            } else {
-                0
-            };
-        }
         // на море
         if b.kind == BattleKind::Sea {
             m += ev(MoraleKind::InSea).max;
@@ -800,8 +791,40 @@ impl SimWorld {
                 }
             }
         }
-        for (k, sum) in std::mem::take(&mut by_kind) {
+        for (k, sum) in by_kind {
             m += ev(k).capped(sum);
+        }
+        m
+    }
+
+    /// Мораль бойца `i` сейчас: база 10 + события `morale.csv` + юнит, вера, преимущества, Стратегия
+    /// короля, навыки маршалов; итог — в `0…10` (`morale.in2`).
+    pub fn fighter_morale(&self, t: &SimTables, b: &Battle, f: &Fight, i: usize) -> i64 {
+        let bt = &t.battle;
+        let ev = |k| bt.ev(k);
+        let x = &f.fighters[i];
+        let now = self.armies.time_ms;
+        let side = x.side;
+        let army = x.src.army();
+        let mut m = self.morale_standing(t, b, f, i);
+        // перевес в числе
+        let (mine, theirs) = (f.side_men(side) as i64, f.side_men(other(side)) as i64);
+        let r = &self.combat.rules;
+        let o = ev(MoraleKind::Outnumber);
+        if theirs > 0 && mine > 0 {
+            let pct = mine * 100 / theirs;
+            let inv = theirs * 100 / mine;
+            m += if pct >= r.outnumber_2_pct {
+                o.max
+            } else if pct >= r.outnumber_1_pct {
+                o.max / 2
+            } else if inv >= r.outnumber_2_pct {
+                o.min
+            } else if inv >= r.outnumber_1_pct {
+                o.min / 2
+            } else {
+                0
+            };
         }
         // `MORALE_STANDING_CAP`: постоянная часть — в 0…10, потери и события боя — поверх неё
         if self.combat.rules.standing_cap {
@@ -814,6 +837,7 @@ impl SimWorld {
             m += l.clamp(l.max * lost / x.men0 as i64);
         }
         // события боя: бегство, сдача, отступление, гибель маршала / короля
+        let mut by_kind: BTreeMap<MoraleKind, i64> = BTreeMap::new();
         for md in &f.mods {
             if md.side == side && md.until_ms > now && (md.army.is_none() || md.army == army) {
                 *by_kind.entry(md.kind).or_default() += md.value;
@@ -979,7 +1003,14 @@ impl SimWorld {
 
     /// Маршал пал (`fate`): армия бежит, своя сторона — `knight_death` −3 на 3 мин (король —
     /// `king_death` −7 на 5 мин). Второй маршал стороны дерётся дальше.
-    fn marshal_falls(&self, t: &SimTables, f: &mut Fight, ai: usize, fate: Fate, now: u64) {
+    pub(crate) fn marshal_falls(
+        &self,
+        t: &SimTables,
+        f: &mut Fight,
+        ai: usize,
+        fate: Fate,
+        now: u64,
+    ) {
         let a = &mut f.armies[ai];
         if a.fallen {
             return;
@@ -1391,6 +1422,7 @@ impl SimWorld {
             starving: false,
             was_siege: b.kind == BattleKind::Siege,
             deployed: true,
+            rt: None,
         });
         let bt = &t.battle;
         let now = self.armies.time_ms;
