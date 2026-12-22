@@ -5,7 +5,7 @@ use super::army_tests::{add_squads, kt, war_line};
 use super::battle::{FormKind, LeadChoice, Src};
 use super::battle_nav::{Nav, Pass, castle};
 use super::battle_rt::*;
-use super::battle_rt_world::{RtOrder, battle_maps, pick_map};
+use super::battle_rt_world::{RtOrder, battle_maps, ladder_spots, pick_map};
 use super::rng::{SimRng, Stream};
 use super::save::SaveGame;
 use super::siege::KINDS;
@@ -994,8 +994,8 @@ fn castle_rings_open_only_where_they_should() {
                 "{slug}: пути через пролом {k} нет"
             );
         }
-        let spots = super::battle_rt_world::ladder_spots(slug, c);
-        assert_eq!(spots.len(), 4, "{slug}: лестницы");
+        let spots = ladder_spots(slug, c);
+        assert_eq!(spots.len(), 8, "{slug}: лестницы");
         for i in spots {
             let n = hole(OpeningKind::Ladder, i, 12);
             assert_eq!(
@@ -1154,7 +1154,12 @@ fn battle_maps_come_from_the_templates() {
 // ---------------------------------------------------------------------------------------------
 
 /// Армии живого боя на голом поле: 0 — ИИ, 1 — игрок, который не даёт приказов.
-fn vm_battle(json: &str, seed: u64, ticks: u64) -> (RtBattle, Vec<[i64; 3]>, Vec<[i64; 3]>) {
+fn vm_battle(
+    json: &str,
+    siege: bool,
+    seed: u64,
+    ticks: u64,
+) -> (RtBattle, Vec<[i64; 3]>, Vec<[i64; 3]>) {
     let track: Option<Vec<usize>> = std::env::var("KOH_TRACK")
         .ok()
         .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
@@ -1163,9 +1168,15 @@ fn vm_battle(json: &str, seed: u64, ticks: u64) -> (RtBattle, Vec<[i64; 3]>, Vec
     let bt = &t().battle;
     let mut rt = RtBattle::new(10240);
     rt.diamond = true;
+    if siege {
+        rt.map = "castle_arab_1".into();
+        rt.wall = Some(wall_of(&rt.map, vec![]));
+        rt.nav_sync();
+    }
     let sq = v["squads"].as_array().expect("отряды");
     for s in sq {
-        let ai = int(&s["army"]) == 0;
+        // в поле запись начата с армии ИИ, у штурма первой — оборона игрока
+        let ai = (int(&s["army"]) == 0) != siege;
         let guard = s["marshal"].as_bool().unwrap_or(false);
         let unit = t().army.u(s["unit"].as_str().expect("род"));
         rt.add_squad(
@@ -1181,9 +1192,9 @@ fn vm_battle(json: &str, seed: u64, ticks: u64) -> (RtBattle, Vec<[i64; 3]>, Vec
                 king: false,
                 prince: false,
                 tower: false,
-                engine: false,
+                engine: ai && int(&s["morale"]) == 0,
                 pos: P::px(int(&s["x"]), int(&s["y"])),
-                face: P::new(if ai { -DIR } else { DIR }, 0),
+                face: P::new(if ai != siege { -DIR } else { DIR }, 0),
                 ctx: SquadCtx {
                     morale: int(&s["morale"]),
                     ..Default::default()
@@ -1232,6 +1243,19 @@ fn vm_battle(json: &str, seed: u64, ticks: u64) -> (RtBattle, Vec<[i64; 3]>, Vec
                 );
             }
         }
+        // лестницы у стены на 45-й секунде, как в мосте
+        if siege && k == 450 {
+            let c = castle(&rt.map).unwrap();
+            let up = |n: usize| Opening {
+                pos: c.pieces[n].pos,
+                out: c.pieces[n].out(),
+                half: 12 * PX,
+                kind: OpeningKind::Ladder,
+            };
+            let ladders = ladder_spots(&rt.map, c).into_iter().map(up).collect();
+            rt.wall = Some(wall_of(&rt.map, ladders));
+            rt.nav_sync();
+        }
         rt.step(&RtEnv {
             bt,
             seed,
@@ -1261,17 +1285,23 @@ const VM_FIELD_1: &str = include_str!("../../docs/calibration/battle-rt/field-id
 #[ignore = "печатает кривые потерь для сверки"]
 fn vm_curves() {
     let second = include_str!("../../docs/calibration/battle-rt/field-idle-2.json");
-    for (n, json) in [VM_FIELD_1, second].into_iter().enumerate() {
-        let runs: Vec<_> = (1..=4).map(|s| vm_battle(json, s, 2400)).collect();
-        println!("поле {}: сек |  VM: ИИ игрок | у нас, 4 зерна", n + 1);
+    let siege = include_str!("../../docs/calibration/battle-rt/siege-idle-1.json");
+    for (name, json, wall) in [
+        ("поле 1", VM_FIELD_1, false),
+        ("поле 2", second, false),
+        ("штурм", siege, true),
+    ] {
+        let runs: Vec<_> = (1..=4).map(|s| vm_battle(json, wall, s, 2400)).collect();
+        println!("{name}: сек |  VM: ИИ игрок | у нас, 4 зерна");
         for k in 0..48 {
             let at = k as i64 * 5;
             let vm = runs[0].1.iter().rfind(|r| r[0] <= at).unwrap();
+            let (ai, own) = if wall { (vm[2], vm[1]) } else { (vm[1], vm[2]) };
             let us: Vec<String> = runs
                 .iter()
                 .map(|r| format!("{:4} {:4}", r.2[k][1], r.2[k][2]))
                 .collect();
-            println!("{at:3} | {:4} {:4} | {}", vm[1], vm[2], us.join(" | "));
+            println!("{at:3} | {ai:4} {own:4} | {}", us.join(" | "));
         }
     }
 }

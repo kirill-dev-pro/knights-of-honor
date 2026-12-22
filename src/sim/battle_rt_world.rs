@@ -980,8 +980,11 @@ impl SimWorld {
     }
 }
 
-/// Лестницы — у четырёх кусков стены между местами проломов, ближних к воротам; не ближе трёх кусков друг к
-/// другу.
+/// Сколько лестниц ставят: по одной на лестничника (`SQUAD SIZE` 8), вплотную, через кусок стены (VM: шесть
+/// подряд и две рядом).
+const LADDERS: usize = 8;
+
+/// Лестницы — у кусков прямой стены, ближних к воротам, в стороне от главного пролома.
 pub(crate) fn ladder_spots(slug: &str, c: &Castle) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();
     for &n in &c.front {
@@ -992,11 +995,10 @@ pub(crate) fn ladder_spots(slug: &str, c: &Castle) -> Vec<usize> {
         if run
             && bare(slug, &c.pieces[n])
             && c.breaches[..1].iter().all(|b| far(b[1], 3))
-            && out.iter().all(|&q| far(q, 3))
         {
             out.push(n);
         }
-        if out.len() == 4 {
+        if out.len() == LADDERS {
             break;
         }
     }
