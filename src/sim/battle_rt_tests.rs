@@ -355,6 +355,60 @@ fn stand_ground_keeps_the_place() {
     );
 }
 
+/// Лагерь застали врасплох: отряд в палатке врага не ищет и не стреляет, бьют его вдвое; приказ поднимает.
+#[test]
+fn camped_squad_is_caught_unaware() {
+    let mut rt = RtBattle::new(4096);
+    let a = squad(&mut rt, Side::Attacker, "swordsman", 24, 1000, 1000);
+    let b = squad(&mut rt, Side::Defender, "archer", 24, 1500, 1000);
+    let e = env(false, 0);
+    let (ma, mb) = (rt.squads[a].first as usize, rt.squads[b].first as usize);
+    let plain = rt.melee_chance(&e, ma, mb);
+    rt.camp(&t().battle, b, P::px(1500, 1000), P::new(-DIR, 0));
+    assert_eq!(rt.melee_chance(&e, ma, mb), plain * 2);
+    // нападение на лагерь — ещё ×3/2, на укреплённый — ×⅔
+    rt.squads[a].ctx.kind_pct = 50;
+    assert_eq!(rt.melee_chance(&e, ma, mb), plain * 2 * 150 / 100);
+    rt.squads[a].ctx.kind_pct = -33;
+    assert_eq!(rt.melee_chance(&e, ma, mb), plain * 2 * 67 / 100);
+    rt.squads[a].ctx.kind_pct = 0;
+    run(&mut rt, 100, |_| false);
+    assert_eq!(rt.squads[b].status, Status::Idle);
+    assert!(rt.squads[b].camped && !noted(&rt, b, RtNote::Volley));
+    // приказ — и стрелки бьют залпом
+    rt.order_attack(&t().battle, b, a, false);
+    assert!(!rt.squads[b].camped);
+    run(&mut rt, 100, |rt| noted(rt, b, RtNote::Volley));
+    assert!(noted(&rt, b, RtNote::Volley));
+}
+
+/// «Пополнить стрелы»: к своей палатке, 6 с там — полный колчан, и назад.
+#[test]
+fn tent_refills_the_quiver() {
+    let mut rt = RtBattle::new(4096);
+    let b = squad(&mut rt, Side::Defender, "archer", 24, 2000, 2000);
+    let bt = &t().battle;
+    assert!(!rt.order_reload(bt, b), "палатки нет");
+    let tent = P::px(2000, 2000);
+    rt.camp(bt, b, tent, P::new(-DIR, 0));
+    let post = P::px(1800, 2000);
+    rt.order_move(bt, b, post, None, false);
+    run(&mut rt, 300, |rt| rt.squads[b].order == Order::None);
+    assert!(!rt.squads[b].camped);
+    assert!(!rt.order_reload(bt, b), "колчаны полны");
+    rt.squads[b].arrows = 0;
+    assert!(rt.order_reload(bt, b));
+    run(&mut rt, 300, |rt| rt.squads[b].reloading());
+    assert!(rt.squads[b].pos.dist(tent) <= 32 * PX);
+    let t0 = rt.now();
+    run(&mut rt, 300, |rt| noted(rt, b, RtNote::Reloaded));
+    assert!((6000..6300).contains(&(rt.now() - t0)), "{}", rt.now() - t0);
+    let s = &rt.squads[b];
+    assert_eq!((s.arrows, s.camped), (s.arrows_max, false));
+    run(&mut rt, 300, |rt| rt.squads[b].order == Order::None);
+    assert!(rt.squads[b].pos.dist(post) <= 32 * PX);
+}
+
 // ---------------------------------------------------------------------------------------------
 // ИИ
 // ---------------------------------------------------------------------------------------------
@@ -742,12 +796,12 @@ fn at_paris(kind: BattleKind, walls: &[&str], engines: &[&str]) -> (SimWorld, Ba
     (w, id)
 }
 
-/// Все отряды игрока — на ближайших врагов.
+/// Все отряды игрока, кроме маршала (без него армия бежит), — на ближайших врагов.
 fn attack_all(w: &mut SimWorld, id: BattleId) {
     let me = mine(w, id);
     for i in me {
         let rt = w.rt_battle(id).unwrap();
-        if rt.squads[i].engine || rt.squads[i].order != Order::None {
+        if rt.squads[i].engine || rt.squads[i].guard || rt.squads[i].order != Order::None {
             continue;
         }
         let foe = (0..rt.squads.len())
@@ -791,6 +845,50 @@ fn every_land_battle_kind_can_be_led_to_the_end() {
     }
 }
 
+/// Нападение на лагерь: защитники — в палатках карты, каждый в своей, маршал — в `tent_noble`; к началу боя
+/// ИИ их поднимает, когда враг близко.
+#[test]
+fn camp_defenders_sleep_in_the_tents() {
+    for (kind, pct) in [
+        (BattleKind::CampAssault, 50),
+        (BattleKind::FortifiedCampAssault, -33),
+    ] {
+        let (mut w, id) = at_paris(kind, &[], &[]);
+        let rt = w.rt_battle(id).unwrap();
+        let tents = crate::sim::battle_nav::tents(&rt.map);
+        assert!(tents.len() >= 12);
+        let mut seen = std::collections::BTreeSet::new();
+        for s in rt.squads.iter().filter(|s| !s.tower) {
+            if s.side == Side::Attacker {
+                assert_eq!((s.ctx.kind_pct, s.tent), (pct, None));
+                continue;
+            }
+            let n = tents.iter().position(|x| Some(x.pos) == s.tent).unwrap();
+            assert!(s.camped && seen.insert(n), "{kind:?}: палатка {n}");
+            assert!(!s.guard || tents[n].noble);
+            assert!(s.pos.dist(tents[n].pos) <= 64 * PX, "{kind:?}: {:?}", s.pos);
+        }
+        assert!(!seen.is_empty());
+        w.fight_deploy(id);
+        for _ in 0..240 {
+            if w.rt_battle(id).is_none_or(|rt| {
+                rt.squads
+                    .iter()
+                    .any(|s| s.side == Side::Defender && !s.camped)
+            }) {
+                break;
+            }
+            attack_all(&mut w, id);
+            w.advance(t(), 1000);
+        }
+        assert!(w.rt_battle(id).is_none_or(|rt| {
+            rt.squads
+                .iter()
+                .any(|s| s.side == Side::Defender && !s.camped)
+        }));
+    }
+}
+
 /// Стена держит, пока цела: внутрь — только проломом, воротами или по лестнице.
 #[test]
 fn wall_is_crossed_only_through_openings() {
@@ -820,6 +918,14 @@ fn wall_is_crossed_only_through_openings() {
         if !breached {
             assert_eq!(inside(rt), 0, "сквозь целую стену не ходят");
         }
+        let nav = rt.ground().unwrap();
+        let out = |s: &RtSquad| {
+            s.side == Side::Defender
+                && s.status == Status::Idle
+                && !nav.inside(s.pos)
+                && !nav.on_wall(s.pos)
+        };
+        assert!(!rt.squads.iter().any(out), "гарнизон отходит в город");
         if rt.tick % 10 == 0 {
             attack_all(&mut w, id);
         }
@@ -857,7 +963,7 @@ fn castle_rings_open_only_where_they_should() {
         // за воротами, на площади
         let town = |n: &Nav| {
             let p = gate.pos - gate.out().along(200 * PX);
-            n.near(p, Pass::Town, 0, true)
+            n.near(p, Pass::Town, 0, Some(true))
                 .unwrap_or_else(|| panic!("{slug}: негде стоять"))
         };
         let joined = |n: &Nav, p: Pass| n.zone(out, p) != 0 && n.zone(out, p) == n.zone(town(n), p);
@@ -1154,15 +1260,18 @@ const VM_FIELD_1: &str = include_str!("../../docs/calibration/battle-rt/field-id
 #[test]
 #[ignore = "печатает кривые потерь для сверки"]
 fn vm_curves() {
-    let runs: Vec<_> = (1..=4).map(|s| vm_battle(VM_FIELD_1, s, 2400)).collect();
-    println!("сек |  VM: ИИ игрок | у нас, 4 зерна");
-    for k in 0..48 {
-        let at = k as i64 * 5;
-        let vm = runs[0].1.iter().rfind(|r| r[0] <= at).unwrap();
-        let us: Vec<String> = runs
-            .iter()
-            .map(|r| format!("{:4} {:4}", r.2[k][1], r.2[k][2]))
-            .collect();
-        println!("{at:3} | {:4} {:4} | {}", vm[1], vm[2], us.join(" | "));
+    let second = include_str!("../../docs/calibration/battle-rt/field-idle-2.json");
+    for (n, json) in [VM_FIELD_1, second].into_iter().enumerate() {
+        let runs: Vec<_> = (1..=4).map(|s| vm_battle(json, s, 2400)).collect();
+        println!("поле {}: сек |  VM: ИИ игрок | у нас, 4 зерна", n + 1);
+        for k in 0..48 {
+            let at = k as i64 * 5;
+            let vm = runs[0].1.iter().rfind(|r| r[0] <= at).unwrap();
+            let us: Vec<String> = runs
+                .iter()
+                .map(|r| format!("{:4} {:4}", r.2[k][1], r.2[k][2]))
+                .collect();
+            println!("{at:3} | {:4} {:4} | {}", vm[1], vm[2], us.join(" | "));
+        }
     }
 }

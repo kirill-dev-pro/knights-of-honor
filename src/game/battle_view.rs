@@ -41,6 +41,7 @@ use crate::data::particles::ParticleSheet;
 use crate::data::screens::IRect;
 use crate::sim::army::{Battle, BattleId, BattleKind, Side, Terrain, Weather};
 use crate::sim::battle::{Density, FState, FormKind, LeadChoice, Src};
+use crate::sim::battle_rt::Order;
 use crate::sim::battle_rt_world::RtOrder;
 use crate::view::atmosphere::{MapWeather, battle_weather, field_particle_count, haze};
 use crate::view::raster::recolor;
@@ -354,6 +355,8 @@ enum Act {
     Wheel(i8),
     Stand,
     Hold,
+    /// К палатке за стрелами (Q28, лагерь).
+    Reload,
     Begin,
     Exit,
     /// Значок отряда на нижней панели (Q28).
@@ -1022,14 +1025,16 @@ fn debug_scene(
         );
     }
     w.combat.rules.live = true;
-    let kind = if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) {
-        BattleKind::RiverCross
-    } else if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
-        BattleKind::CampAssault
-    } else {
-        BattleKind::OpenField
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    // Ctrl+Alt — в лагере стоит сам король
+    let (kind, att, def) = match (alt, ctrl) {
+        (true, true) => (BattleKind::CampAssault, r, id),
+        (true, false) => (BattleKind::RiverCross, id, r),
+        (false, true) => (BattleKind::CampAssault, id, r),
+        (false, false) => (BattleKind::OpenField, id, r),
     };
-    match w.request_battle(&tables, kind, prov, vec![id], vec![r]) {
+    match w.request_battle(&tables, kind, prov, vec![att], vec![def]) {
         Ok(bid) => {
             info!("бой Q16: отладочный бой {bid} в боевом виде");
             w.battle_lead(bid, LeadChoice::Lead);
@@ -1099,7 +1104,7 @@ fn apply_act(
                 }
             }
         }
-        Act::Exit | Act::Lead | Act::Watch | Act::Pick(_) | Act::Retreat => {}
+        Act::Exit | Act::Lead | Act::Watch | Act::Pick(_) | Act::Retreat | Act::Reload => {}
     }
 }
 
@@ -1125,6 +1130,7 @@ fn rt_act(
         Act::Wheel(k) => RtOrder::Wheel(k as i32),
         Act::Stand => RtOrder::StandGround(!flag(|s| s.stand)),
         Act::Hold => RtOrder::HoldFire(!flag(|s| s.hold)),
+        Act::Reload => RtOrder::Reload,
         Act::Pick(i) => {
             if add && !scene.group.contains(&i) {
                 scene.group.push(i);
@@ -1173,7 +1179,10 @@ fn rt_act(
         _ => return false,
     };
     let group = scene.group.clone();
-    w.rt_order(t, bid, &group, order);
+    let n = w.rt_order(t, bid, &group, order);
+    if order == RtOrder::Reload {
+        info!("бой Q28: к палаткам за стрелами — отрядов {n}");
+    }
     true
 }
 
@@ -1223,6 +1232,7 @@ fn scene_input(
         (KeyCode::KeyR, Act::Wheel(1)),
         (KeyCode::KeyG, Act::Stand),
         (KeyCode::KeyF, Act::Hold),
+        (KeyCode::KeyT, Act::Reload),
     ] {
         if keys.just_pressed(key) && !(debug_weather && key == KeyCode::KeyW) {
             apply_act(w, t, &mut scene, act, false);
@@ -1875,6 +1885,12 @@ fn scene_hud(
     });
     let levels = &tables.battle.levels;
     let rsel = sel.and_then(|i| rt?.squads.get(i));
+    // у кого в группе есть палатка и колчан: `true` — уже идут за стрелами
+    let tents = rt.and_then(|rt| {
+        let mut own = scene.group.iter().filter_map(|&i| rt.squads.get(i));
+        own.find(|s| s.tent.is_some() && s.arrows_max > 0)
+            .map(|s| matches!(s.order, Order::Reload { .. }))
+    });
     let rt_sig = rt.map(|rt| {
         (
             if scene.phase == Phase::Fight {
@@ -1882,7 +1898,10 @@ fn scene_hud(
             } else {
                 0
             },
-            rsel.map_or([0; 3], |s| [s.stamina / 10, s.arrows, s.status as i32]),
+            rsel.map_or([0; 3], |s| {
+                let tent = s.camped as i32 * 16 + s.reloading() as i32 * 32;
+                [s.stamina / 10, s.arrows, s.status as i32 + tent]
+            }),
             own.iter()
                 .map(|&i| {
                     let (k, _) = rt_view::gauge(&rt.squads[i], scene.filter, levels);
@@ -1901,7 +1920,11 @@ fn scene_hud(
         def: dm,
         morale_a: amor,
         morale_d: dmor,
-        form: fsig.unwrap_or((0, 0, 0, false, false, false)),
+        form: {
+            let mut f = fsig.unwrap_or((0, 0, 0, false, false, false));
+            f.5 = tents.is_some();
+            f
+        },
         msg: scene.msg.len() as i32,
         men: card.map_or(0, |x| x.men),
         terrain: b.terrain,
@@ -2217,6 +2240,9 @@ fn scene_hud(
     p.button("R", 582, 650, 26, 26, false, Act::Wheel(1));
     p.button("G стоять", 616, 650, 66, 26, st, Act::Stand);
     p.button("F молча", 686, 650, 62, 26, ho, Act::Hold);
+    if let Some(on) = tents {
+        p.button("T стрелы", 752, 650, 66, 26, on, Act::Reload);
+    }
     if scene.phase == Phase::Deploy {
         p.button("Начать бой", 216, 684, 120, 28, true, Act::Begin);
     } else {

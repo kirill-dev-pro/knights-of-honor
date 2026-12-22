@@ -231,6 +231,33 @@ pub fn castle(slug: &str) -> Option<&'static Castle> {
     .get(slug)
 }
 
+/// Палатка лагеря: вход, где встаёт отряд.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tent {
+    /// Маршальская (`tent_noble`): маршал со свитой ночует только в такой.
+    pub noble: bool,
+    pub pos: P,
+}
+
+/// Палатки карты лагеря, ближние к середине поля — первыми; на прочих картах пусто.
+pub fn tents(slug: &str) -> &'static [Tent] {
+    static V: OnceLock<BTreeMap<String, Vec<Tent>>> = OnceLock::new();
+    V.get_or_init(|| {
+        let raw: BTreeMap<String, Vec<[i64; 3]>> =
+            serde_json::from_str(include_str!("../../web/assets/data/battle_tents.json"))
+                .expect("battle_tents.json");
+        let tent = |t: [i64; 3]| Tent {
+            noble: t[0] == 1,
+            pos: P::px(t[1], t[2]),
+        };
+        raw.into_iter()
+            .map(|(k, v)| (k, v.into_iter().map(tent).collect()))
+            .collect()
+    })
+    .get(slug)
+    .map_or(&[], Vec::as_slice)
+}
+
 // ---------------------------------------------------------------------------------------------
 // сетка
 // ---------------------------------------------------------------------------------------------
@@ -359,11 +386,14 @@ impl Nav {
         (0..=n).all(|k| self.free(P::new(a.x + d.x * k / n, a.y + d.y * k / n), who))
     }
 
-    /// Ближайшее к `p` свободное место области `zone` (0 — любой); `inner` — лишь внутри города.
-    pub fn near(&self, p: P, who: Pass, zone: u16, inner: bool) -> Option<P> {
+    /// Ближайшее к `p` свободное место области `zone` (0 — любой); `inner` — лишь внутри города или лишь
+    /// снаружи.
+    pub fn near(&self, p: P, who: Pass, zone: u16, inner: Option<bool>) -> Option<P> {
         let fits = |i: usize| {
             let z = self.zone[who as usize][i];
-            z != 0 && (zone == 0 || z == zone) && (!inner || self.inner.get(i) == Some(&true))
+            z != 0
+                && (zone == 0 || z == zone)
+                && inner.is_none_or(|v| v == self.inner.get(i).copied().unwrap_or(false))
         };
         if self.at(p).is_some_and(fits) {
             return Some(p);

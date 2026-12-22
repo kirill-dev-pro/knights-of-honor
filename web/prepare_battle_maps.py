@@ -12,6 +12,7 @@
   battle/objects.png|json   атлас объектов: деревья, кусты, камни, дома, палатки, стены: [x, y, w, h, ox, oy, пятно]
   data/battle_pass.json     непроходимые клетки 32 px полей (дома, скалы, озёра — `.pass`): серии по строкам
   data/battle_castles.json  кольца стен шаблонов `castle assault`: центр, куски [вид, сторона, x, y]
+  data/battle_tents.json    палатки лагерей: [маршальская, x, y] — вход (`entry` из `tents/*.pass`), от середины поля
   battle/castle.png|json    атлас кусков стены: ступени разрушения, зубцы, створки ворот — частокол / камень / вал
   battle/flags.png|flags_w  знамёна отрядов: полотнище и 31 узор (столбцы 40 px) × 15 кадров, _w — вес перекраски
   battle/icons.png|json     значки отрядов боя (Units/Icons/battle_view, из PNG-зеркала art/full/png): 16 в ряд,
@@ -218,6 +219,17 @@ def castle(path):
     return dict(center=[cx, cy], arab=int('arab' in c['id']), pieces=out)
 
 
+def tents(path, size, passes):
+    """Палатки карты: [маршальская 0/1, x, y входа], ближние к середине поля — первыми (`x:566690`)."""
+    res = []
+    for oid, x, y, _ in objects(path):
+        if oid.startswith('tent_'):
+            v = tree(passes[oid])['refpoint_0']['points'].split(',')
+            dx, dy = np.frombuffer(bytes(int(b) for b in v[:8]), '<i4')
+            res.append([int(oid == 'tent_noble'), x + int(dx) * 8, y + int(dy) * 8])
+    return sorted(res, key=lambda t: ((t[1] - size // 2) ** 2 + (t[2] - size // 2) ** 2, t))
+
+
 def runs(fine):
     """Клетки 8 px → клетки CELL, занятые наполовину и больше: серии «пусто, занято, пусто…» по строкам."""
     k = CELL // 8
@@ -421,7 +433,7 @@ def main():
 
     # --- объекты
     odefs, passes = object_defs()
-    names, lost, per, cells, rings = {}, {}, {}, {}, {}
+    names, lost, per, cells, rings, camps = {}, {}, {}, {}, {}, {}
     for m, d in drawn:
         res = []
         fine = np.zeros((m['size'] // 8, m['size'] // 8), bool)
@@ -445,8 +457,12 @@ def main():
         cells[m['slug']] = runs(fine)
         if m['kind'] == 'castle assault':
             rings[m['slug']] = castle(os.path.join(d, 'structs.ini'))
+        elif m['kind'].endswith('camp attack'):
+            camps[m['slug']] = tents(os.path.join(d, 'structs.ini'), m['size'], passes)
     json.dump(cells, open(out('data/battle_pass.json'), 'w'), separators=(',', ':'))
     json.dump(rings, open(out('data/battle_castles.json'), 'w'), separators=(',', ':'))
+    json.dump(camps, open(out('data/battle_tents.json'), 'w'), separators=(',', ':'))
+    print('палатки:', {k: len(v) for k, v in camps.items()})
     print('кольца стен:', {k: len(v['pieces']) for k, v in rings.items()})
     wall_atlas(rings)
     print('объектов', sum(names.values()), 'видов', len(names), 'нет картинки:', lost)

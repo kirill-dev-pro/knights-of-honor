@@ -1945,6 +1945,9 @@ pub fn wall_under(rt: &RtBattle, cam: Vec2, v: Vec2) -> Option<(bool, bool)> {
 /// Состояние отряда словами — карточка HUD.
 pub fn status_label(s: &RtSquad) -> &'static str {
     match s.status {
+        Status::Moving if s.camped => "идёт к палатке",
+        Status::Idle if s.camped && s.reloading() => "пополняет стрелы",
+        Status::Idle if s.camped => "в палатке",
         Status::Idle if s.regroup => "строится",
         Status::Idle => "стоит",
         Status::Moving => "идёт",

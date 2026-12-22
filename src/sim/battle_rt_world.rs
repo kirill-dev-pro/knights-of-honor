@@ -12,7 +12,7 @@ use super::battle::{
     Density, FState, Fight, FormKind, Formation, LeadChoice, MoraleKind, Note, Src, TimedMod,
     other, side_index,
 };
-use super::battle_nav::{Castle, PIECE, bare, castle};
+use super::battle_nav::{Castle, PIECE, bare, castle, tents};
 use super::battle_rt::{
     FORM_LINE, FORM_SQUARE, FORM_WEDGE, NewSquad, Opening, OpeningKind, P, PX, Projectile,
     RtBattle, RtEnv, SPACING_STEP, SquadCtx, Status, TICK_MS, Wall,
@@ -149,6 +149,8 @@ pub enum RtOrder {
     Wheel(i32),
     StandGround(bool),
     HoldFire(bool),
+    /// К своей палатке за стрелами (лагерь).
+    Reload,
 }
 
 pub fn form_code(k: FormKind) -> u8 {
@@ -375,6 +377,8 @@ impl SimWorld {
             };
         }
         match side {
+            // кому не хватило палатки — посреди лагеря
+            Side::Defender if !tents(&rt.map).is_empty() => P::new(w / 2, h / 2),
             Side::Attacker => P::new(w / 4, h / 2),
             Side::Defender => P::new(w * 3 / 4, h / 2),
         }
@@ -475,6 +479,23 @@ impl SimWorld {
                 }
                 _ => rows.push(i),
             }
+        }
+        // лагерь застали врасплох (`x:566690`): отряд за отрядом — в свободную палатку, ближнюю к середине
+        if side == Side::Defender {
+            let free = |rt: &RtBattle, p: P| rt.squads.iter().all(|s| s.tent != Some(p));
+            rows.sort_by_key(|&i| (!rt.squads[i].guard, i));
+            rows.retain(|&i| {
+                let s = &rt.squads[i];
+                let guard = s.guard;
+                let tent = tents(&rt.map)
+                    .iter()
+                    .find(|x| (x.noble || !guard) && free(rt, x.pos))
+                    .filter(|_| !late && !s.engine);
+                if let Some(x) = tent {
+                    rt.camp(bt, i, x.pos, fwd);
+                }
+                tent.is_none()
+            });
         }
         // ряды
         rows.sort_by_key(|&i| (bt.rt(f.fighters[i].unit).battle_pos, i));
@@ -657,6 +678,13 @@ impl SimWorld {
             c.ranged_pct = e.ranged_damage_pct;
             c.arrows_pct = e.arrows_pct;
         }
+        // множители сторон по типу боя (`x:574030`)
+        c.kind_pct = match (b.kind, x.side) {
+            (BattleKind::CampAssault, Side::Attacker) => 50,
+            // оборона ×3/2: доля нападающего — ⅔
+            (BattleKind::FortifiedCampAssault, Side::Attacker) => -33,
+            _ => 0,
+        };
         c
     }
 
@@ -946,6 +974,7 @@ impl SimWorld {
                 rt.squads[i].enemy = None;
             }),
             RtOrder::HoldFire(on) => ids.iter().for_each(|&i| rt.squads[i].hold = on),
+            RtOrder::Reload => done = ids.iter().filter(|&&i| rt.order_reload(bt, i)).count(),
         }
         done
     }
@@ -1020,6 +1049,9 @@ fn rt_extent(rt: &RtBattle, i: usize) -> (i64, i64) {
 /// Расстановка до боя: только своя половина (до стены — с запасом, до реки — свой берег).
 fn rt_deploy_ok(rt: &RtBattle, i: usize, p: P) -> bool {
     let s = &rt.squads[i];
+    if s.camped {
+        return false;
+    }
     if let Some((a, _)) = rt.river {
         return match s.side {
             Side::Attacker => p.y > a + 500 * PX,
@@ -1036,6 +1068,7 @@ fn rt_deploy_ok(rt: &RtBattle, i: usize, p: P) -> bool {
     let mid = rt.size.x / 2;
     match s.side {
         Side::Attacker => p.x < mid - 500 * PX,
+        Side::Defender if !tents(&rt.map).is_empty() => p.x > mid - 200 * PX,
         Side::Defender => p.x > mid + 500 * PX,
     }
 }

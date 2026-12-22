@@ -83,6 +83,9 @@ F9 мораль (по умолчанию). Выносливости и колч�
 
 ## День/ночь и погода
 
+Штрафы ниже — догадка раундов Q15. Realtime-бой (Q28) их не берёт: в `KoH.exe` ночь и погода на бой не влияют, кроме
+Ночного охотника и засады (`docs/BATTLE-RT-SPEC.md` §5а).
+
 `request_battle` бросает от `Stream::BattleView`: ночь 20 % (`NIGHT_PCT`), дождь 15 %
 (`RAIN_PCT`), снег 10 % в горах (`SNOW_PCT`). Ночь: тёмная пелена над полем, лунный медальон,
 штрафы `NIGHT_RANGED` 75 % и `NIGHT_MELEE` 90 %; «Ночной охотник» маршала атакующего работает
@@ -155,7 +158,7 @@ Town Assault, Siege, River Cross, Camp Assault, Fortified Camp Assault; **Sea Ba
   `army::army_keys/army_input/army_cycle`, `map::map_input`, `hud::minimap_input`,
   `ui::ui_clicks` (кнопки панели), `ui::hud_buttons_hover`, `battle_ui::draw_news/battle_input`
   (вести под сценой). Пауза и скорость (`sim_keys`) работают.
-* **Shift+G** — отладочный бой сразу в боевом виде (мятежники, как Shift+B для панели Q15); с Alt — переправа,
+* **Shift+G** — отладочный бой сразу в боевом виде (мятежники, как Shift+B для панели Q15); с Alt — переправа, с Ctrl+Alt — свой лагерь,
   с Ctrl — лагерь (Q28).
 * **Shift+W** в боевом виде — погода боя ясно → дождь → снег (отладка листов `particles.in2`;
   меняет `Battle.weather`, а с ней и штраф стрелкам). Клин — по-прежнему W без Shift.

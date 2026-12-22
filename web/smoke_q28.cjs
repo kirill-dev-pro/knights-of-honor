@@ -2,14 +2,15 @@
 // web/smoke_q16.cjs), Shift+G — отладочный бой сразу в боевом виде: расстановка на карте-шаблоне, выбор
 // рамкой, протяжка ПКМ (место и сторона строя), Space — бой, приказ «бить» по отряду врага, схватка,
 // фильтры, камера по миникарте; Shift+S дважды — осада и штурм города со
-// стеной; Alt+Shift+G — переправа; Ctrl+Shift+G — лагерь. Каждый сценарий — своя страница. Запуск:
+// стеной; Alt+Shift+G — переправа; Ctrl+Shift+G — лагерь. Ctrl+Alt+Shift+G — свой лагерь
+// (палатки, стрелы — T). Каждый сценарий — своя страница. Запуск:
 //
 //   python3 web/serve.py 8128 web/dist &
 //   URL=http://127.0.0.1:8128/ PWCORE=… CHROME=… node web/smoke_q28.cjs docs/smoke/q28
 const { chromium } = require(process.env.PWCORE || 'playwright-core');
 
 const out = process.argv[2] || '.';
-const only = process.argv[3]; // field | siege | river | camp; без него — все
+const only = process.argv[3]; // field | siege | river | camp | tents; без него — все
 
 async function run(scenario) {
   const browser = await chromium.launch({
@@ -67,14 +68,14 @@ async function run(scenario) {
     await page.waitForTimeout(500);
   };
   // Shift+клавиша с повторами: на медленном headless нажатие иногда не попадает в кадр Bevy
-  const shiftKey = async (k, s, from, tries = 5, mod = '') => {
+  const shiftKey = async (k, s, from, tries = 5, ...mods) => {
     for (let a = 0; a < tries && !has(s, from); a++) {
       await page.keyboard.down('Shift');
-      if (mod) await page.keyboard.down(mod);
+      for (const m of mods) await page.keyboard.down(m);
       await page.waitForTimeout(250);
       await page.keyboard.press(k);
       await page.waitForTimeout(250);
-      if (mod) await page.keyboard.up(mod);
+      for (const m of mods) await page.keyboard.up(m);
       await page.keyboard.up('Shift');
       for (let i = 0; i < 16 && !has(s, from); i++) await page.waitForTimeout(250);
     }
@@ -112,6 +113,42 @@ async function run(scenario) {
       await page.waitForTimeout(2500);
       await shot(`${scenario}_04_${i}`);
     }
+  } else if (scenario === 'tents') {
+    // Ctrl+Alt+Shift+G — мятежники нападают на лагерь короля: отряды в палатках, приказ их поднимает
+    const b0 = logs.length;
+    await shiftKey('KeyG', 'бой Q28: поле', b0, 5, 'Control', 'Alt');
+    await waitLog('бой Q28: карта', b0, 60);
+    await page.waitForTimeout(3000);
+    await click(909, 703, 1200);
+    await shot('tents_01_deploy');
+    await key('Space', 700);
+    await waitLog('бой Q16: бой начат', b0, 20);
+    await page.waitForTimeout(2000);
+    await key('KeyA', 400);
+    await shot('tents_02_camped');
+    // короля — в тыл (спящего его убивают, и бой кончен), пехоту и конницу — к лучникам
+    await click(370, 703, 300);
+    await click(909 + 45, 703, 400, 'right');
+    for (const x of [420, 470, 620]) {
+      await click(x, 703, 300);
+      await click(330, 400, 400, 'right');
+    }
+    // два отряда лучников — навстречу врагу
+    await click(520, 703, 300);
+    await page.keyboard.down('Shift');
+    await click(570, 703, 300);
+    await page.keyboard.up('Shift');
+    await click(200, 330, 400, 'right');
+    // стрелки постреляли — за стрелами к палаткам (без расхода отряд приказа не берёт)
+    const sent = () => logs.slice(b0).some((l) => /к палаткам за стрелами — отрядов [1-9]/.test(l));
+    for (let i = 0; i < 40 && !sent() && !has('бой Q15: исход', b0); i++) {
+      await page.waitForTimeout(3000);
+      await key('KeyT', 500);
+    }
+    await shot('tents_03_reload');
+    if (!sent()) throw new Error('приказ пополнить стрелы не принят:\n' + logs.slice(-12).join('\n'));
+    await page.waitForTimeout(6000);
+    await shot('tents_04_back');
   } else if (scenario === 'field') {
     // 1. Shift+G — бой в боевом виде: поле по карте-шаблону, расстановка
     const b0 = logs.length;
@@ -227,7 +264,7 @@ async function run(scenario) {
 }
 
 (async () => {
-  for (const s of ['field', 'siege', 'river', 'camp']) if (!only || only === s) await run(s);
+  for (const s of ['field', 'siege', 'river', 'camp', 'tents']) if (!only || only === s) await run(s);
 })().catch((e) => {
   console.error(e);
   process.exit(1);
