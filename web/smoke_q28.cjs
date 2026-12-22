@@ -89,16 +89,7 @@ async function run(scenario) {
   await click(861 + 63, 687 + 26, 600);
   await waitLog('карта партии', before);
   await page.waitForTimeout(2500);
-  // Tab — армия короля; найм 3 отрядов из стартовой казны (вкладка «Край»), как в smoke_q16
-  await key('Tab', 1200);
-  await click(190 + 33, 617 + 24, 900);
-  await click(560 + 292, 354, 700);
-  for (const i of (process.env.ROWS || '0,0,0').split(',').map(Number)) {
-    await click(560 + 318, 300 + 80 + 26 * i, 700);
-  }
-  await shot(`${scenario}_00_recruit`);
-  await click(560 + 416, 540, 600);
-
+  // войско королю выдаёт отладка (Shift+G — по отряду каждого рода, Shift+S — пехота, лучники и машины)
 
   if (scenario === 'river' || scenario === 'camp') {
     // Alt+Shift+G — переправа, Ctrl+Shift+G — лагерь: карта, середина поля, схватка

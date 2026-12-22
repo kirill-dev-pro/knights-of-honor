@@ -14,7 +14,7 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
     executablePath: process.env.CHROME || undefined,
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
   const logs = [];
   page.on('console', (m) => logs.push(m.type() + ': ' + m.text()));
   page.on('pageerror', (e) => logs.push('pageerror: ' + e.message));
@@ -34,8 +34,8 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await waitLog('армии: граф карты');
   await page.waitForTimeout(2500);
 
-  // экран 1024×768 по центру окна 1280×900: смещение (128, 66)
-  const off = { x: 128, y: 66 };
+  // окно 1024×768: панели пристыкованы к краям окна (4bab91c)
+  const off = { x: 0, y: 0 };
   const at = (x, y) => [off.x + x, off.y + y];
   const shot = (name) =>
     page.screenshot({ path: `${out}/${name}.png`, clip: { x: off.x, y: off.y, width: 1024, height: 768 } });
@@ -50,26 +50,22 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   const mid = (x, y, w, h) => [x + w / 2, y + h / 2];
 
   // 0. старт кампании: «Один игрок» → «Европа» → Франция → «Играть»
-  await click(890, 271, 900);
-  await click(880, 271, 1500);
-  await click(400, 370, 900);
-  const before = logs.length;
-  await click(...mid(861, 687, 126, 53), 600);
-  await waitLog('карта партии', before);
-  await page.waitForTimeout(2500);
-  // окно найма (560, 300); панель армии (0, 617); табличка исхода (272, 170) 480 × 330
-  const rec = (x, y) => [560 + x, 300 + y];
-  const panel = (x, y) => [x, 617 + y];
-  const row = (i) => rec(214 + 104, 68 + 26 * i + 12);
+  const start = async () => {
+    await click(890, 271, 900);
+    await click(880, 271, 1500);
+    await click(400, 370, 900);
+    const before = logs.length;
+    await click(...mid(861, 687, 126, 53), 600);
+    await waitLog('карта партии', before);
+    await page.waitForTimeout(2500);
+  };
+  await start();
 
-  // 1. Tab — армия короля; найм 3 отрядов из стартовой казны (вкладка «Край»)
+  // 1. Tab — король в столице: панель города с армией (f9bea0c); «Вербовать войска» — ополчение и лучники края
   await key('Tab', 1200);
-  await click(...panel(190 + 33, 12 + 12), 900);
-  await click(...rec(214 + 53 + 25, 44 + 10), 700);
-  for (const i of (process.env.ROWS || '0,0,0').split(',').map(Number)) {
-    await click(...row(i), 700);
-  }
-  await click(...rec(402 + 14, 226 + 14), 600); // закрыть найм
+  await click(573, 660, 1200);
+  for (const x of [591, 683, 683]) await click(x, 434, 700);
+  await click(759, 620, 600); // закрыть найм
   await page.mouse.move(...at(900, 300));
   await page.waitForTimeout(500);
   await shot('01_king_army_ready');
@@ -133,8 +129,15 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await click(272 + 240, 170 + 330 - 24, 900); // «Хорошо»
   await page.waitForTimeout(900);
   await shot('09_map_after');
-  // 8. Shift+G — отладочный бой сразу в боевом виде (повторы: на медленном headless
+  // 8. новая партия (король мог пасть вместе с армией); Shift+G — отладочный бой сразу в боевом виде (повторы: на медленном headless
   // нажатие иногда не попадает в кадр Bevy)
+  const r0 = logs.length;
+  await page.reload({ waitUntil: 'load' });
+  await waitLog('стратегическая карта готова', r0);
+  await waitLog('карта партии', r0);
+  await waitLog('армии: граф карты', r0);
+  await page.waitForTimeout(2500);
+  await start();
   const b1 = logs.length;
   for (let attempt = 0; attempt < 4; attempt++) {
     await page.keyboard.down('Shift');
