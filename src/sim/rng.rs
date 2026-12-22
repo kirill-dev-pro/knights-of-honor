@@ -43,6 +43,8 @@ pub enum Stream {
     Sound = 21,
     /// Realtime-бой Q28: удары, залпы, решения отрядов — свой поток на каждый тик боя.
     BattleRt = 22,
+    /// Карта поля боя Q28 (`pick_map`).
+    BattleMap = 23,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

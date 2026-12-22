@@ -4,7 +4,8 @@ use super::army::{ArmyId, BattleId, BattleKind, RebelTag, Side, Squad};
 use super::army_tests::{add_squads, kt, war_line};
 use super::battle::{FormKind, LeadChoice, Src};
 use super::battle_rt::*;
-use super::battle_rt_world::RtOrder;
+use super::battle_rt_world::{RtOrder, battle_maps, pick_map};
+use super::rng::{SimRng, Stream};
 use super::save::SaveGame;
 use super::siege::KINDS;
 use super::tests::t;
@@ -843,4 +844,75 @@ fn river_slows_the_crossing() {
         (19_000..26_000).contains(&ms),
         "1000 px вброд — 50 px/с: {ms}"
     );
+}
+
+/// Поле боя мира — ромб в квадрате `size`: никто не выходит за край, беглецы уходят через ближнюю
+/// сторону ромба, а не через угол квадрата.
+#[test]
+fn the_field_is_a_diamond() {
+    let mut rt = RtBattle::new(4000);
+    rt.diamond = true;
+    let c = 2000 * PX;
+    let out = |p: P| (p.x - c).abs() + (p.y - c).abs() - c;
+    assert!(out(rt.inside(P::px(100, 100), 0)) <= 0);
+    assert_eq!(rt.inside(P::px(1500, 2100), 0), P::px(1500, 2100));
+    let i = squad(&mut rt, Side::Attacker, "swordsman", 30, 1500, 1000);
+    squad(&mut rt, Side::Defender, "swordsman", 30, 3000, 2000);
+    rt.flee(i);
+    // край ромба на высоте y = 1000 — x = 1000
+    assert!((rt.squads[i].away.x - 1000 * PX).abs() < 3 * PX);
+    run(&mut rt, 600, |rt| {
+        assert!(
+            rt.men
+                .iter()
+                .filter(|m| m.alive())
+                .all(|m| out(m.pos) <= PX)
+        );
+        rt.squads[i].status == Status::Gone
+    });
+    assert_eq!(rt.squads[i].status, Status::Gone);
+}
+
+/// Карты боя — шаблоны оригинала: размеры из `map.ini`, у переправы жива только `river crossing 2` (8192),
+/// южные провинции воюют на арабских полях.
+#[test]
+fn battle_maps_come_from_the_templates() {
+    let pick = |kind, province: &str, squads, n| {
+        pick_map(
+            kind,
+            province,
+            squads,
+            &mut SimRng::stream(1, Stream::BattleMap, n),
+        )
+    };
+    let count = |size| battle_maps().iter().filter(|m| m.size == size).count();
+    assert_eq!(
+        (count(10240), count(9216), count(8192), count(6144)),
+        (45, 6, 1, 0)
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    for n in 0..200 {
+        let m = pick(BattleKind::OpenField, "Paris", 9, n);
+        assert_eq!(
+            (
+                m.kind.as_str(),
+                m.region.as_str(),
+                m.climate.as_str(),
+                m.size
+            ),
+            ("open field", "", "", 10240)
+        );
+        seen.insert(m.slug.clone());
+        assert_eq!(pick(BattleKind::RiverCross, "Paris", 9, n).size, 8192);
+        assert_eq!(
+            pick(BattleKind::CampAssault, "Paris", 1, n).name,
+            "camp attack1_1"
+        );
+    }
+    assert!(seen.len() > 10, "карты разные: {seen:?}");
+    let south = battle_maps()
+        .iter()
+        .filter(|m| m.drawn && m.climate == "desert")
+        .count();
+    assert_eq!(south, 3);
 }

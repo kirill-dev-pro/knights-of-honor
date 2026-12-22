@@ -637,6 +637,12 @@ pub struct RtBattle {
     pub tick: u64,
     /// Сторона поля, тысячные px.
     pub size: P,
+    /// Карта боя (`BattleMap::slug`); пусто — голое поле тестов.
+    #[serde(default)]
+    pub map: String,
+    /// Поле — ромб, вписанный в квадрат `size` (так лежат карты боёв оригинала, `docs/BATTLE-RT.md`).
+    #[serde(default)]
+    pub diamond: bool,
     pub squads: Vec<RtSquad>,
     pub men: Vec<Man>,
     pub shots: Vec<Shot>,
@@ -746,6 +752,8 @@ impl RtBattle {
         Self {
             tick: 0,
             size: P::px(size_px, size_px),
+            map: String::new(),
+            diamond: false,
             squads: Vec::new(),
             men: Vec::new(),
             shots: Vec::new(),
@@ -946,8 +954,45 @@ impl RtBattle {
     }
 
     fn clamp(&self, p: P) -> P {
-        let m = 48 * PX;
-        P::new(p.x.clamp(m, self.size.x - m), p.y.clamp(m, self.size.y - m))
+        self.inside(p, 48 * PX)
+    }
+
+    /// Точка поля не ближе `m` к краю: в квадрате — по осям, в ромбе — к центру.
+    pub fn inside(&self, p: P, m: i64) -> P {
+        if !self.diamond {
+            return P::new(p.x.clamp(m, self.size.x - m), p.y.clamp(m, self.size.y - m));
+        }
+        let c = self.size.x / 2;
+        let (dx, dy) = (p.x - c, p.y - c);
+        let (d, max) = (dx.abs() + dy.abs(), c - m);
+        if d <= max {
+            return p;
+        }
+        P::new(c + dx * max / d, c + dy * max / d)
+    }
+
+    /// Расстояние до края поля (в ромбе — по осям).
+    fn to_edge(&self, p: P) -> i64 {
+        if self.diamond {
+            let c = self.size.x / 2;
+            c - (p.x - c).abs() - (p.y - c).abs()
+        } else {
+            p.x.min(p.y).min(self.size.x - p.x).min(self.size.y - p.y)
+        }
+    }
+
+    /// Где луч из `p` по `dir` выходит за край поля.
+    fn edge_from(&self, p: P, dir: P) -> P {
+        let (mut lo, mut hi) = (0, self.size.x.max(self.size.y));
+        while hi - lo > PX {
+            let mid = (lo + hi) / 2;
+            if self.to_edge(p + dir.along(mid)) > 0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        self.clamp_field(p + dir.along(hi))
     }
 
     /// Развернуть строй: на 45° и больше — раздать места заново.
@@ -1104,9 +1149,7 @@ impl RtBattle {
             Side::Defender => self.axis,
         };
         // до края поля по своей стороне
-        let far = self.size.x.max(self.size.y);
-        let raw = s.pos + back.along(far);
-        let to = P::new(raw.x.clamp(0, self.size.x), raw.y.clamp(0, self.size.y));
+        let to = self.edge_from(s.pos, back);
         let s = &mut self.squads[i];
         s.away = to;
         s.status = Status::Fleeing;
@@ -2153,8 +2196,7 @@ impl RtBattle {
     }
 
     fn at_edge(&self, p: P) -> bool {
-        let e = 40 * PX;
-        p.x <= e || p.y <= e || p.x >= self.size.x - e || p.y >= self.size.y - e
+        self.to_edge(p) <= 40 * PX
     }
 
     fn man_gone(&mut self, m: usize) {
@@ -2326,7 +2368,7 @@ impl RtBattle {
     }
 
     fn clamp_field(&self, p: P) -> P {
-        P::new(p.x.clamp(0, self.size.x), p.y.clamp(0, self.size.y))
+        self.inside(p, 0)
     }
 
     /// Толчок не переносит через стену.

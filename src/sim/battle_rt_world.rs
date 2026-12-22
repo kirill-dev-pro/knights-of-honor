@@ -19,11 +19,9 @@ use super::battle_rt::{
 use super::rng::{SimRng, Stream};
 use super::tables::SimTables;
 use super::world::SimWorld;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
-/// Поле боя, px (`map.ini sizepels`): чистое поле и замок, лагерь, переправа.
-const FIELD: i64 = 10240;
-const FIELD_CAMP: i64 = 9216;
-const FIELD_RIVER: i64 = 6144;
 /// Отрядов в ряду расстановки и просвет между ними (`x:55a910`).
 const ROW: usize = 6;
 const GAP: i64 = 64 * PX;
@@ -32,10 +30,88 @@ const CLOSE_MS: u64 = 5000;
 /// Штурм: атакующие строятся в стольких px от стены, машины — ближе (осада уже идёт).
 const ASSAULT_FROM: i64 = 1400;
 const ENGINES_FROM: i64 = 700;
+/// Переправа (`river crossing 2`, 8192 px): берег по y — севернее суша, южнее до края вода; центры армий в
+/// стольких px от него.
+const RIVER_SHORE: i64 = 5300;
+const RIVER_FROM: i64 = 1000;
 /// Таранам нужно столько, чтобы дойти до ворот, мс.
 const RAM_WALK_MS: u64 = 40_000;
 /// Пехота рубит ворота не дальше этого от стены.
 const GATE_REACH: i64 = 300;
+
+/// Карта-шаблон боя (`Maps/Templates/*/map/map.ini`, `web/prepare_battle_maps.py`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct BattleMap {
+    pub name: String,
+    /// Имя файлов карты в `web/assets/battle/maps/`.
+    pub slug: String,
+    /// Тип: `open field`, `camp attack`, …
+    pub kind: String,
+    pub arg: String,
+    pub region: String,
+    pub climate: String,
+    pub level: i64,
+    /// Сторона поля, px.
+    pub size: i64,
+    /// Есть ли рисованная карта.
+    pub drawn: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct BattleMaps {
+    maps: Vec<BattleMap>,
+    /// Провинция → `palms` / `desert`.
+    climate: BTreeMap<String, String>,
+}
+
+fn battle_maps_file() -> &'static BattleMaps {
+    static V: OnceLock<BattleMaps> = OnceLock::new();
+    V.get_or_init(|| {
+        serde_json::from_str(include_str!("../../web/assets/data/battle_maps.json"))
+            .expect("battle_maps.json")
+    })
+}
+
+/// Все шаблоны карт боя.
+pub fn battle_maps() -> &'static [BattleMap] {
+    &battle_maps_file().maps
+}
+
+/// Выбор карты (`x:5d57d0`): тип, регион и климат провинции точно; не нашлось — карты без региона и климата;
+/// дальше случайная. `squads` — отрядов в лагере: у `camp attack,N` берём ближайший N.
+/// Регион провинции в наших данных один (`castle_w`), поэтому «арабской» считаем провинцию с климатом
+/// `palms` / `desert` — у таких карт оригинала `region = arabic`.
+pub fn pick_map(
+    kind: BattleKind,
+    province: &str,
+    squads: i64,
+    rng: &mut SimRng,
+) -> &'static BattleMap {
+    let f = battle_maps_file();
+    let want = match kind {
+        BattleKind::CampAssault => "camp attack",
+        BattleKind::FortifiedCampAssault => "fortified camp attack",
+        BattleKind::RiverCross => "river crossing",
+        // штурм рисуем на чистом поле со своей стеной: карты `castle assault` — город целиком
+        _ => "open field",
+    };
+    let climate = f.climate.get(province).map_or("", String::as_str);
+    let region = if climate.is_empty() { "" } else { "arabic" };
+    let of = |region: &str, climate: &str| -> Vec<&'static BattleMap> {
+        f.maps
+            .iter()
+            .filter(|m| m.drawn && m.kind == want && m.region == region && m.climate == climate)
+            .collect()
+    };
+    let mut list = of(region, climate);
+    if list.is_empty() {
+        list = of("", "");
+    }
+    let off = |m: &BattleMap| (m.arg.parse::<i64>().unwrap_or(squads) - squads).abs();
+    let best = list.iter().map(|m| off(m)).min().unwrap_or(0);
+    list.retain(|m| off(m) == best);
+    list[rng.below(list.len() as u64) as usize]
+}
 
 /// Приказ игрока отряду (боевой вид).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +185,7 @@ impl SimWorld {
         }
         let mut f = self.combat.fights.remove(&bid).unwrap();
         if fresh {
-            f.rt = Some(Box::new(self.rt_open(&b)));
+            f.rt = Some(Box::new(self.rt_open(&b, &f)));
         }
         let second = f.rt.as_ref().unwrap().tick.is_multiple_of(10);
         if fresh || second {
@@ -201,18 +277,22 @@ impl SimWorld {
                 .is_some_and(|w| w.walls != super::siege::WallLevel::None)
     }
 
-    fn rt_open(&self, b: &Battle) -> RtBattle {
-        let size = match b.kind {
-            BattleKind::CampAssault | BattleKind::FortifiedCampAssault => FIELD_CAMP,
-            BattleKind::RiverCross => FIELD_RIVER,
-            _ => FIELD,
-        };
-        let mut rt = RtBattle::new(size);
+    fn rt_open(&self, b: &Battle, f: &Fight) -> RtBattle {
+        let province = self.provinces.iter().find(|p| p.id == b.province);
+        let squads = f.fighters.iter().filter(|x| x.side == Side::Defender);
+        let map = pick_map(
+            b.kind,
+            province.map_or("", |p| p.key.as_str()),
+            squads.count() as i64,
+            &mut SimRng::stream(self.seed, Stream::BattleMap, b.id as u64),
+        );
+        let mut rt = RtBattle::new(map.size);
+        rt.map = map.slug.clone();
+        rt.diamond = true;
         if b.kind == BattleKind::RiverCross {
-            rt.axis = P::new(0, super::battle_rt::DIR);
-            // река — посередине между сторонами (атакующий y = ⅔, защитник у нижнего края)
-            let mid = (size * 2 / 3 + size - 100) / 2 * PX;
-            rt.river = Some((mid - 160 * PX, mid + 160 * PX));
+            // атакующий выходит из реки на северный берег
+            rt.axis = P::new(0, -super::battle_rt::DIR);
+            rt.river = Some((RIVER_SHORE * PX, map.size * PX));
         }
         if matches!(
             b.kind,
@@ -232,8 +312,10 @@ impl SimWorld {
         let (w, h) = (rt.size.x, rt.size.y);
         if b.kind == BattleKind::RiverCross {
             return match side {
-                Side::Attacker => P::new(w / 2, h * 2 / 3),
-                Side::Defender => P::new(w / 2, h - 300 * PX),
+                // `x:566690`: одна сторона на ⅔ (берег), другая идёт из реки от угла «размер − 100»; у нас
+                // (Q15) реку переходит атакующий, и стоит он ближе угла — там ему хватает ширины ромба
+                Side::Attacker => P::new(w / 2, (RIVER_SHORE + RIVER_FROM) * PX),
+                Side::Defender => P::new(w / 2, (RIVER_SHORE - RIVER_FROM) * PX),
             };
         }
         if let Some(wall) = &rt.wall {
@@ -790,10 +872,10 @@ fn rt_extent(rt: &RtBattle, i: usize) -> (i64, i64) {
 /// Расстановка до боя: только своя половина (до стены — с запасом, до реки — свой берег).
 fn rt_deploy_ok(rt: &RtBattle, i: usize, p: P) -> bool {
     let s = &rt.squads[i];
-    if let Some((a, b)) = rt.river {
+    if let Some((a, _)) = rt.river {
         return match s.side {
-            Side::Attacker => p.y < a - 40 * PX,
-            Side::Defender => p.y > b + 40 * PX,
+            Side::Attacker => p.y > a + 500 * PX,
+            Side::Defender => p.y < a - 40 * PX,
         };
     }
     if let Some(w) = &rt.wall {
