@@ -15,7 +15,7 @@ const only = process.argv[3]; // field | siege | river | camp | tents; без н
 async function run(scenario) {
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    args: [`--use-angle=${process.env.ANGLE || 'swiftshader'}`, '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
   const logs = [];

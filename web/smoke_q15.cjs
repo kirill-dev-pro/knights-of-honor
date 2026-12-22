@@ -11,7 +11,7 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   const out = process.argv[2] || '.';
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    args: [`--use-angle=${process.env.ANGLE || 'swiftshader'}`, '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
   const logs = [];

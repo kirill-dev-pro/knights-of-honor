@@ -16,7 +16,8 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   const out = process.argv[2] || '.';
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    // ANGLE=metal — рисует видеокарта: прогон не греет процессор
+    args: [`--use-angle=${process.env.ANGLE || 'swiftshader'}`, '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
   const logs = [];
@@ -127,9 +128,47 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   const hit = await waitAny(['пролом в стене', 'ворота выбиты'], s1, 180);
   await click(909, 703, 600);
   await shot('07_breach');
-  // всем (A), кроме гвардии короля (Shift+щелчок по первому значку: падёт маршал — уйдёт армия), — бить: ПКМ по миникарте вдоль города; у метки врага это приказ «бить» (Q28), мимо меток —
-  // «идти», его тут же перекрывает следующий щелчок; найдя врага, отряды дерутся 8 с (×10)
-  for (let i = 0; i < 40 && !has('бой Q15: исход', s1); i++) {
+  // всем (A), кроме гвардии короля (Shift+щелчок по первому значку: падёт маршал — уйдёт армия), — бить: ПКМ по
+  // метке врага на миникарте (Q28); метки ищем по цвету, ближайшая к выбранным — первая. Приказ — на паузе (P),
+  // дальше дерутся 8 с (×10). Исход — только своего боя: рядом идут и чужие штурмы
+  const bid = logs.slice(s0).join('\n').match(/осада Q17: осада (\d+)/)[1];
+  const done = `бой Q15: исход ${bid} `;
+  const foreign = () => logs.slice(s1).filter((l) => l.includes('бой Q15: исход') && !l.includes(done)).length;
+  // метки врага на миникарте (`battle_rt_view.rs`: FOE, PICKED; 3×3 px), от ближней к выбранным отрядам
+  const MINI = { x: 801, y: 649, width: 216, height: 108 };
+  const foes = async () => {
+    const png = await page.screenshot({ clip: { ...MINI, x: off.x + MINI.x, y: off.y + MINI.y } });
+    const [red, own] = await page.evaluate(async (b64) => {
+      const img = await createImageBitmap(await (await fetch('data:image/png;base64,' + b64)).blob());
+      const cv = new OffscreenCanvas(img.width, img.height).getContext('2d');
+      cv.drawImage(img, 0, 0);
+      const d = cv.getImageData(0, 0, img.width, img.height).data;
+      const like = (c) => {
+        const at = [];
+        for (let i = 0; i < d.length; i += 4)
+          if (c.every((v, k) => Math.abs(d[i + k] - v) < 6)) at.push([(i / 4) % img.width, Math.floor(i / 4 / img.width)]);
+        return at;
+      };
+      return [like([242, 51, 31]), like([255, 242, 115])];
+    }, png.toString('base64'));
+    const marks = [];
+    for (const p of red) if (!marks.some((m) => Math.hypot(m[0] - p[0] - 1, m[1] - p[1] - 1) < 4)) marks.push([p[0] + 1, p[1] + 1]);
+    const mean = (k) => own.reduce((a, p) => a + p[k], 0) / Math.max(own.length, 1);
+    const c = own.length ? [mean(0), mean(1)] : [108, 54];
+    const far = (m) => Math.hypot(m[0] - c[0], m[1] - c[1]);
+    return marks.sort((a, b) => far(a) - far(b)).map(([x, y]) => [MINI.x + x, MINI.y + y]);
+  };
+  let closed = 0;
+  for (let i = 0; i < 40 && !has(done, s1); i++) {
+    if (foreign() > closed) {
+      closed = foreign();
+      await click(272 + 240, 170 + 330 - 24, 600); // табличка чужого боя: «Хорошо»
+    }
+    await key('KeyP', 200);
+    if (has(done, s1)) {
+      await key('KeyP', 200); // бой кончился перед самой паузой
+      break;
+    }
     await key('KeyA', 300);
     await page.keyboard.down('Shift');
     await page.waitForTimeout(200);
@@ -137,17 +176,16 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
     await page.keyboard.up('Shift');
     await page.waitForTimeout(200);
     const n = logs.length;
-    search: for (const dx of [0, 10, 20, 32]) {
-      for (const dy of [0, -12, 12, -24, 24, -36, 36]) {
-        await click(909 + dx, 703 + dy, 120, 'right');
-        if (has('приказ Attack', n) || has('бой Q15: исход', s1)) break search;
-      }
+    for (const [x, y] of await foes()) {
+      await click(x, y, 150, 'right');
+      if (has('приказ Attack', n)) break;
     }
+    await key('KeyP', 200);
     if (i === 2) await shot('07b_assault_inside');
     await page.waitForTimeout(8000);
   }
   // 7. исход: табличка исхода Q15 — «Город взят — взятие власти»
-  await waitLog('бой Q15: исход', s1, 60);
+  await waitLog(done, s1, 60);
   await key('NumpadMultiply', 200);
   await page.waitForTimeout(900);
   await shot('08_outcome_plaque');

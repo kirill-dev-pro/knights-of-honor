@@ -992,10 +992,7 @@ pub(crate) fn ladder_spots(slug: &str, c: &Castle) -> Vec<usize> {
         let far = |q: usize, d: i64| c.pieces[q].pos.dist(p) >= d * PIECE * PX;
         // с обеих сторон — стена: у башни лестницу не поставить
         let run = c.front.iter().filter(|&&q| !far(q, 2) && q != n).count() == 2;
-        if run
-            && bare(slug, &c.pieces[n])
-            && c.breaches[..1].iter().all(|b| far(b[1], 3))
-        {
+        if run && bare(slug, &c.pieces[n]) && c.breaches[..1].iter().all(|b| far(b[1], 3)) {
             out.push(n);
         }
         if out.len() == LADDERS {

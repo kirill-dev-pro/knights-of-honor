@@ -127,7 +127,7 @@ function session(page, logs, out) {
   const url = process.env.URL || 'http://127.0.0.1:8125/';
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    args: [`--use-angle=${process.env.ANGLE || 'swiftshader'}`, '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
   const logs = [];
