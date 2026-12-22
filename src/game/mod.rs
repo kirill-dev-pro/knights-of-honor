@@ -10,6 +10,7 @@ pub mod army_ui;
 pub mod assets;
 mod audience;
 pub mod atmosphere;
+pub mod battle_rt_view;
 pub mod battle_ui;
 pub mod battle_view;
 pub mod campaign;
@@ -94,6 +95,8 @@ impl Plugin for KohPlugin {
             .add_plugins(battle_ui::BattleUiPlugin)
             // боевой вид: свиток «I'll Lead», сцена, построения, фильтры, медальоны (Q16)
             .add_plugins(battle_view::BattleViewPlugin)
+            // realtime-поле боя, который ведёт игрок: бойцы, приказы, камера, миникарта (Q28)
+            .add_plugins(battle_rt_view::BattleRtViewPlugin)
             // бунтовщики и лоялисты: отладочные клавиши Shift+N / Shift+L (Q18)
             .add_plugins(rebels::RebelsPlugin)
             // осады и штурм: слой стен и машин в боевом виде, взятие власти, Shift+S (Q17)

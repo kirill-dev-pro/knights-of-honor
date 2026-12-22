@@ -642,6 +642,21 @@ fn battle_state(c: &CursorCtx, v: Vec2) -> Option<BattleState> {
         b.own_selected = true;
         b.ranged = tables.0.battle.unit(f.unit).ranged;
     }
+    if let Some(rt) = w.rt_battle(bid) {
+        // realtime-бой (Q28): отряд под курсором знает поле, стена — по карте
+        b.over_enemy = scene
+            .hover
+            .and_then(|i| rt.squads.get(i))
+            .is_some_and(|s| me.is_some_and(|m| s.side != m) && s.targetable());
+        if let Some((gate, down)) = super::battle_rt_view::wall_under(rt, scene.cam, v)
+            .filter(|_| b.in_field && me == Some(Side::Attacker))
+        {
+            b.on_gate = gate;
+            b.on_wall = !gate;
+            b.breached = !gate && down;
+        }
+        return Some(b);
+    }
     b.over_enemy = (0..scene.figs.len()).any(|i| {
         (scene.figs[i].pos - v).length() < FIG_RADIUS
             && fighter(i).is_some_and(|f| me.is_some_and(|m| f.side != m) && f.men > 0)

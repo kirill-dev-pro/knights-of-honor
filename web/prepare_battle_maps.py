@@ -49,7 +49,7 @@ WATER_FRAMES = 6
 ATLAS_W, GROUND_W = 2048, 3072
 FILES = ('trees', 'bushes', 'grobj', 'structs')
 # объекты, которых нет в картах полей, но рисует осада
-EXTRA = ('castle_wall_vert', 'castle_wall_vert_lv3', 'castle_wall_horz', 'castle_wall_diag', 'castle_wall_tower_r')
+EXTRA = ('castle_wall_tower_r',)
 FLAT = ('papur', 'papstone')
 
 
@@ -265,6 +265,17 @@ def main():
     print('площадь', sum(b[0] for b in big) / 1e6, 'Мпкс; крупные:', big[:12])
     for key, f in (('sel_battle', 'battle'), ('sel_treb', 'treb_sel')):
         im, o = pa.flatten(pa.img_layers(pa.real_path('Images/Units/selection/%s.img' % f)), trim=False)
+        items.append((key, im))
+        org[key] = o
+    # стена штурма — вертикаль castle_wall(_wood)_vert: ступени разрушения (wallw_v / wallv / wallv_lv3.house),
+    # настил с зубцами (`caps`) — только у целой каменной
+    wall = 'Images/Structures/Castle/wall/'
+    pieces = {'wall_1_%d' % k: 'vert/level_1/dl_%d/wall.img' % k for k in range(4)}
+    pieces.update({'wall_2_%d' % k: 'vert/level_2/dl_%d/wallv.img' % k for k in range(7)})
+    pieces.update(wall_3_0='vert/level_3/dl_0/wallv.img', wall_cap_2='caps/vl.img', wall_cap_3='caps_lv3/vl.img')
+    pieces.update({'wall_capr_2': 'caps/vr.img', 'wall_capr_3': 'caps_lv3/vr.img'})
+    for key, f in pieces.items():
+        im, o = pa.flatten(pa.img_layers(pa.real_path(wall + f)))
         items.append((key, im))
         org[key] = o
     atlas, pos = pack(items, ATLAS_W)

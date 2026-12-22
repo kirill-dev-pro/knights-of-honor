@@ -1366,4 +1366,10 @@ mod tests {
     fn trees_shader_compiles_for_webgl2() {
         compile("strat_trees.wgsl");
     }
+
+    /// Земля поля боя (Q28, `battle_rt_view.rs`).
+    #[test]
+    fn battle_ground_shader_compiles_for_webgl2() {
+        compile("battle_ground.wgsl");
+    }
 }

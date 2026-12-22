@@ -469,7 +469,10 @@ fn siege_layer(
     };
     let w = &world.0;
     let b = scene.battle.and_then(|bid| w.armies.battles.get(&bid));
-    let works = b.and_then(|b| w.siege_works(b.id));
+    // realtime-бой (Q28): стену, башни и машины рисует `battle_rt_view.rs`
+    let works = b
+        .filter(|b| !w.rt_leads(b.id))
+        .and_then(|b| w.siege_works(b.id));
     let (Some(b), Some(x)) = (b, works) else {
         vis.set_if_neq(Visibility::Hidden);
         if last.is_some() {

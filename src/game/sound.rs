@@ -36,6 +36,7 @@ use crate::data::politmap::ProvinceId;
 use crate::data::sounds::{ClipRef, SoundCatalog, Track, ogg_duration_secs};
 use crate::sim::SimEvent;
 use crate::sim::army::{ArmyEvent, ArmyState, BattleId, BattleKind, Side, Target};
+use crate::sim::battle_rt::RtNote;
 use crate::sim::battle::{Density, FState, FormKind};
 use crate::sim::family::FamilyEvent;
 use crate::sim::knights_world::CourtEvent;
@@ -1325,15 +1326,31 @@ fn battle_sounds(
             t.round = f.round;
             let mut fights = 0;
             let mut shots = 0;
-            for x in f.fighters.iter().filter(|x| x.state == FState::Fighting) {
+            // realtime-бой (Q28): слышно тех, кто бьётся или стрелял в последнюю секунду с небольшим
+            let rt = w.rt_battle(bid);
+            let recent = |at: u64| rt.is_some_and(|rt| at > 0 && at + 1500 > rt.now());
+            for (i, x) in f.fighters.iter().enumerate() {
+                if x.state != FState::Fighting {
+                    continue;
+                }
                 let unit = &tables.0.army.def(x.unit).id;
                 let d = tables.0.army.def(x.unit);
-                if d.ctk_ranged > 0 && shots < 2 {
+                let volley = rt.is_none_or(|rt| {
+                    rt.notes
+                        .iter()
+                        .any(|n| n.1 as usize == i && n.2 == RtNote::Volley && recent(n.0))
+                });
+                let melee = rt.is_none_or(|rt| rt.squads.get(i).is_some_and(|s| recent(s.contact_ms)));
+                if !volley && !melee {
+                    continue;
+                }
+                if d.ctk_ranged > 0 && volley && shots < 2 {
                     if let Some(key) = cat.unit_sfx.get(unit).and_then(|m| m.get("shoot")) {
                         sfx.0.push((key.clone(), Channel::Attacks, 0.6));
                         shots += 1;
                     }
                 } else if fights < 2
+                    && melee
                     && let Some(key) = cat.unit_sfx.get(unit).and_then(|m| m.get("fight"))
                 {
                     sfx.0.push((key.clone(), Channel::Attacks, 0.6));
@@ -1343,6 +1360,16 @@ fn battle_sounds(
             if let Some(x) = f
                 .fighters
                 .iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    rt.is_none_or(|rt| {
+                        rt.squads
+                            .get(*i)
+                            .and_then(|s| s.losses.last())
+                            .is_some_and(|&t| recent(t))
+                    })
+                })
+                .map(|(_, x)| x)
                 .find(|x| x.men < x.men0 && x.state != FState::Left)
                 && let Some(key) = cat
                     .unit_sfx

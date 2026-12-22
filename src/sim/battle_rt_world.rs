@@ -167,6 +167,31 @@ impl SimWorld {
             && b.siege.is_none()
     }
 
+    /// Бой идёт (или пойдёт с ближайшего шага) realtime-движком — для вида.
+    pub fn rt_leads(&self, bid: BattleId) -> bool {
+        self.combat.fights.get(&bid).is_some_and(|f| {
+            f.rt.is_some()
+                || (f.round == 0
+                    && self
+                        .armies
+                        .battles
+                        .get(&bid)
+                        .is_some_and(|b| self.rt_wanted(b)))
+        })
+    }
+
+    /// Собрать поле боя сразу, не дожидаясь шага ядра: вид открывает расстановку и на паузе.
+    pub fn rt_begin(&mut self, t: &SimTables, bid: BattleId) {
+        let idle = self
+            .combat
+            .fights
+            .get(&bid)
+            .is_some_and(|f| f.rt.is_none() && !f.deployed);
+        if idle && self.rt_leads(bid) {
+            self.rt_step(t, bid);
+        }
+    }
+
     /// Шаг realtime-боя (100 мс). `false` — бой идёт раундами Q15.
     pub(crate) fn rt_step(&mut self, t: &SimTables, bid: BattleId) -> bool {
         let Some(b) = self.armies.battles.get(&bid).cloned() else {

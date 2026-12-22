@@ -30,6 +30,7 @@ use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
 use super::assets::RawBytes;
+use super::battle_rt_view as rt_view;
 use super::atmosphere::{AtmoAssets, AtmoSettings, SPLASH_FPS, particle_motion, rect, rnd};
 use super::load::{GameData, Session};
 use super::sim::{SimTablesRes, SimWorldRes};
@@ -40,6 +41,7 @@ use crate::data::particles::ParticleSheet;
 use crate::data::screens::IRect;
 use crate::sim::army::{Battle, BattleId, BattleKind, Side, Terrain, Weather};
 use crate::sim::battle::{Density, FState, FormKind, LeadChoice, Src};
+use crate::sim::battle_rt_world::RtOrder;
 use crate::view::atmosphere::{MapWeather, battle_weather, field_particle_count, haze};
 use crate::view::raster::recolor;
 use crate::view::strat::{dir8, percent_hash};
@@ -253,6 +255,14 @@ pub struct Scene {
     pub msg: String,
     /// Бои, из которых уже выходили: вернуться в боевой вид нельзя (отчёт 957).
     pub entered: BTreeSet<BattleId>,
+    /// Realtime-бой Q28: поле рисует `battle_rt_view.rs`, приказы идут через `SimWorld::rt_order`.
+    pub rt: bool,
+    /// Камера поля Q28: px экрана от угла поля до угла окна.
+    pub cam: Vec2,
+    /// Выбранные отряды игрока (Q28); `selected` — первый из них, его карточка внизу.
+    pub group: Vec<usize>,
+    /// Отряд под курсором (Q28).
+    pub hover: Option<usize>,
 }
 
 /// Бой, ждущий ответа на свиток.
@@ -260,7 +270,15 @@ pub struct Scene {
 pub struct Offer(pub Option<BattleId>);
 
 #[derive(Component)]
-struct SceneRoot;
+pub(super) struct SceneRoot;
+
+/// Ввод сцены (клавиши, HUD) — до ввода поля Q28.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct SceneInput;
+
+/// Рисование сцены — после поля Q28.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct SceneDraw;
 
 #[derive(Component)]
 struct DecorRoot;
@@ -338,6 +356,10 @@ enum Act {
     Hold,
     Begin,
     Exit,
+    /// Значок отряда на нижней панели (Q28).
+    Pick(usize),
+    /// Отступить с поля (Q28).
+    Retreat,
 }
 
 #[derive(Clone, Debug)]
@@ -347,9 +369,16 @@ struct Hit {
 }
 
 #[derive(Resource, Default)]
-struct SceneHits {
+pub(super) struct SceneHits {
     lead: Vec<Hit>,
     hud: Vec<Hit>,
+}
+
+impl SceneHits {
+    /// Точка доски над кнопкой HUD.
+    pub(super) fn over(&self, v: Vec2) -> bool {
+        self.hud.iter().any(|h| h.rect.contains(v.x, v.y))
+    }
 }
 
 /// Атласы вида: иконки отрядов (`ui/army/icons.png`), портреты рыцарей и атлас объектов карты.
@@ -377,9 +406,15 @@ impl Plugin for BattleViewPlugin {
                 Update,
                 (debug_scene, scene_offer, scene_input, lead_clicks)
                     .chain()
+                    .in_set(SceneInput)
                     .after(super::army_ui::ArmyUiSet),
             )
-            .add_systems(Update, scene_sync.after(super::army_ui::ArmyUiSet))
+            .add_systems(
+                Update,
+                scene_sync
+                    .in_set(SceneDraw)
+                    .after(super::army_ui::ArmyUiSet),
+            )
             .add_systems(
                 Update,
                 (scene_hud, rebuild_lead, scene_fx)
@@ -537,6 +572,8 @@ struct Paint<'a, 'w, 's> {
     parent: Entity,
     origin: (i32, i32),
     hits: Vec<Hit>,
+    /// Залито прямоугольников: каждый следующий чуть выше прежнего — порядок не зависит от сущностей.
+    fills: u16,
 }
 
 impl Paint<'_, '_, '_> {
@@ -544,11 +581,12 @@ impl Paint<'_, '_, '_> {
         if w <= 0 || h <= 0 {
             return;
         }
+        self.fills += 1;
         self.commands.spawn((
             ChildOf(self.parent),
             Sprite::from_color(color, Vec2::new(w as f32, h as f32)),
             Anchor::TOP_LEFT,
-            Transform::from_xyz(x as f32, -y as f32, 0.2),
+            Transform::from_xyz(x as f32, -y as f32, 0.1 + self.fills as f32 * 0.0001),
         ));
     }
 
@@ -684,6 +722,9 @@ fn enter(scene: &mut Scene, w: &crate::sim::SimWorld, bid: BattleId) {
     scene.battle = Some(bid);
     scene.entered.insert(bid);
     scene.selected = None;
+    scene.group.clear();
+    scene.hover = None;
+    scene.figs.clear();
     scene.msg.clear();
     scene.drag = None;
     let deployed = w.combat.fights.get(&bid).is_some_and(|f| f.deployed);
@@ -715,6 +756,8 @@ fn exit_scene(
     scene.figs.clear();
     scene.drag = None;
     scene.selected = None;
+    scene.group.clear();
+    scene.rt = false;
     scene.msg.clear();
     if let Some(bid) = bid
         && w.armies.battles.contains_key(&bid)
@@ -860,6 +903,7 @@ fn rebuild_lead(
         parent: root,
         origin: (LEAD.x, LEAD.y),
         hits: Vec::new(),
+        fills: 0,
     };
     let (title, sub) = if let Some(bid) = offer.0 {
         let b = &world.0.armies.battles[&bid];
@@ -952,7 +996,7 @@ fn debug_scene(
             info!("бой Q16: отладочный бой {bid} в боевом виде");
             w.battle_lead(bid, LeadChoice::Lead);
             enter(&mut scene, w, bid);
-            open.close(WinKind::Battle);
+            open.0.clear();
         }
         Err(e) => scene.msg = super::army::err_text(&e),
     }
@@ -963,8 +1007,17 @@ fn debug_scene(
 // ---------------------------------------------------------------------------------------------
 
 /// Команда построения выбранному отряду (хуки ядра — `sim/battle_world.rs`).
-fn apply_act(w: &mut crate::sim::SimWorld, scene: &mut Scene, act: Act) {
+fn apply_act(
+    w: &mut crate::sim::SimWorld,
+    t: &crate::sim::SimTables,
+    scene: &mut Scene,
+    act: Act,
+    add: bool,
+) {
     let Some(bid) = scene.battle else { return };
+    if w.rt_battle(bid).is_some() && rt_act(w, t, scene, bid, act, add) {
+        return;
+    }
     match act {
         Act::Filter(f) => scene.filter = f,
         Act::Begin => {
@@ -1008,8 +1061,82 @@ fn apply_act(w: &mut crate::sim::SimWorld, scene: &mut Scene, act: Act) {
                 }
             }
         }
-        Act::Exit | Act::Lead | Act::Watch => {}
+        Act::Exit | Act::Lead | Act::Watch | Act::Pick(_) | Act::Retreat => {}
     }
+}
+
+/// Команды выбранным отрядам realtime-боя (Q28). `false` — команда общая (фильтр, начало боя).
+fn rt_act(
+    w: &mut crate::sim::SimWorld,
+    t: &crate::sim::SimTables,
+    scene: &mut Scene,
+    bid: BattleId,
+    act: Act,
+    add: bool,
+) -> bool {
+    let first = scene.group.first().copied();
+    let flag = |f: fn(&crate::sim::battle_rt::RtSquad) -> bool| {
+        first
+            .and_then(|i| w.rt_battle(bid)?.squads.get(i))
+            .is_some_and(f)
+    };
+    let order = match act {
+        Act::Form(k) => RtOrder::Form(k),
+        Act::Density(Density::Narrow) => RtOrder::Spacing(-1),
+        Act::Density(_) => RtOrder::Spacing(1),
+        Act::Wheel(k) => RtOrder::Wheel(k as i32),
+        Act::Stand => RtOrder::StandGround(!flag(|s| s.stand)),
+        Act::Hold => RtOrder::HoldFire(!flag(|s| s.hold)),
+        Act::Pick(i) => {
+            if add && !scene.group.contains(&i) {
+                scene.group.push(i);
+            } else if add {
+                scene.group.retain(|&j| j != i);
+            } else if scene.group == [i]
+                && let Some(rt) = w.rt_battle(bid)
+                && let Some(s) = rt.squads.get(i)
+            {
+                // второй щелчок по значку — камера к отряду
+                scene.cam = rt_view::camera_at(
+                    rt_view::project(s.pos),
+                    rt_view::project(rt.size),
+                    rt.diamond,
+                );
+            } else {
+                scene.group = vec![i];
+            }
+            scene.selected = scene.group.first().copied();
+            return true;
+        }
+        Act::Retreat => {
+            let mine: Vec<_> = w
+                .armies
+                .battles
+                .get(&bid)
+                .map(|b| [&b.attackers[..], &b.defenders[..]].concat())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|&a| {
+                    w.player.is_some() && w.armies.get(a).is_some_and(|x| x.owner == w.player)
+                })
+                .collect();
+            let n = mine
+                .into_iter()
+                .filter(|&a| w.battle_retreat(t, a).is_ok())
+                .count();
+            scene.msg = if n > 0 {
+                "Отступаем!"
+            } else {
+                "Отступить нельзя."
+            }
+            .into();
+            return true;
+        }
+        _ => return false,
+    };
+    let group = scene.group.clone();
+    w.rt_order(t, bid, &group, order);
+    true
 }
 
 /// Клавиши и мышь боевого вида: построения, фильтры, выбор, перетаскивание.
@@ -1019,6 +1146,7 @@ fn scene_input(
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     pointer: Res<UiPointer>,
+    tables: Option<Res<SimTablesRes>>,
     world: Option<ResMut<SimWorldRes>>,
     mut scene: ResMut<Scene>,
     hits: Res<SceneHits>,
@@ -1026,9 +1154,10 @@ fn scene_input(
     mut press: Local<[Option<(Vec2, f32)>; 2]>,
     mut open: ResMut<OpenWindows>,
 ) {
-    let (Some(mut world), Some(v)) = (world, pointer.at(Place::Center)) else {
+    let (Some(tables), Some(mut world), Some(v)) = (tables, world, pointer.at(Place::Center)) else {
         return;
     };
+    let t = &tables.0;
     let Some(bid) = scene.battle else {
         return;
     };
@@ -1057,7 +1186,7 @@ fn scene_input(
         (KeyCode::KeyF, Act::Hold),
     ] {
         if keys.just_pressed(key) && !(debug_weather && key == KeyCode::KeyW) {
-            apply_act(w, &mut scene, act);
+            apply_act(w, t, &mut scene, act, false);
         }
     }
     for f in Filter::ALL {
@@ -1066,7 +1195,7 @@ fn scene_input(
         }
     }
     if keys.just_pressed(KeyCode::Space) {
-        apply_act(w, &mut scene, Act::Begin);
+        apply_act(w, t, &mut scene, Act::Begin, false);
     }
     if keys.just_pressed(KeyCode::Escape) {
         exit_scene(&mut scene, w, &mut open, selected.0);
@@ -1079,8 +1208,13 @@ fn scene_input(
         if h.act == Act::Exit {
             exit_scene(&mut scene, w, &mut open, selected.0);
         } else {
-            apply_act(w, &mut scene, h.act);
+            apply_act(w, t, &mut scene, h.act, shift);
         }
+        return;
+    }
+    // мышь по полю realtime-боя — `battle_rt_view::rt_input`
+    if w.rt_leads(bid) {
+        press.fill(None);
         return;
     }
     // мышь по полю: выбор ЛКМ, перетаскивание ПКМ
@@ -1257,8 +1391,19 @@ fn scene_sync(
         gone(&mut commands);
         scene.battle = None;
         scene.figs.clear();
+        scene.group.clear();
+        scene.selected = None;
+        scene.rt = false;
         return;
     };
+    // realtime-бой рисует `battle_rt_view.rs`: фигурок-отрядов нет
+    if w.rt_leads(bid) {
+        gone(&mut commands);
+        for (_, _, mut vis) in &mut drag_rect {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
     let (Some(f), Some(art), Some(strat), Some(tables)) = (
         w.combat.fights.get(&bid),
         art.as_deref_mut(),
@@ -1519,6 +1664,8 @@ struct HudSig {
     night: bool,
     weather: Weather,
     icons: usize,
+    /// Realtime-бой: секунды боя, карточка (выносливость, стрелы, статус) и свои отряды (номер, полоска).
+    rt: Option<(u64, [i32; 3], Vec<(usize, i32, bool)>)>,
 }
 
 /// Иконка отряда: у гвардии маршала (`knight`) в `army_ui.json` нет своей — берём
@@ -1638,6 +1785,30 @@ fn scene_hud(
             .filter(|x| x.state == FState::Fighting && x.src.army().is_some())
             .count()
     });
+    let rt = w.rt_battle(bid);
+    let me = side_of_player(w, bid);
+    let own: Vec<usize> = rt.map_or(Vec::new(), |rt| {
+        (0..rt.squads.len())
+            .filter(|&i| {
+                let s = &rt.squads[i];
+                s.player && !s.tower && Some(s.side) == me && s.alive > 0 && s.status.on_field()
+            })
+            .collect()
+    });
+    let levels = &tables.battle.levels;
+    let rsel = sel.and_then(|i| rt?.squads.get(i));
+    let rt_sig = rt.map(|rt| {
+        (
+            if scene.phase == Phase::Fight { rt.now() / 1000 } else { 0 },
+            rsel.map_or([0; 3], |s| [s.stamina / 10, s.arrows, s.status as i32]),
+            own.iter()
+                .map(|&i| {
+                    let (k, _) = rt_view::gauge(&rt.squads[i], scene.filter, levels);
+                    (i, (k * 26.0).ceil() as i32, scene.group.contains(&i))
+                })
+                .collect::<Vec<_>>(),
+        )
+    });
     let sig = HudSig {
         battle: scene.battle,
         phase: scene.phase,
@@ -1656,10 +1827,16 @@ fn scene_hud(
         night: b.night,
         weather: b.weather,
         icons,
+        rt: rt_sig,
     };
     // декор: местность и тип боя
     let dsig = (bid, b.terrain, b.kind);
-    if *last_decor != Some(dsig) {
+    if w.rt_leads(bid) {
+        // поле рисует `battle_rt_view.rs`
+        if last_decor.take().is_some() {
+            commands.entity(decor_root).despawn_children();
+        }
+    } else if *last_decor != Some(dsig) {
         *last_decor = Some(dsig);
         commands.entity(decor_root).despawn_children();
         rebuild_decor(&mut commands, decor_root, b, &strat, &va);
@@ -1669,12 +1846,12 @@ fn scene_hud(
     }
     *last = Some(sig);
     commands.entity(hud_root).despawn_children();
-    let levels = &tables.battle.levels;
     let mut p = Paint {
         commands: &mut commands,
         parent: hud_root,
         origin: (0, 0),
         hits: Vec::new(),
+        fills: 0,
     };
     let prov = data
         .world
@@ -1861,14 +2038,21 @@ fn scene_hud(
                 8,
             );
         }
-        p.text(
-            scene.filter.value(
+        let line = match (rsel, scene.filter) {
+            (Some(s), Filter::Stamina) => format!("Выносливость: {} %", s.stamina / 10),
+            (Some(s), Filter::Arrows) if s.arrows_max > 0 => {
+                format!("Стрелы: {} / {}", s.arrows, s.arrows_max)
+            }
+            (_, f) => f.value(
                 x.men,
                 x.men0,
                 x.morale,
                 x.level,
                 tables.battle.unit(x.unit).ranged,
             ),
+        };
+        p.text(
+            line,
             "arial_10",
             SOFT,
             10,
@@ -1883,6 +2067,17 @@ fn scene_hud(
             FState::Dead => "перебит",
             FState::Left => "ушёл",
         };
+        if let Some(s) = rsel.filter(|_| st.is_empty()) {
+            p.text(
+                format!("{} / {} · {}", s.alive, s.n0, rt_view::status_label(s)),
+                "arial_10",
+                SOFT,
+                10,
+                730,
+                190.0,
+                Align::Left,
+            );
+        }
         if !st.is_empty() {
             p.text(st, "arial_10", RED, 10, 730, 190.0, Align::Left);
         }
@@ -1944,8 +2139,12 @@ fn scene_hud(
     if scene.phase == Phase::Deploy {
         p.button("Начать бой", 216, 684, 120, 28, true, Act::Begin);
     } else {
+        let line = match rt {
+            Some(rt) => format!("бой {}:{:02}", rt.now() / 60_000, rt.now() / 1000 % 60),
+            None => format!("раунд {round}"),
+        };
         p.text(
-            format!("раунд {round}"),
+            line,
             "mon_cor_14",
             SOFT,
             216,
@@ -1954,16 +2153,60 @@ fn scene_hud(
             Align::Left,
         );
     }
+    if rt.is_some() && scene.phase == Phase::Fight {
+        p.button("Отступить", 216, 716, 120, 24, false, Act::Retreat);
+    }
     if !scene.msg.is_empty() {
+        let (x, y) = if rt.is_some() { (70, 74) } else { (346, 692) };
         p.text(
             scene.msg.clone(),
             "arial_10",
             GOLD,
-            346,
-            692,
+            x,
+            y,
             400.0,
             Align::Left,
         );
+    }
+    // realtime-бой: значки своих отрядов — кнопки выбора с полоской фильтра; миникарта — `battle_rt_view.rs`
+    if let Some(rt) = rt {
+        for (n, &i) in own.iter().take(30).enumerate() {
+            let s = &rt.squads[i];
+            let (x0, y0) = (348 + (n % 15) as i32 * 30, 682 + (n / 15) as i32 * 43);
+            if scene.group.contains(&i) {
+                p.fill(GOLD, x0 - 1, y0 - 1, 28, 43);
+            }
+            match icon_of(&va, &tables, s.unit) {
+                Some(&ic) => {
+                    p.commands.spawn((
+                        ChildOf(p.parent),
+                        Sprite {
+                            image: va.icons.clone(),
+                            rect: Some(Rect::new(
+                                (ic % 16) as f32 * 44.0,
+                                (ic / 16) as f32 * 70.0,
+                                ((ic % 16) as f32 + 1.0) * 44.0,
+                                ((ic / 16) as f32 + 1.0) * 70.0,
+                            )),
+                            custom_size: Some(Vec2::new(26.0, 37.0)),
+                            ..default()
+                        },
+                        Anchor::TOP_LEFT,
+                        Transform::from_xyz(x0 as f32, -y0 as f32, 0.3),
+                    ));
+                }
+                None => p.fill(BTN, x0, y0, 26, 37),
+            }
+            let (k, c) = rt_view::gauge(s, scene.filter, levels);
+            p.fill(Color::BLACK, x0, y0 + 37, 26, 4);
+            p.fill(c, x0, y0 + 38, (k * 26.0).ceil() as i32, 2);
+            p.hits.push(Hit {
+                rect: IRect::new(x0, y0, 28, 42),
+                act: Act::Pick(i),
+            });
+        }
+        hits.hud = p.hits;
+        return;
     }
     // значки отрядов и ромбовидная миникарта
     let xs: Vec<(usize, &crate::sim::battle::Fighter)> = f.map_or(Vec::new(), |f| {
@@ -2060,6 +2303,7 @@ fn rebuild_decor(
         parent: root,
         origin: (0, FIELD.y),
         hits: Vec::new(),
+        fills: 0,
     };
     p.fill(base, 0, 0, 1024, 576);
     for i in 0..46 {
