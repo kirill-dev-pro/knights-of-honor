@@ -10,6 +10,7 @@
   battle/maps/<slug>.json   объекты карты: [номер спрайта, x, y] в px поля
   battle/ground.png|json    атлас текстур земли (ячейки разного размера; вода — 6 кадров)
   battle/objects.png|json   атлас объектов: деревья, кусты, камни, дома, палатки, стены: [x, y, w, h, ox, oy, пятно]
+  battle/flags.png|flags_w  знамёна отрядов: полотнище и 31 узор (столбцы 40 px) × 15 кадров, _w — вес перекраски
 
 Формат textures.dt и terrain.dt (docs/BATTLE-RT.md «Карта»): поле — ромб в квадрате N×N блоков по 512 px,
 в строке r лежат 2·(min(r, N−1−r)+1) блоков по центру; блок — 17×17 вершин (клетка 32 px), края общие.
@@ -156,6 +157,22 @@ def pack(items, width):
     return atlas, pos
 
 
+def flags():
+    """Знамёна отрядов (Images/Flags/Close): столбец 0 — полотнище, k — узор flag_k.img; 40×80 × 15 кадров."""
+    d = 'Images/Flags/Close/'
+    paths = [pa.real_path(d + 'closesquadmain.rle')]
+    for k in range(1, 32):
+        im = re.findall(r'^\s*image\s*=\s*\./(\S+)', text(pa.real_path(d + 'flag_%d.img' % k)), re.M)
+        paths.append(pa.real_path(d + next(i for i in im if i != 'closesquadmain.rle')))
+    rgb, w = pa.colorizable_sheet(paths)
+    for name, sheet in (('flags', rgb), ('flags_w', w)):
+        res = Image.new('RGBA', (40 * len(sheet), 1200))
+        for i, im in enumerate(sheet):
+            assert im.size == (40, 1200), im.size
+            res.paste(im, (i * 40, 0))
+        res.save(out('battle/%s.png' % name), optimize=True)
+
+
 def main():
     maps, drawn = [], []
     for name in sorted(os.listdir(TEMPLATES)):
@@ -246,6 +263,10 @@ def main():
         org[oid] = o
     big = sorted(((im.width * im.height, k, im.size) for k, im in items), reverse=True)
     print('площадь', sum(b[0] for b in big) / 1e6, 'Мпкс; крупные:', big[:12])
+    for key, f in (('sel_battle', 'battle'), ('sel_treb', 'treb_sel')):
+        im, o = pa.flatten(pa.img_layers(pa.real_path('Images/Units/selection/%s.img' % f)), trim=False)
+        items.append((key, im))
+        org[key] = o
     atlas, pos = pack(items, ATLAS_W)
     atlas.save(out('battle/objects.png'), optimize=True)
     ids = sorted(pos)
@@ -254,6 +275,7 @@ def main():
                    rects=[pos[k] + [-org[k][0], -org[k][1], int(k.startswith(FLAT))] for k in ids]),
               open(out('battle/objects.json'), 'w'), separators=(',', ':'))
     print('атлас объектов', atlas.size)
+    flags()
     for s, res in per.items():
         json.dump([[num[o], x, y] for o, x, y in sorted(res, key=lambda r: (r[2], r[1])) if o in num],
                   open(out('battle/maps/%s.json' % s), 'w'), separators=(',', ':'))
