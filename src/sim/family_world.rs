@@ -1095,6 +1095,18 @@ impl SimWorld {
         (c.grown && c.spouse.is_none()).then_some(c.sex)
     }
 
+    /// Есть ли у державы кого женить и кого выдать замуж: (жених, невеста).
+    pub fn marriage_prospects(&self, k: usize) -> (bool, bool) {
+        let f = &self.kingdoms[k].court.family;
+        let has = |sex: Sex| {
+            f.king
+                .iter()
+                .chain(&f.children)
+                .any(|c| self.marriageable(k, c.id) == Some(sex))
+        };
+        (has(Sex::Male), has(Sex::Female))
+    }
+
     /// Держава без браков (`PAPACY_CELIBATE`): Папская область.
     pub fn celibate(&self, k: usize) -> bool {
         PAPACY_CELIBATE && self.kingdoms[k].key.eq_ignore_ascii_case("papacy")

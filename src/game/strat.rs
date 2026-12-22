@@ -27,8 +27,7 @@ use bevy::sprite_render::{AlphaMode2d, Material2d, MeshMaterial2d};
 use super::assets::RawBytes;
 use super::hud::Z_MAP;
 use super::load::{GameData, Session};
-use super::map::{Hovered, MapCam, MapRoot, POLITMAP_SIZE};
-use super::polit::MapMarker;
+use super::map::{Hovered, MapCam, POLITMAP_SIZE};
 use super::screen::ScreenFit;
 use super::text::{Align, BitmapText};
 use super::campaign::PeriodBound;
@@ -287,7 +286,7 @@ fn load_image(assets: &AssetServer, path: &str, cpu_only: bool) -> Handle<Image>
         .load(path.to_owned())
 }
 
-fn rgba(images: &Assets<Image>, h: &Handle<Image>) -> Option<Rgba> {
+pub(super) fn rgba(images: &Assets<Image>, h: &Handle<Image>) -> Option<Rgba> {
     let img = images.get(h)?;
     let data = img.data.clone()?;
     Rgba::from_raw(img.width(), img.height(), data).ok()
@@ -1118,8 +1117,7 @@ pub fn sync_view(
     cams: Option<ResMut<ViewCams>>,
     mut cam: ResMut<MapCam>,
     mut shown: Local<Option<bool>>,
-    mut polit_root: Query<&mut Visibility, (With<MapRoot>, Without<StratRoot>)>,
-    mut strat_root: Query<&mut Visibility, (With<StratRoot>, Without<MapRoot>)>,
+    mut strat_root: Query<&mut Visibility, With<StratRoot>>,
 ) {
     let (Some(session), Some(mut cams)) = (session, cams) else {
         return;
@@ -1133,7 +1131,7 @@ pub fn sync_view(
         if political {
             cams.strat = cam.0;
             let mut v = cams.polit;
-            v.center_on(strat_to_polit(cams.strat.center, POLITMAP_SIZE));
+            v.center_on(strat_to_polit(cams.strat.focus(), POLITMAP_SIZE));
             cams.polit_opened = Some(v);
             cam.0 = v;
         } else {
@@ -1141,18 +1139,11 @@ pub fn sync_view(
             let mut v = cams.strat;
             let untouched = cams.polit_opened.take() == Some(cam.0);
             if !cams.fresh_strat && !untouched {
-                v.center_on(polit_to_strat(cams.polit.center, POLITMAP_SIZE));
+                v.center_on(polit_to_strat(cams.polit.focus(), POLITMAP_SIZE));
             }
             cams.fresh_strat = false;
             cam.0 = v;
         }
-    }
-    for mut v in &mut polit_root {
-        *v = if political {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
     }
     for mut v in &mut strat_root {
         *v = if political {
@@ -1162,6 +1153,45 @@ pub fn sync_view(
         };
     }
     *shown = Some(political);
+}
+
+/// Метка на карте (подпись города, ряд населения): живёт в координатах карты, размер на экране постоянный.
+#[derive(Component)]
+pub struct MapMarker {
+    /// Показывать начиная с этого зума.
+    pub min_zoom: f32,
+}
+
+/// Метки сохраняют экранный размер (обратный масштаб к зуму) и прячутся на мелком зуме и при
+/// выключенном слое карты (`map_layers`: «Значки», «Названия»).
+pub fn scale_markers(
+    cam: Res<MapCam>,
+    layers: Option<Res<super::map_layers::MapLayers>>,
+    mut markers: Query<(
+        &MapMarker,
+        Option<&super::map_layers::Layer>,
+        &mut Transform,
+        &mut Visibility,
+    )>,
+    added: Query<(), Added<MapMarker>>,
+) {
+    let layers_moved = layers.as_ref().is_some_and(|l| l.is_changed());
+    if !cam.is_changed() && added.is_empty() && !layers_moved {
+        return;
+    }
+    let z = cam.0.zoom;
+    for (m, layer, mut t, mut vis) in &mut markers {
+        t.scale = Vec3::new(1.0 / z, 1.0 / z, 1.0);
+        let shown = match (layer, layers.as_ref()) {
+            (Some(l), Some(ls)) => ls.get(*l),
+            _ => true,
+        };
+        *vis = if z >= m.min_zoom && shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
 }
 
 // ---------------------------------------------------------------- кадр

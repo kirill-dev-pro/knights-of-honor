@@ -77,6 +77,24 @@ pub struct HudFill {
     bottom: bool,
 }
 
+/// Миникарта с рамой: в политическом виде на её месте кнопки фильтров.
+#[derive(Component)]
+pub struct MinimapPart;
+
+pub fn hide_minimap(
+    session: Option<Res<super::load::Session>>,
+    mut parts: Query<&mut Visibility, With<MinimapPart>>,
+) {
+    let v = if session.is_some_and(|s| s.political) {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for mut p in &mut parts {
+        p.set_if_neq(v);
+    }
+}
+
 /// Рамка видимой области на миникарте (4 линии).
 #[derive(Component)]
 pub struct MinimapFrame(u8);
@@ -96,7 +114,7 @@ pub fn spawn_hud(mut commands: Commands, assets: Res<AssetServer>) {
             .with_settings(|s: &mut ImageLoaderSettings| s.sampler = ImageSampler::nearest())
             .load(format!("ui/hud/{name}.png"));
         parts.push(image.clone());
-        commands.spawn((
+        let mut part = commands.spawn((
             At(place),
             Sprite::from_image(image),
             Anchor::TOP_LEFT,
@@ -104,6 +122,9 @@ pub fn spawn_hud(mut commands: Commands, assets: Res<AssetServer>) {
                 virtual_to_world(Vec2::new(0.0, y)).extend(Z_HUD + i as f32 * 0.02),
             ),
         ));
+        if name == "minimap" {
+            part.insert(MinimapPart);
+        }
     }
     commands.insert_resource(HudFrame(parts));
     for (name, bottom) in [("ui/hud/fill_top.png", false), ("ui/hud/fill_bottom.png", true)] {
@@ -127,6 +148,7 @@ pub fn spawn_hud(mut commands: Commands, assets: Res<AssetServer>) {
         ));
     }
     commands.spawn((
+        MinimapPart,
         At(Place::BottomRight),
         Sprite::from_image(nearest("maps/minimap_mini.png")),
         Anchor::TOP_LEFT,
@@ -135,6 +157,7 @@ pub fn spawn_hud(mut commands: Commands, assets: Res<AssetServer>) {
     for i in 0..4 {
         commands.spawn((
             MinimapFrame(i),
+            MinimapPart,
             At(Place::BottomRight),
             Sprite::from_color(Color::srgb_u8(255, 222, 120), Vec2::ONE),
             Anchor::TOP_LEFT,
@@ -216,11 +239,12 @@ pub fn minimap_input(
     pointer: Res<UiPointer>,
     buttons: Res<ButtonInput<MouseButton>>,
     scene: Option<Res<super::battle_view::Scene>>,
+    session: Option<Res<super::load::Session>>,
     mut held: Local<bool>,
     mut cam: ResMut<MapCam>,
 ) {
     // под боевой сценой миникарта — ромб вида (Q16)
-    if scene.is_some_and(|s| s.battle.is_some()) {
+    if scene.is_some_and(|s| s.battle.is_some()) || session.is_some_and(|s| s.political) {
         return;
     }
     let inside = pointer.at(Place::BottomRight).and_then(|v| {

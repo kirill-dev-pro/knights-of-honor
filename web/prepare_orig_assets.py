@@ -50,6 +50,22 @@ GROUPS = {
     'world': ('World_icons', r'exotics|valuables|assets|allowed|pop_|swords16|arrow'),
     'exotics': ('World_icons/exotics', r'^$'),
     'tile': ('Screens/TileWnd', r'^$'),
+    'pbtn': (PW + 'PolitmapBtnsWnd', r'bottom_bar|kingdoms|provinces|temp'),
+    'pleg_vassals': (PW + 'PolitmapLegendVassals', r'^$'),
+    'pleg_relation': (PW + 'PolitmapLegendRelation', r'^$'),
+    'pleg_stance': (PW + 'PolitmapLegendStance', r'^$'),
+    'pleg_religion': (PW + 'PolitmapLegendReligion', r'^$'),
+    'pleg_revolt': (PW + 'PolitmapLegendRevolt', r'^$'),
+    'pleg_assets': (PW + 'PolitmapLegendAssets', r'^$'),
+    'pleg_units': (PW + 'PolitmapLegendUnits', r'^$'),
+    'pleg_buildings': (PW + 'PolitmapLegendBuildings', r'^$'),
+    'ranking': (PW + 'Ranking', r'^(?!close)'),
+    'passets': (PW + 'PolitmapAssets', r'^$'),
+    'punits': (PW + 'PolitmapUnits', r'^$'),
+    'pbuildings': (PW + 'PolitmapBuildings', r'preview'),
+    'eco': (PW + 'economy/icons', r'backup|^(?!(assets|valuables|exotics)/small/)'),
+    'pmap': ('3dmapicons', r'_smoke'),
+    'pcastle': (PW + 'Realm Icons/castle', r'^$'),
 }
 TABLE_DIRS = ('help', 'ui', 'diplomacy', 'knights', 'objects', 'msg', 'rebels', 'religion', 'spy')
 
@@ -67,8 +83,25 @@ def load(p):
     return Image.fromarray(np.asarray(koh_rle.decode_file(p)[0]))
 
 
-def images():
+def unit_weights():
+    """`unit_w/<имя>.png` — вес перекраски отрядов панели «Отряды» (колонка X палитры .rle)."""
+    import numpy as np
+    from PIL import Image
+    import koh_rle
     n = 0
+    os.makedirs(os.path.join(OUT, 'unit_w'), exist_ok=True)
+    for p in sorted(glob.glob(os.path.join(FULL, GROUPS['unit_s'][0], '*.rle'))):
+        slug = os.path.basename(p)[:-4].lower().replace(' ', '_')
+        if slug.startswith('_'):
+            continue
+        a = np.asarray(koh_rle.decode_file(p, lambda c, w: np.repeat(np.asarray(w).reshape(-1, 1), 3, 1))[0])
+        Image.fromarray(a[..., :3].astype('uint8')).save(os.path.join(OUT, 'unit_w', slug + '.png'), optimize=True)
+        n += 1
+    return n
+
+
+def images():
+    n = unit_weights()
     for g, (d, skip) in GROUPS.items():
         base = os.path.join(FULL, d)
         found = {}

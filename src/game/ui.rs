@@ -32,6 +32,8 @@ pub struct UiPointer {
     pub over_ui: bool,
     /// Прочие занятые интерфейсом места вне окон (вести о боях Q15, `battle_ui.rs`).
     pub blocks: Vec<(Place, IRect)>,
+    /// Панели политической карты (`polit_ui.rs`) — поверх рамы, под окнами.
+    pub polit: Vec<(Place, IRect)>,
     /// Размер виртуального экрана.
     size: Vec2,
 }
@@ -65,6 +67,11 @@ impl UiPointer {
             .is_some_and(|v| w.rect.contains(v.x, v.y))
     }
 
+    /// Курсор над панелью политической карты.
+    pub fn on_polit(&self) -> bool {
+        self.polit.iter().any(|(p, r)| self.over(*p, *r))
+    }
+
     /// Курсор принадлежит панели на доске `p`.
     pub fn claim(&mut self, p: Place) {
         self.place = Some(p);
@@ -94,10 +101,6 @@ pub enum WinKind {
     Town,
     /// Выпадающее меню двора под местами рыцарей (`noble_menu.rs`).
     Court,
-    /// Num7: легенда политического вида.
-    Legend,
-    /// Num4: легенда фильтра «Религии».
-    LegendReligion,
     /// D: аудиенция (Q11, `diplomacy.rs`).
     Diplomacy,
     /// Shift+F7: слухи (Q11, `diplomacy.rs`).
@@ -142,7 +145,7 @@ pub enum Slot {
 }
 
 impl WinKind {
-    pub const ALL: [WinKind; 27] = [
+    pub const ALL: [WinKind; 25] = [
         WinKind::Province,
         WinKind::Economy,
         WinKind::Overview,
@@ -153,8 +156,6 @@ impl WinKind {
         WinKind::Menu,
         WinKind::Town,
         WinKind::Court,
-        WinKind::Legend,
-        WinKind::LegendReligion,
         WinKind::Diplomacy,
         WinKind::Offer,
         WinKind::Army,
@@ -188,8 +189,6 @@ impl WinKind {
             | WinKind::Religion => "court",
             WinKind::Menu => "menu",
             WinKind::Town => "buildings",
-            WinKind::Legend => "legend",
-            WinKind::LegendReligion => "legend_religion",
             WinKind::Army
             | WinKind::Recruit
             | WinKind::Battle
@@ -219,7 +218,6 @@ impl WinKind {
         match self {
             WinKind::Province => Place::TopRight,
             WinKind::Town => Place::TopLeft,
-            WinKind::Legend | WinKind::LegendReligion => Place::BottomRight,
             WinKind::Court => Place::Top,
             WinKind::Castle
             | WinKind::Zone
@@ -235,7 +233,7 @@ impl WinKind {
 
     pub fn slot(self) -> Slot {
         match self {
-            WinKind::Province | WinKind::Legend | WinKind::LegendReligion => Slot::Right,
+            WinKind::Province => Slot::Right,
             WinKind::Town => Slot::Left,
             WinKind::Castle
             | WinKind::Zone
@@ -477,13 +475,8 @@ pub fn spawn_ui(
         if kind == WinKind::Library {
             skip.push("goto"); // «Где?» свитка сообщения — к двору и библиотеке не относится
         }
-        let align = if matches!(kind, WinKind::Legend | WinKind::LegendReligion) {
-            Align::Left
-        } else {
-            Align::Center
-        };
         let default_color = match kind {
-            WinKind::Dynasty | WinKind::Menu | WinKind::Legend | WinKind::LegendReligion => {
+            WinKind::Dynasty | WinKind::Menu => {
                 Color::srgb_u8(230, 220, 190)
             }
             _ => Color::BLACK,
@@ -496,7 +489,7 @@ pub fn spawn_ui(
             &fonts,
             default_color,
             &skip,
-            align,
+            Align::Center,
         );
         commands.spawn((
             ChildOf(root),
@@ -630,6 +623,7 @@ pub fn update_pointer(
         pointer
             .blocks
             .iter()
+            .chain(&pointer.polit)
             .find(|(p, r)| pointer.over(*p, *r))
             .map(|(p, _)| *p)
     };
@@ -695,6 +689,7 @@ pub fn ui_clicks(
     }
     // кнопки нижней панели под боевой сценой не кликаются (Q16)
     if scene.is_none_or(|s| s.battle.is_none())
+        && !pointer.on_polit()
         && let Some(v) = pointer.at(Place::BottomLeft)
         && let Some(b) = hud_buttons.iter().find(|b| b.rect.contains(v.x, v.y))
     {
@@ -741,7 +736,6 @@ pub fn hotkeys(
         }
     }
     // фильтры политического вида: цифровой блок повторяет сетку кнопок politmapbtnswnd.in2;
-    // нажатие включает политический вид, повторное — у фильтра с легендой — прячет легенду
     for (key, filter) in [
         (KeyCode::Numpad7, PolitFilter::Vassals),
         (KeyCode::Numpad8, PolitFilter::Relation),
@@ -755,22 +749,8 @@ pub fn hotkeys(
         if !keys.just_pressed(key) {
             continue;
         }
-        let legend = match filter {
-            PolitFilter::Vassals => Some(WinKind::Legend),
-            PolitFilter::Religion => Some(WinKind::LegendReligion),
-            _ => None,
-        };
-        let same = session.political && session.filter == filter;
         session.political = true;
         session.filter = filter;
-        match legend {
-            Some(l) if same => open.toggle(l),
-            Some(l) => open.open(l),
-            None => {
-                open.close(WinKind::Legend);
-                open.close(WinKind::LegendReligion);
-            }
-        }
     }
     if keys.just_pressed(KeyCode::Escape) {
         match open.0.last().copied() {
@@ -781,9 +761,6 @@ pub fn hotkeys(
     }
     if keys.any_just_pressed([KeyCode::F10, KeyCode::Numpad3]) {
         session.political = !session.political;
-    }
-    if keys.just_pressed(KeyCode::KeyG) {
-        session.fog = !session.fog;
     }
     // Shift+B — отладочный бой Q15 (`battle_ui.rs`)
     if keys.just_pressed(KeyCode::KeyM) {
@@ -827,7 +804,7 @@ pub fn hud_buttons_hover(
     // под боевой сценой кнопки скрыты (Q16)
     let v = pointer
         .at(Place::BottomLeft)
-        .filter(|_| scene.is_none_or(|s| s.battle.is_none()))
+        .filter(|_| scene.is_none_or(|s| s.battle.is_none()) && !pointer.on_polit())
         .filter(|_| !wins.iter().any(|w| open.is_open(w.kind) && pointer.on(w)));
     let mut hovered: Option<(String, IRect)> = None;
     for (b, mut sprite, mut vis) in &mut buttons {
@@ -966,17 +943,10 @@ pub fn refresh_windows(
             );
         }
     }
-    let title = if session.political {
-        match session.filter {
-            PolitFilter::Vassals => data.ru("main_game_toolbar;pol_map"),
-            f => data.ru(f.title_key()),
-        }
-    } else {
-        // стратегический вид: как в оригинале (скриншоты 22, 39, 75) — «Придворные рыцари Англии»
-        let setup = session.setup(&data.world);
-        let player = session.player.map(|i| setup.kingdoms[i].key.as_str());
-        data.ru_for("top_toolbar;view_knights", player, None)
-    };
+    // оба вида: «Придворные рыцари Англии»
+    let setup = session.setup(&data.world);
+    let player = session.player.map(|i| setup.kingdoms[i].key.as_str());
+    let title = data.ru_for("top_toolbar;view_knights", player, None);
     for mut t in &mut view_title {
         if t.text != title {
             t.text = title.clone();

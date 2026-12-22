@@ -1,23 +1,11 @@
 //! Дипломатия (Q11) в Bevy: заведение отношений, цель аудиенции (клавиша `D`; само окно —
-//! `audience.rs`) и раскраска фильтров политкарты «Отношения» / «Дип. отношения» (Num8 / Num9).
+//! `audience.rs`).
 
 use bevy::prelude::*;
 
-use super::load::{PolitFilter, Politmap, Session};
+use super::load::{Politmap, Session};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::ui::{OpenWindows, WinKind};
-use crate::sim::SimWorld;
-use crate::view::polit_lut::LUT_W;
-
-/// Отношение пары держав для раскраски.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Icon {
-    War,
-    Peace,
-    Trade,
-    Nap,
-    Alliance,
-}
 
 /// У кого аудиенция.
 #[derive(Resource, Default, Debug)]
@@ -121,53 +109,4 @@ fn diplomacy_keys(
         .or_else(|| world.neighbours(p).into_iter().find(|&o| o != p));
     ui.aim(target);
     open.open(WinKind::Diplomacy);
-}
-
-/// Состояние пары для значка: война > союз > пакт > торговля > долгий мир.
-fn pair_icon(w: &SimWorld, p: usize, k: usize) -> Option<Icon> {
-    if w.at_war(p, k) {
-        Some(Icon::War)
-    } else if w.allied(p, k) {
-        Some(Icon::Alliance)
-    } else if w.has_nap(p, k) {
-        Some(Icon::Nap)
-    } else if w.has_trade(p, k) {
-        Some(Icon::Trade)
-    } else if w.diplomacy.truce_left_ms(p, k, w.tick_time_ms()).is_some() {
-        Some(Icon::Peace)
-    } else {
-        None
-    }
-}
-
-/// Раскраска LUT политкарты по отношениям к игроку (Num8) или по договорам (Num9); строка 0 — цвет
-/// провинции по живому владельцу. Вызывается из `polit::update_polit_layer`.
-pub fn recolor_lut(lut: &mut [u8], w: &SimWorld, filter: PolitFilter) {
-    let Some(p) = w.player else { return };
-    for pr in &w.provinces {
-        let id = pr.id as usize;
-        if id >= LUT_W {
-            continue;
-        }
-        let Some(k) = pr.owner else { continue };
-        let c: [u8; 3] = if k == p {
-            [200, 60, 50]
-        } else if w.kingdoms[k].suzerain == Some(p) {
-            [190, 120, 170]
-        } else if filter == PolitFilter::Relation {
-            let f = (w.relation(p, k) + 1000) as u32 * 255 / 2000;
-            [(230 - f * 150 / 255) as u8, (90 + f * 130 / 255) as u8, 80]
-        } else {
-            match pair_icon(w, p, k) {
-                Some(Icon::War) => [200, 20, 20],
-                Some(Icon::Alliance) => [40, 80, 230],
-                Some(Icon::Nap) => [80, 175, 235],
-                Some(Icon::Trade) => [250, 185, 20],
-                Some(Icon::Peace) => [150, 235, 150],
-                None => [215, 210, 200],
-            }
-        };
-        let i = id * 4;
-        lut[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-    }
 }

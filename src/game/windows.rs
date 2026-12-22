@@ -559,8 +559,7 @@ pub fn fill(
                 "F9 — Ранжировка держав",
                 "F10, Num3 — политический обзор (раскраска)",
                 "Пробел — своя столица; B — окно города",
-                "K — придворные рыцари; Num7 — легенда",
-                "G — туман войны (заглушка); M — вся карта",
+                "K — придворные рыцари; M — вся карта",
                 "Esc — закрыть окно или открыть меню",
             ] {
                 y = pen.text(70.0, y, 380.0, line, "mon_cor_14", INK, Align::Left);
@@ -579,7 +578,7 @@ pub fn fill(
         WinKind::Town => {}
         // армию и найм рисует `super::army_ui` (Q14)
         WinKind::Army | WinKind::Recruit | WinKind::Battle | WinKind::BattleResult => {}
-        WinKind::Menu | WinKind::Legend | WinKind::LegendReligion => {}
+        WinKind::Menu => {}
         WinKind::Diplomacy | WinKind::Offer | WinKind::Election | WinKind::Religion => {}
     }
 }

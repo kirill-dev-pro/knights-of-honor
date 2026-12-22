@@ -6,7 +6,7 @@
 //!   и под фигурками, пересобирается по подписи работ.
 //! * **Строка работ** в панели боя Q15 ([`panel_works`]) и время до голода ([`mm_ss`]).
 //! * **Взятие власти** — фиолетовый знак над замком провинции с лоялистами (`loyalists_ms`) и
-//!   обратный отсчёт; полит-карта красит такие провинции фиолетовым ([`recolor_authority`]).
+//!   обратный отсчёт.
 //! * **Shift+S** (отладка, смоук `web/smoke_q17.cjs`): первая — выбранная (или первая свободная)
 //!   армия игрока получает отряды и машины и садится в осаду ближайшего чужого города
 //!   (`SimWorld::debug_siege`); вторая, пока армия в осаде, — штурм (`assault_siege`).
@@ -30,7 +30,6 @@ use crate::data::politmap::ProvinceId;
 use crate::sim::army::{BattleId, BattleKind};
 use crate::sim::siege::{SiegeWorks, WallLevel};
 use crate::sim::{SimTables, SimWorld};
-use crate::view::polit_lut::LUT_W;
 use crate::view::strat::{depth, strat_local};
 use crate::view::virtual_to_world;
 
@@ -149,47 +148,6 @@ fn province_name(data: &GameData, p: ProvinceId) -> String {
     data.world
         .province(p)
         .map_or_else(|| "?".into(), |x| x.name.ru.clone())
-}
-
-// ---------------------------------------------------------------------------------------------
-// полит-карта: взятие власти
-// ---------------------------------------------------------------------------------------------
-
-/// Подпись «живых» владельцев и взятия власти: меняется — LUT полит-карты пересобирается.
-pub fn authority_sig(w: &SimWorld) -> u64 {
-    w.provinces.iter().fold(0u64, |h, p| {
-        let v = p.owner.map_or(0, |o| o as u64 + 1) * 2 + (p.mood.loyalists_ms > 0) as u64;
-        h.wrapping_mul(1_000_003).wrapping_add(v)
-    })
-}
-
-/// Строка 0 LUT — цвет живого владельца (город взят — цвет нового хозяина, граница держав по нему);
-/// провинция во «взятии власти» — фиолетовая со штриховкой цветом нового хозяина.
-pub fn recolor_authority(
-    lut: &mut [u8],
-    w: &SimWorld,
-    colors: &dyn Fn(usize) -> Option<[u8; 3]>,
-    setup_owner: &dyn Fn(usize) -> Option<usize>,
-) {
-    for p in &w.provinces {
-        let id = p.id as usize;
-        if id >= LUT_W {
-            continue;
-        }
-        let Some(k) = p.owner else { continue };
-        let Some(c) = colors(k) else { continue };
-        if setup_owner(id) != Some(k) {
-            lut[id * 4..id * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-            let r3 = (3 * LUT_W + id) * 4;
-            lut[r3 + 1] = (k + 1).min(255) as u8;
-        }
-        if p.mood.loyalists_ms > 0 {
-            let [r, g, b] = AUTHORITY_RGB;
-            lut[id * 4..id * 4 + 4].copy_from_slice(&[r, g, b, 255]);
-            let r1 = (LUT_W + id) * 4;
-            lut[r1..r1 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

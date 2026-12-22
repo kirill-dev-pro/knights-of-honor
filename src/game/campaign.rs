@@ -25,12 +25,11 @@ use serde::{Deserialize, Serialize};
 use crate::view::Place;
 use super::army::{Army, SelectedArmy};
 use super::front::{Front, Screen};
-use super::load::{GameData, PolitFilter, Politmap, Session};
-use super::map::{MapCam, MapRoot, POLITMAP_SIZE};
-use super::polit::{MapMarker, spawn_period_markers};
+use super::load::{GameData, PolitFilter, Session};
+use super::map::{MapCam, POLITMAP_SIZE};
 use super::sim::{SimLog, SimTablesRes, SimWorldRes};
 use super::strat::{
-    KingdomArt, MapSource, StratRoot, StratWorld, TownObj, TownSite, ViewCams, recolor_flags, spawn_period_objects,
+    KingdomArt, MapMarker, MapSource, StratRoot, StratWorld, TownObj, TownSite, ViewCams, recolor_flags, spawn_period_objects,
 };
 use super::ui::{OpenWindows, WinKind};
 use crate::data::politmap::ProvinceId;
@@ -321,7 +320,7 @@ pub fn apply_requests(
                 let view = ViewState {
                     political: session.political,
                     selected: session.selected,
-                    center: cam.0.center.to_array(),
+                    center: cam.0.focus().to_array(),
                     zoom: cam.0.zoom,
                     windows: open.0.iter().map(|k| format!("{k:?}")).collect(),
                 };
@@ -405,7 +404,6 @@ fn fresh_session(period: Period, player: Option<usize>) -> Session {
         player,
         selected: None,
         political: false,
-        fog: false,
         filter: PolitFilter::default(),
     }
 }
@@ -435,9 +433,8 @@ pub fn toast(commands: &mut Commands, text: String) {
 pub fn rebuild_view(
     mut commands: Commands,
     mut campaign: ResMut<Campaign>,
-    (data, pm, strat, world): (
+    (data, strat, world): (
         Option<Res<GameData>>,
-        Option<Res<Politmap>>,
         Option<Res<StratWorld>>,
         Option<Res<SimWorldRes>>,
     ),
@@ -447,33 +444,25 @@ pub fn rebuild_view(
         Option<ResMut<ViewCams>>,
         Option<ResMut<SelectedArmy>>,
     ),
-    assets: Res<AssetServer>,
     icons: Res<PopIcons>,
     mut cam: ResMut<MapCam>,
     mut open: ResMut<OpenWindows>,
     mut images: ResMut<Assets<Image>>,
     old: Query<Entity, Or<(With<PeriodBound>, With<Army>)>>,
-    (strat_root, map_root): (
-        Option<Single<Entity, With<StratRoot>>>,
-        Option<Single<Entity, With<MapRoot>>>,
-    ),
+    strat_root: Option<Single<Entity, With<StratRoot>>>,
 ) {
     if campaign.built == campaign.generation {
         return;
     }
     let (
         Some(data),
-        Some(pm),
         Some(strat),
         Some(mut art),
         Some(world),
         Some(mut session),
         Some(mut cams),
         Some(strat_root),
-        Some(map_root),
-    ) = (
-        data, pm, strat, art, world, session, cams, strat_root, map_root,
-    )
+    ) = (data, strat, art, world, session, cams, strat_root)
     else {
         return;
     };
@@ -507,7 +496,6 @@ pub fn rebuild_view(
     for s in &sites {
         spawn_pop_row(&mut commands, *strat_root, s, src, &icons);
     }
-    spawn_period_markers(&mut commands, &data, &pm, period, &assets, *map_root);
 
     // камеры: стратегическая — на столицу игрока 1:1, политическая — вся Европа
     let capital = session
@@ -521,7 +509,7 @@ pub fn rebuild_view(
     sv.max_zoom = MAX_ZOOM;
     sv.zoom = DEFAULT_ZOOM;
     sv.center_on(capital);
-    let pv = MapView::new(Vec2::splat(POLITMAP_SIZE));
+    let pv = MapView::tilted(Vec2::splat(POLITMAP_SIZE));
     cams.strat = sv;
     cams.polit = pv;
     cams.polit_opened = None;

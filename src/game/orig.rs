@@ -68,6 +68,13 @@ impl OrigArt {
         cache.insert(name.to_owned(), h.clone());
         h
     }
+
+    /// Картинка, собранная на месте (перекраска в цвет державы), — под своим именем.
+    pub fn put(&self, name: String, image: Handle<Image>) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.insert(name, image);
+        }
+    }
 }
 
 /// Строки оригинала: «таблица;ключ» → варианты.

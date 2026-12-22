@@ -6,14 +6,10 @@
 //! Сим — `crate::sim::religion*` поверх [`SimWorldRes`]. Оформление своё (тёмная панель, рамка, текстовые
 //! кнопки, свои русские строки), значок — процедурное пламя 18×18.
 
-use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite::Anchor;
 
-use super::load::{GameData, PolitFilter, Politmap, Session};
-use super::map::MapRoot;
-use super::polit::{MapMarker, castle_px, map_local};
+use super::load::{GameData, Session};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::text::{Align, BitmapText};
 use super::ui::{OpenWindows, UiPointer, UiWindow, WinKind, Z_WINDOW};
@@ -22,7 +18,6 @@ use crate::data::screens::IRect;
 use crate::sim::religion::*;
 use crate::sim::tables::{Faith, ReligionState};
 use crate::sim::{SimTables, SimWorld};
-use crate::view::polit_lut::LUT_W;
 use crate::view::{Place, virtual_to_world};
 
 /// Окно «Церковь».
@@ -72,14 +67,8 @@ struct RelUi {
     msg: String,
 }
 
-#[derive(Resource)]
-struct FlameArt(Handle<Image>);
-
 #[derive(Component)]
 struct RelContent;
-
-#[derive(Component)]
-struct FlameIcon;
 
 pub struct ReligionPlugin;
 
@@ -95,7 +84,6 @@ impl Plugin for ReligionPlugin {
                     religion_keys,
                     religion_input,
                     rebuild_window,
-                    update_flames,
                 )
                     .chain()
                     .after(super::ui::ui_clicks),
@@ -107,48 +95,7 @@ impl Plugin for ReligionPlugin {
 // старт
 // ---------------------------------------------------------------------------------------------
 
-/// Пламя 18×18: тёмный круг, оранжево-жёлтый язык огня.
-fn flame_image() -> Image {
-    const N: usize = 18;
-    let mut px = vec![0u8; N * N * 4];
-    for y in 0..N as i32 {
-        for x in 0..N as i32 {
-            let i = (y as usize * N + x as usize) * 4;
-            let (dx, dy) = (2 * x - 17, 2 * y - 17);
-            if dx * dx + dy * dy <= 17 * 17 {
-                px[i..i + 4].copy_from_slice(&[24, 14, 10, 170]);
-            }
-            // язык: ширина растёт книзу, острый верх, скруглённый низ
-            let h = y - 2;
-            if (0..14).contains(&h) {
-                let half = h * 5 / 13 - (h > 11) as i32;
-                if (x - 9).abs() <= half {
-                    let inner = (x - 9).abs() <= half / 2 && h > 5;
-                    let c = if inner {
-                        [255, 226, 90, 255]
-                    } else {
-                        [236, 110, 30, 255]
-                    };
-                    px[i..i + 4].copy_from_slice(&c);
-                }
-            }
-        }
-    }
-    Image::new(
-        Extent3d {
-            width: N as u32,
-            height: N as u32,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        px,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    )
-}
-
-fn spawn_religion_ui(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    commands.insert_resource(FlameArt(images.add(flame_image())));
+fn spawn_religion_ui(mut commands: Commands) {
     let z = Z_WINDOW + 2.0 * WinKind::ALL.len() as f32 + 6.0;
     let root = commands
         .spawn((
@@ -1035,90 +982,4 @@ fn rebuild_window(
     };
     pa.text(line, "arial_10", DIM, 14, 528, (WIN.w - 28) as f32, Align::Left);
     hits.0 = std::mem::take(&mut pa.hits);
-}
-
-// ---------------------------------------------------------------------------------------------
-// религиозный вид
-// ---------------------------------------------------------------------------------------------
-
-/// Раскраска LUT политкарты по живой вере (Num4): строка 0 — состояние веры владельца, строка 1 —
-/// штриховка цветом веры жителей, если она другая. Вызывается из `polit::update_polit_layer`.
-pub fn recolor_lut(lut: &mut [u8], w: &SimWorld) {
-    for pr in &w.provinces {
-        let id = pr.id as usize;
-        if id >= LUT_W {
-            continue;
-        }
-        let Some(k) = pr.owner else { continue };
-        let st = w.kingdoms[k].religion;
-        let [r, g, b] = religion_rgb(st);
-        let i = id * 4;
-        lut[i..i + 4].copy_from_slice(&[r, g, b, 255]);
-        let j = (LUT_W + id) * 4;
-        let hatch = if pr.faith != st.faith() {
-            let [r, g, b] = religion_rgb(ReligionState::initial(pr.faith));
-            [r, g, b, 255]
-        } else {
-            [0, 0, 0, 0]
-        };
-        lut[j..j + 4].copy_from_slice(&hatch);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn update_flames(
-    mut commands: Commands,
-    art: Option<Res<FlameArt>>,
-    world: Option<Res<SimWorldRes>>,
-    data: Option<Res<GameData>>,
-    pm: Option<Res<Politmap>>,
-    session: Option<Res<Session>>,
-    root: Option<Single<Entity, With<MapRoot>>>,
-    icons: Query<Entity, With<FlameIcon>>,
-    mut last: Local<Vec<u16>>,
-) {
-    let (Some(art), Some(world), Some(data), Some(pm), Some(session), Some(root)) =
-        (art, world, data, pm, session, root)
-    else {
-        return;
-    };
-    if !world.is_changed() && !session.is_changed() {
-        return;
-    }
-    let mut now: Vec<u16> = Vec::new();
-    if session.political && session.filter == PolitFilter::Religion {
-        for k in 0..world.kingdoms.len() {
-            if !world.alive(k) || !burning_icon(world.kingdoms[k].religion) {
-                continue;
-            }
-            let cap = world.kingdoms[k]
-                .capital
-                .filter(|&c| world.province(c).is_some_and(|pr| pr.owner == Some(k)))
-                .or_else(|| world.kingdoms[k].provinces.first().copied());
-            if let Some(c) = cap {
-                now.push(c as u16);
-            }
-        }
-    }
-    if *last == now {
-        return;
-    }
-    for e in &icons {
-        commands.entity(e).despawn();
-    }
-    for &cap in &now {
-        let Some(info) = data.world.province(cap as _) else {
-            continue;
-        };
-        let at = map_local(castle_px(&pm, info.castle_pt)) + Vec2::new(-6.0, 6.0);
-        commands.spawn((
-            ChildOf(*root),
-            FlameIcon,
-            MapMarker { min_zoom: 0.0 },
-            Sprite::from_image(art.0.clone()),
-            Anchor::BOTTOM_LEFT,
-            Transform::from_translation(at.extend(1.9)),
-        ));
-    }
-    *last = now;
 }

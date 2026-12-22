@@ -16,8 +16,7 @@ use bevy::sprite_render::MeshMaterial2d;
 use super::campaign::{Request, Requests};
 use super::front::{Front, FrontInput, FrontLayouts, FrontRoot, Screen, nearest, ru, screen_sprite, screen_text};
 use super::load::{GameData, Politmap};
-use super::map::MapRoot;
-use super::polit::{PolitLayer, PolitMaterial, PolitParams, castle_px};
+use super::polit::{PolitBase, PolitIds, PolitMaterial, PolitParams, castle_px};
 use super::text::{Align, Fonts};
 use crate::data::campaign::playable;
 use crate::data::politmap::ProvinceId;
@@ -316,10 +315,10 @@ pub fn build_select(
         Option<Res<FrontLayouts>>,
     ),
     state: Option<Res<SelectState>>,
-    (intro, layer, map_root): (
+    (intro, ids, polit_base): (
         Option<Res<IntroMap>>,
-        Option<Res<PolitLayer>>,
-        Option<Single<&Sprite, With<MapRoot>>>,
+        Option<Res<PolitIds>>,
+        Option<Res<PolitBase>>,
     ),
     assets: Res<AssetServer>,
     (root, old, added_root): (
@@ -336,16 +335,16 @@ pub fn build_select(
     if front.screen() != Some(Screen::Select) {
         return;
     }
-    let (Some(data), Some(pm), Some(fonts), Some(layouts), Some(st), Some(layer)) =
-        (data, pm, fonts, layouts, state, layer)
+    let (Some(data), Some(pm), Some(fonts), Some(layouts), Some(st)) =
+        (data, pm, fonts, layouts, state)
     else {
         return;
     };
     let Some(intro) = intro else {
         // материал карты экрана — один раз, на текстурах политкарты
         let (Some(base), Some(ids)) = (
-            map_root.map(|s| s.image.clone()),
-            materials.get(&layer.material).map(|m| m.ids.clone()),
+            polit_base.map(|b| b.0.clone()),
+            ids.map(|i| i.0.clone()),
         ) else {
             return;
         };

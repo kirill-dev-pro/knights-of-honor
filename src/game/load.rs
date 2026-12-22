@@ -96,8 +96,6 @@ pub struct Session {
     pub selected: Option<ProvinceId>,
     /// Раскраска по владельцам (F10 переключает; стратегического вида пока нет).
     pub political: bool,
-    /// Заглушка тумана войны (G): видны свои земли, вассалы, сюзерен и их соседи.
-    pub fog: bool,
     /// Фильтр политического вида (цифровой блок).
     pub filter: PolitFilter,
 }
@@ -116,36 +114,6 @@ pub enum PolitFilter {
     Assets,
     Units,
     Buildings,
-}
-
-impl PolitFilter {
-    /// Строка заголовка легенды (`politicallegend;*_title`).
-    pub fn title_key(self) -> &'static str {
-        match self {
-            PolitFilter::Vassals => "politicallegend;vassals_title",
-            PolitFilter::Relation => "politicallegend;relations_title",
-            PolitFilter::Stance => "politicallegend;stance_title",
-            PolitFilter::Religion => "politicallegend;religion_title",
-            PolitFilter::RevoltRisk => "politicallegend;rebellion_title",
-            PolitFilter::Assets => "politicallegend;assets_title",
-            PolitFilter::Units => "politicallegend;units_title",
-            PolitFilter::Buildings => "politicallegend;buildings_title",
-        }
-    }
-
-    /// Задача очереди, которая даст данные для раскраски; `None` — фильтр уже работает.
-    pub fn pending_task(self) -> Option<&'static str> {
-        match self {
-            PolitFilter::Vassals
-            | PolitFilter::Religion
-            | PolitFilter::Relation
-            | PolitFilter::Stance => None,
-            PolitFilter::RevoltRisk => Some("Q18"),
-            PolitFilter::Assets => Some("Q7/Q8"),
-            PolitFilter::Units => Some("Q14"),
-            PolitFilter::Buildings => Some("Q6"),
-        }
-    }
 }
 
 impl Session {
@@ -241,7 +209,6 @@ pub fn finish_loading(
                 player,
                 selected: None,
                 political: true,
-                fog: false,
                 filter: PolitFilter::default(),
             });
             commands.insert_resource(pm);

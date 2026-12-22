@@ -32,6 +32,8 @@ pub mod noble_menu;
 pub mod orig;
 pub mod parts;
 pub mod polit;
+pub mod polit_ui;
+pub mod polit_view;
 pub mod rebels;
 pub mod religion;
 pub mod screen;
@@ -86,6 +88,8 @@ impl Plugin for KohPlugin {
             .add_plugins(army_ui::ArmyUiPlugin)
             // чужая провинция и держава: панель внизу, свитки, аудиенция по портрету короля
             .add_plugins(foreign::ForeignPlugin)
+            .add_plugins(polit_view::PolitViewPlugin)
+            .add_plugins(polit_ui::PolitUiPlugin)
             // бой на карте: панель, табличка исхода, вести, знаки боёв, Shift+B (Q15)
             .add_plugins(battle_ui::BattleUiPlugin)
             // боевой вид: свиток «I'll Lead», сцена, построения, фильтры, медальоны (Q16)
@@ -125,7 +129,8 @@ impl Plugin for KohPlugin {
                 (
                     screen::spawn_camera,
                     screen::spawn_boards,
-                    map::spawn_map,
+                    map::setup_map,
+                    polit::load_base,
                     hud::spawn_hud,
                     load::start_loading,
                     strat::start_strat_loading,
@@ -139,8 +144,7 @@ impl Plugin for KohPlugin {
                     (hud::build_hud_mask, hud::stretch_fill, ui::place_windows),
                     load::finish_loading,
                     (
-                        polit::spawn_polit_layer,
-                        polit::spawn_hover_name,
+                        polit::build_ids,
                         ui::spawn_ui,
                     )
                         .run_if(resource_added::<load::GameData>),
@@ -161,9 +165,8 @@ impl Plugin for KohPlugin {
             .add_systems(
                 Update,
                 (
-                    polit::update_polit_layer,
-                    polit::scale_markers,
-                    polit::update_hover_name,
+                    strat::scale_markers,
+                    hud::hide_minimap,
                     hud::update_minimap_frame,
                     ui::hud_buttons_hover,
                     ui::refresh_windows,

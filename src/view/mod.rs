@@ -14,6 +14,7 @@ pub mod letterbox;
 pub mod map_view;
 pub mod minimap;
 pub mod polit_lut;
+pub mod polit_paint;
 pub mod raster;
 pub mod sound;
 pub mod strat;

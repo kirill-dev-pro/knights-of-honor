@@ -21,13 +21,14 @@ use crate::view::{MapView, screen_to_world};
 pub const POLITMAP_SIZE: f32 = 1400.0;
 /// Скорость прокрутки стрелками, виртуальных пикселей в секунду.
 const KEY_PAN_SPEED: f32 = 700.0;
+/// Курсор у самого края экрана двигает карту: полоса, px, и скорость политической карты (15 × 8 px карты
+/// за такт прокрутки оригинала, 30 тактов в секунду).
+const EDGE: f32 = 4.0;
+const POLIT_EDGE_SPEED: Vec2 = Vec2::new(450.0, 240.0);
 /// Сдвиг мыши (виртуальные px), после которого нажатие — перетаскивание, а не клик.
 const CLICK_SLOP: f32 = 4.0;
 /// Полуоси города на стратегической карте (страт-px): щелчок по нему открывает провинцию.
 const TOWN_AXES: Vec2 = Vec2::new(125.0, 90.0);
-
-#[derive(Component)]
-pub struct MapRoot;
 
 #[derive(Resource)]
 pub struct MapCam(pub MapView);
@@ -65,17 +66,8 @@ pub fn province_point(p: &ProvinceInfo, political: bool, pm: &Politmap) -> Vec2 
     }
 }
 
-pub fn spawn_map(mut commands: Commands, assets: Res<AssetServer>) {
-    commands.spawn((
-        MapRoot,
-        Sprite {
-            image: assets.load("maps/politmap_base.png"),
-            custom_size: Some(Vec2::splat(POLITMAP_SIZE)),
-            ..default()
-        },
-        Transform::from_xyz(0.0, 0.0, Z_MAP),
-    ));
-    commands.insert_resource(MapCam(MapView::new(Vec2::splat(POLITMAP_SIZE))));
+pub fn setup_map(mut commands: Commands) {
+    commands.insert_resource(MapCam(MapView::tilted(Vec2::splat(POLITMAP_SIZE))));
     commands.init_resource::<Hovered>();
     commands.init_resource::<ClickTaken>();
 }
@@ -219,6 +211,26 @@ pub fn map_input(
             dir += d;
         }
     }
+    // курсор у края экрана — прокрутка, как в оригинале
+    if let Some(v) = cursor.filter(|_| !buttons.any_pressed(drag_buttons)) {
+        let size = cam.0.screen;
+        let side = |p: f32, max: f32| {
+            if p < EDGE {
+                -1.0
+            } else if p >= max - EDGE {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let e = Vec2::new(side(v.x, size.x), side(v.y, size.y));
+        if e != Vec2::ZERO && cam.0.tilt {
+            cam.0.center += e * POLIT_EDGE_SPEED * time.delta_secs();
+            cam.0.clamp();
+        } else {
+            dir += e;
+        }
+    }
     if dir != Vec2::ZERO {
         // стрелка «вправо» показывает то, что правее: карта едет влево
         cam.0
@@ -233,25 +245,20 @@ pub fn map_input(
     }
 }
 
-type ViewRootItem = (&'static mut Transform, Has<StratRoot>);
-type ViewRootFilter = Or<(With<MapRoot>, With<StratRoot>)>;
-
-/// Переносит состояние камеры карты в Transform корня активного вида (политкарта или стратегическая).
+/// Переносит камеру в Transform корня стратегической карты (политическую рисует её шейдер).
 pub fn apply_map_view(
     cam: Res<MapCam>,
     session: Option<Res<Session>>,
-    mut roots: Query<ViewRootItem, ViewRootFilter>,
+    mut roots: Query<&mut Transform, With<StratRoot>>,
 ) {
-    let political = session.as_ref().is_none_or(|s| s.political);
-    if !cam.is_changed() && !session.is_some_and(|s| s.is_changed()) {
+    if session.as_ref().is_none_or(|s| s.political)
+        || (!cam.is_changed() && !session.is_some_and(|s| s.is_changed()))
+    {
         return;
     }
     let v = cam.0;
     let center_on_screen = v.map_to_virtual(v.map_size / 2.0);
-    for (mut t, is_strat) in &mut roots {
-        if is_strat == political {
-            continue;
-        }
+    for mut t in &mut roots {
         t.translation = screen_to_world(center_on_screen, v.screen).extend(Z_MAP);
         t.scale = Vec3::new(v.zoom, v.zoom, 1.0);
     }

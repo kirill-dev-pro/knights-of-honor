@@ -478,10 +478,12 @@ fn tablets_input(
     let blocked = scene.as_ref().is_some_and(|s| s.battle.is_some())
         || front.as_ref().is_some_and(|f| f.visible());
     let free = !blocked && !wins.iter().any(|w| open.is_open(w.kind) && pointer.on(w));
-    let h = hovered(&pointer).filter(|_| free);
+    let h = hovered(&pointer).filter(|h| free && !(political && matches!(h, Hot::Minimap(_))));
     for (m, mut sprite, mut vis) in &mut minis {
         let hovered = h == Some(Hot::Minimap(m.0));
         let frame = match m.0.layer() {
+            // в политическом виде на месте миникарты — его кнопки
+            _ if political => None,
             Some(l) => layer_frame(hovered, layers.get(l)),
             None => mini_frame(hovered, m.0 == MiniBtn::Politmap && political && !blocked),
         };

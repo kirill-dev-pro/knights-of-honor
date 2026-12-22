@@ -606,7 +606,6 @@ fn herald_for_window(k: WinKind) -> Option<&'static str> {
         WinKind::Advantages => "kingdom advantages",
         WinKind::Ranking => "kingdom rankings",
         WinKind::Economy => "gold",
-        WinKind::Legend => "political view",
         _ => return None,
     })
 }
