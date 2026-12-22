@@ -93,19 +93,27 @@ pub fn pick_share(shares: &[u32], p: u32) -> usize {
     shares.len().saturating_sub(1)
 }
 
-/// Набор замков по вере провинции: 1 — католики и язычники, 2 — православные, 3 — мусульмане
-/// (`Defs/Structures/Castle/wcastle{1,2,3}.house`: `religion = 1, 2, 0`).
-pub fn castle_culture(religion: &str) -> u8 {
-    match religion {
-        "orthodox" => 2,
-        "muslim" => 3,
-        _ => 1,
+/// Набор замков по вере провинции (`Defs/Structures/Castle/wcastle{1..5}.house`): 1 и 4 — католики и
+/// язычники, 3 и 5 — православные, 2 — мусульмане. Из двух наборов игра берёт случайный при создании
+/// партии; здесь — по номеру провинции.
+pub fn castle_culture(religion: &str, province: u32) -> u8 {
+    let second = (province.wrapping_mul(2_654_435_761) >> 16) & 1 == 1;
+    match (religion, second) {
+        ("muslim", _) => 2,
+        ("orthodox", false) => 3,
+        ("orthodox", true) => 5,
+        (_, false) => 1,
+        (_, true) => 4,
     }
 }
 
-/// Архитектура зон: `arab` у мусульман, иначе `euro` (`Defs/Structures/Zones/{euro,arab}`).
+/// Архитектура зон: `arab` у мусульман, у язычников — свои святилища (`stonehenge_1`), иначе `euro`.
 pub fn zone_culture(religion: &str) -> &'static str {
-    if religion == "muslim" { "arab" } else { "euro" }
+    match religion {
+        "muslim" => "arab",
+        "pagan" => "pagan",
+        _ => "euro",
+    }
 }
 
 /// Стартовый уровень города 0…11 (`town1_lvl_<размер 1–4>-<укрепления 1–3>`).
@@ -212,8 +220,8 @@ mod tests {
         // детерминизм
         assert_eq!(town_level(34, &d), town_level(34, &d));
         assert!((0..1015).all(|z| zone_level(z, &d) <= 2));
-        assert_eq!(castle_culture("orthodox"), 2);
-        assert_eq!(castle_culture("pagan"), 1);
+        assert_eq!(castle_culture("muslim", 7), 2);
+        assert!([1, 4].contains(&castle_culture("pagan", 7)));
         assert_eq!(zone_culture("muslim"), "arab");
     }
 

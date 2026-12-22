@@ -47,6 +47,9 @@ pub struct TownSprite {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ZoneSprite {
     pub origin: [i32; 2],
+    /// `title_offs` — середина ряда значков над зоной.
+    #[serde(default)]
+    pub title: [i32; 2],
     pub rect: [u32; 4],
 }
 
@@ -150,12 +153,23 @@ impl StratDefs {
         self.towns.get(&format!("castle_{culture}_{level}"))
     }
 
-    /// Спрайт зоны: `euro`/`arab`, тип из `zones.ini`, уровень 0…2 (есть не у всех — берём ближайший ниже).
-    pub fn zone(&self, culture: &str, kind: &str, level: u8) -> Option<(&str, &ZoneSprite)> {
-        for c in [culture, "euro"] {
-            for lv in (0..=level).rev() {
-                if let Some((k, z)) = self.zones.get_key_value(&format!("{c}_{kind}_{lv}")) {
-                    return Some((k.as_str(), z));
+    /// Спрайт зоны: `euro`/`arab`/`pagan`, тип из `zones.ini`, уровень 0…2 (есть не у всех — берём
+    /// ближайший ниже), целая или разорённая.
+    pub fn zone(
+        &self,
+        culture: &str,
+        kind: &str,
+        level: u8,
+        ruined: bool,
+    ) -> Option<(&str, &ZoneSprite)> {
+        // разорённого вида нет у ферм 3-го типа
+        let states: &[&str] = if ruined { &["d", ""] } else { &[""] };
+        for d in states {
+            for c in [culture, "euro"] {
+                for lv in (0..=level).rev() {
+                    if let Some((k, z)) = self.zones.get_key_value(&format!("{c}_{kind}_{d}{lv}")) {
+                        return Some((k.as_str(), z));
+                    }
                 }
             }
         }
@@ -204,10 +218,10 @@ mod tests {
         assert_eq!(d.town(1, 0).unwrap().flags[0], [-40, -30, 1]);
         // уровня 2 у фермы нет — берётся 1; арабской нет — европейская
         assert_eq!(
-            d.zone("arab", "farm_zone", 2).unwrap().0,
+            d.zone("arab", "farm_zone", 2, false).unwrap().0,
             "euro_farm_zone_1"
         );
-        assert!(d.zone("euro", "harbor_zone", 0).is_none());
+        assert!(d.zone("euro", "harbor_zone", 0, false).is_none());
         assert_eq!(d.zone_list[0].3, 3);
         assert_eq!(d.devlevels["1000"].castle_levels, vec![30, 40, 20, 10]);
     }

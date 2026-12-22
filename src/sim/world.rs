@@ -58,6 +58,9 @@ pub struct ProvinceState {
     pub culture: Option<super::save::StaticStr>,
     pub town: Town,
     pub zones: Vec<Zone>,
+    /// Прошло с последнего подъёма зоны (мс × скорость, `zones::grow`).
+    #[serde(default)]
+    pub zone_clock: u64,
     pub features: FeatureSet,
     pub governor: Option<KnightId>,
     pub mood: ProvinceMood,
@@ -368,6 +371,7 @@ impl SimWorld {
                     .and_then(|c| culture_family(c)),
                 town,
                 zones: start_zones(&p.rural, dev, &mut zrng),
+                zone_clock: 0,
                 features: fs,
                 governor: None,
                 mood: ProvinceMood::default(),
@@ -456,6 +460,13 @@ impl SimWorld {
     /// Население державы: сумма целых жителей провинций (exe: книга `[0x4c]`).
     pub fn population(&self, k: usize) -> i64 {
         self.owned(k).map(|p| p.town.population()).sum::<i64>()
+    }
+
+    /// Провинции державы по номерам.
+    pub fn provinces_of(&self, k: usize) -> Vec<ProvinceId> {
+        (1..=self.provinces.len() as ProvinceId)
+            .filter(|&p| self.province(p).is_some_and(|x| x.owner == Some(k)))
+            .collect()
     }
 
     fn owned(&self, k: usize) -> impl Iterator<Item = &ProvinceState> {
@@ -596,8 +607,13 @@ impl SimWorld {
             let kd = &self.kingdoms[k];
             let p = &self.provinces[pi];
             let gov = p.governor.and_then(|id| kd.court.get(id));
-            let out = province_output(t, &self.config, &p.town, &p.zones, kd.advantages, gov);
+            let mut out = province_output(t, &self.config, &p.town, &p.zones, kd.advantages, gov);
             let other_religion = p.faith != kd.religion.faith();
+            // код 1.05: чужая или языческая вера провинции — благочестия нет вовсе
+            if other_religion || p.faith == Faith::Pagan {
+                out.piety = PietyBook::default();
+                out.yield_.piety = 0;
+            }
             let festivals = if kd.advantages.has(Advantage::SpringFestival) {
                 let prm = &t.advantage(Advantage::SpringFestival).params;
                 let inn = p.town.has_id(t, "inn") as i64 * prm.first().copied().unwrap_or(2);
@@ -759,6 +775,12 @@ impl SimWorld {
         s
     }
 
+    /// Доход за такт от торговли купца с державой `partner` (список «Торговать с…»).
+    pub fn route_profit(&self, t: &SimTables, k: usize, partner: usize, stars: u8) -> i64 {
+        let silk = self.kingdoms[k].advantages.has(Advantage::SilkRoute);
+        trade_income(t, self.partner_stats(t, partner), stars, silk)
+    }
+
     fn trade_line(&self, t: &SimTables, k: usize) -> i64 {
         let kd = &self.kingdoms[k];
         let silk = kd.advantages.has(Advantage::SilkRoute);
@@ -855,7 +877,13 @@ impl SimWorld {
             if p.town.pop_milli < max {
                 p.town.pop_milli = (p.town.pop_milli + birth).min(max);
             }
-            let n = grow(&mut p.zones, p.town.castle_level(), dt, out.zone_growth_pct);
+            let n = grow(
+                &mut p.zones,
+                &mut p.zone_clock,
+                p.town.castle_level(),
+                dt,
+                out.zone_growth_pct,
+            );
             if n > 0 {
                 events.push(SimEvent::ZonesGrown {
                     province: p.id,

@@ -33,6 +33,6 @@ impl AssetLoader for RawBytesLoader {
     // Фича Bevy `bmp` выключена, так что `.bmp` целиком наш: декодер политкарты читает индексы палитры,
     // которые штатный загрузчик картинок развернул бы в RGB.
     fn extensions(&self) -> &[&str] {
-        &["bmp", "json", "in2", "bft", "dt", "vbank", "ani"]
+        &["bmp", "json", "in2", "bft", "dt", "vbank", "ani", "dat"]
     }
 }

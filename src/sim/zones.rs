@@ -1,18 +1,16 @@
 //! Сельские зоны: 1015 штук из `zones.ini` (617 деревень, 200 ферм, 98 прибрежных деревень, 47 монастырей,
-//! 29 лесов, 12 литейных, 12 каменоломен), 3 уровня.
+//! 29 лесов, 12 литейных, 12 каменоломен), 3 уровня. Всё — по коду 1.05.
 //!
-//! * Тип зоны берём из `zones.ini` как есть (процент `villages` в `devlevels.ini` не используем —
-//!   флаг `DEVLEVEL_VILLAGES`).
-//! * Стартовый уровень бросается по `devlevels.ini zone_levels` эпохи (`1000.2`: 50/40/10 %).
-//! * Базовый выход зоны **в данных не записан** (флаг `ZONE_BASE_YIELD`). Ресурс — по `produce_res`
-//!   в `*.house`: 0 — деревня и прибрежная деревня (рабочие), 3 — ферма (еда), 5 — монастырь
-//!   (благочестие); 1/2/4 — каменоломня/лес/литейная — остатки старой экономики «камень/дерево/железо»,
-//!   выхода нет. Величина (интерим): деревня/ферма — «уровень зоны»; монастырь — уровень + 2.
-//!   Сверка Q23a: Бордо (2 деревни + прибрежная) строит по +4 молота = 1 (город) + 3 (зоны уровня 1);
-//!   книга благочестия Англии «Монастыри 18» при 5 монастырях и раскладке уровней 1000.2 (50/40/10 %:
-//!   ожидание Σ уровней = 8) → 8 + 2 × 5 = 18.
-//! * Рост: зона тянется к уровню замка (не выше 3), один уровень за `ZONE_GROW_MS` (интерим 5 мин,
-//!   флаг `ZONE_GROWTH_TIME`); наместник-зодчий 2★/3★ ускоряет ×120 %/×150 % (`Builder2/3ZonesUpgrade`).
+//! * Место зоны и гавани с монастырями — из `zones.ini`; остальные места при старте партии становятся
+//!   деревней с вероятностью `devlevels.ini villages` % (`1000.2` — 45), иначе фермой. Видно по
+//!   Аквитании: на месте `village_zone_5` в кадре `22` ферма, на месте `farm_zone` — деревня, а в
+//!   новой партии (кадр `124`) обе деревни — фермы (молотов 1, еды 4).
+//! * Стартовый уровень бросается по `zone_levels` эпохи (`1000.2`: 50/40/10 %).
+//! * Базовый выход (`CHouse` +0x260, ресурс — `CHouseDef` +0x1e2): по единице за уровень; ферма — еда,
+//!   прибрежная деревня — **золото**, монастырь — благочестие, остальные — молоты. Поле `produce_res`
+//!   из `*.house` игра не читает. Разорённая зона не даёт ничего, даже бонусов построек и наместника.
+//! * Рост (`FUN_0065b750`): раз в 180 с провинция поднимает **одну** зону, пока её уровень ниже размера
+//!   замка; разорённая зона заселяется через 1500 с. Зодчий 2★ — в 1,2 раза быстрее, 3★ — ещё в 1,5.
 
 use std::collections::BTreeMap;
 
@@ -20,8 +18,10 @@ use super::rng::SimRng;
 use super::tables::{BonusSite, DevLevel, Yield};
 
 pub const ZONE_MAX_LEVEL: u8 = 3;
-/// Интерим: игровых мс на один уровень роста зоны при скорости 100 %.
-pub const ZONE_GROW_MS: u64 = 300_000;
+/// Игровых мс между подъёмами зон в провинции при скорости 100 %.
+pub const ZONE_GROW_MS: u64 = 180_000;
+/// Игровых мс до заселения разорённой зоны при скорости 100 %.
+pub const ZONE_RESETTLE_MS: u64 = 1_500_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ZoneKind {
@@ -63,23 +63,26 @@ impl ZoneKind {
         ZoneKind::ALL.into_iter().find(|z| z.key() == k)
     }
 
-    /// Базовый выход за такт зоны уровня `level` (интерим, см. шапку модуля).
+    /// Базовый выход за такт зоны уровня `level` (см. шапку модуля).
     pub fn base_yield(self, level: u8) -> Yield {
         let l = level as i64;
         match self {
-            ZoneKind::Village | ZoneKind::Harbor => Yield {
-                workers: l,
-                ..Yield::ZERO
-            },
             ZoneKind::Farm => Yield {
                 food: l,
                 ..Yield::ZERO
             },
-            ZoneKind::Monastery => Yield {
-                piety: l + 2,
+            ZoneKind::Harbor => Yield {
+                gold: l,
                 ..Yield::ZERO
             },
-            ZoneKind::Forest | ZoneKind::Foundry | ZoneKind::Quarry => Yield::ZERO,
+            ZoneKind::Monastery => Yield {
+                piety: l,
+                ..Yield::ZERO
+            },
+            ZoneKind::Village | ZoneKind::Forest | ZoneKind::Foundry | ZoneKind::Quarry => Yield {
+                workers: l,
+                ..Yield::ZERO
+            },
         }
     }
 
@@ -104,38 +107,57 @@ pub struct Zone {
     pub kind: ZoneKind,
     /// 1…3.
     pub level: u8,
-    /// Накопленный «прогресс роста», игровые мс × скорость (100 = обычная).
-    pub growth: u64,
+    /// Разорена: сколько игровых мс × скорость осталось до заселения; 0 — обжита.
+    #[serde(default)]
+    pub ruined: u64,
 }
 
-/// Стартовая раскладка зон провинции: типы из `zones.ini`, уровни — по `zone_levels` эпохи.
+impl Zone {
+    pub fn new(kind: ZoneKind, level: u8) -> Self {
+        Self {
+            kind,
+            level,
+            ruined: 0,
+        }
+    }
+
+    pub fn is_ruined(&self) -> bool {
+        self.ruined > 0
+    }
+
+    pub fn ruin(&mut self) {
+        self.ruined = ZONE_RESETTLE_MS * 100;
+    }
+}
+
+/// Стартовые зоны провинции — по местам `zones.ini`, в порядке [`ZoneKind::ALL`] и файла.
 pub fn start_zones(rural: &BTreeMap<String, u32>, dev: &DevLevel, rng: &mut SimRng) -> Vec<Zone> {
     let mut zones = Vec::new();
-    for kind in ZoneKind::ALL {
-        let n = rural.get(kind.key()).copied().unwrap_or(0);
+    for site in ZoneKind::ALL {
+        let n = rural.get(site.key()).copied().unwrap_or(0);
         for _ in 0..n {
-            let level = rng.weighted(&dev.zone_levels) as u8 + 1;
-            zones.push(Zone {
-                kind,
-                level,
-                growth: 0,
-            });
+            let kind = match site {
+                ZoneKind::Harbor | ZoneKind::Monastery => site,
+                _ if rng.below(100) < dev.villages => ZoneKind::Village,
+                _ => ZoneKind::Farm,
+            };
+            zones.push(Zone::new(kind, rng.weighted(&dev.zone_levels) as u8 + 1));
         }
     }
     zones
 }
 
-/// Число зон под место бонуса.
+/// Число обжитых зон под место бонуса.
 pub fn count_for(zones: &[Zone], site: BonusSite, villages_include_coastal: bool) -> i64 {
     zones
         .iter()
-        .filter(|z| z.kind.matches(site, villages_include_coastal))
+        .filter(|z| !z.is_ruined() && z.kind.matches(site, villages_include_coastal))
         .count() as i64
 }
 
-/// Сколько зон этого типа.
+/// Сколько обжитых зон этого типа.
 pub fn count_kind(zones: &[Zone], kind: ZoneKind) -> i64 {
-    zones.iter().filter(|z| z.kind == kind).count() as i64
+    zones.iter().filter(|z| !z.is_ruined() && z.kind == kind).count() as i64
 }
 
 /// Уровень, к которому тянутся зоны при уровне замка 0…4.
@@ -143,22 +165,32 @@ pub fn target_level(castle_level: u32) -> u8 {
     (castle_level.clamp(1, ZONE_MAX_LEVEL as u32)) as u8
 }
 
-/// Рост зон за `dt_ms` игрового времени; `speed_pct` — 100, 120 (зодчий 2★) или 150 (3★).
-/// Возвращает, сколько зон выросло.
-pub fn grow(zones: &mut [Zone], castle_level: u32, dt_ms: u64, speed_pct: u64) -> u32 {
-    let target = target_level(castle_level);
-    let mut grown = 0;
-    for z in zones.iter_mut() {
-        if z.level >= target {
-            z.growth = 0;
-            continue;
-        }
-        z.growth += dt_ms * speed_pct;
-        if z.growth >= ZONE_GROW_MS * 100 {
-            z.growth -= ZONE_GROW_MS * 100;
+/// Рост зон провинции за `dt_ms` игрового времени; `speed_pct` — 100, 120 (зодчий 2★) или 180 (3★).
+/// `since` — накопленное с прошлого подъёма (мс × скорость). Возвращает, сколько зон выросло или заселено.
+pub fn grow(
+    zones: &mut [Zone],
+    since: &mut u64,
+    castle_level: u32,
+    dt_ms: u64,
+    speed_pct: u64,
+) -> u32 {
+    let step = dt_ms * speed_pct;
+    let mut changed = 0;
+    for z in zones.iter_mut().filter(|z| z.is_ruined()) {
+        z.ruined = z.ruined.saturating_sub(step);
+        changed += !z.is_ruined() as u32;
+    }
+    *since = (*since + step).min(ZONE_GROW_MS * 100);
+    if *since >= ZONE_GROW_MS * 100 {
+        let target = target_level(castle_level);
+        if let Some(z) = zones
+            .iter_mut()
+            .find(|z| !z.is_ruined() && z.level < target)
+        {
             z.level += 1;
-            grown += 1;
+            *since = 0;
+            changed += 1;
         }
     }
-    grown
+    changed
 }

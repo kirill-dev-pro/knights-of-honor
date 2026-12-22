@@ -375,6 +375,11 @@ fn reinforcements_join_the_battle() {
     w.kingdoms[k].treasury.gold = 100_000;
     let m = w.hire(t, k, super::tables::Profession::Marshal, 0).unwrap();
     let c = w.create_army(t, kt(), k, m, cap).unwrap();
+    {
+        let c = w.armies.armies.get_mut(&c).unwrap();
+        c.in_town = false;
+        c.pos[0] += 70 * crate::sim::army::MPX;
+    }
     add_squads(&mut w, c, &["swordsman"; 4]);
     let id = open_field(&mut w, t, paris, a, b);
     w.advance(t, 100);

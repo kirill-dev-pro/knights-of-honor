@@ -162,6 +162,9 @@ impl AtmoAssets {
 #[derive(Component)]
 struct AtmoRoot;
 
+/// Верх полосы дальнего тумана на экране.
+const FOG_TOP: f32 = -68.0;
+
 #[derive(Component)]
 struct FogBand;
 
@@ -242,7 +245,8 @@ fn finish_atmo_loading(
         FogBand,
         fog,
         Anchor::TOP_LEFT,
-        Transform::from_translation(virtual_to_world(Vec2::ZERO).extend(0.3)),
+        // полоса уходит за верх экрана: яркость по высоте совпадает с кадром `22`
+        Transform::from_translation(virtual_to_world(Vec2::new(0.0, FOG_TOP)).extend(0.3)),
     ));
     commands.spawn((
         ChildOf(root),

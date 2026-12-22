@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::data::politmap::ProvinceId;
 
+use super::family::MemberId;
 use super::power::KpLoss;
 use super::tables::SimTables;
 
@@ -146,51 +147,50 @@ impl Relations {
 }
 
 /// Восемь состояний отношений «от ненависти до гармонии» (ru.wikipedia, разбор §«Дипломатия»).
-/// Границы в данных не записаны: шкала −1000…1000 делится на 8 равных полос по 250 (`REL_BANDS`).
+/// Exe 1.05 (`relations;rel%d`): номер = (отношение + 1000) · 9 / 2000 + 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RelLevel {
     Hatred,
     Hostility,
+    Tension,
     Dislike,
-    Coldness,
-    Indifference,
+    Neutrality,
+    Peace,
     Liking,
     Friendship,
+    Alliance,
     Harmony,
 }
 
 impl RelLevel {
-    pub const ALL: [RelLevel; 8] = [
+    pub const ALL: [RelLevel; 10] = [
         RelLevel::Hatred,
         RelLevel::Hostility,
+        RelLevel::Tension,
         RelLevel::Dislike,
-        RelLevel::Coldness,
-        RelLevel::Indifference,
+        RelLevel::Neutrality,
+        RelLevel::Peace,
         RelLevel::Liking,
         RelLevel::Friendship,
+        RelLevel::Alliance,
         RelLevel::Harmony,
     ];
 
-    /// Полоса для значения: −1000…−751 ненависть, …, 750…1000 гармония.
     pub fn of(v: i32) -> RelLevel {
-        let i = ((v.clamp(REL_MIN, REL_MAX) - REL_MIN) / 250).min(7) as usize;
-        Self::ALL[i]
-    }
-
-    /// Нижняя граница полосы.
-    pub fn floor(self) -> i32 {
-        REL_MIN + 250 * self as i32
+        Self::ALL[((v.clamp(REL_MIN, REL_MAX) - REL_MIN) * 9 / (REL_MAX - REL_MIN)) as usize]
     }
 
     pub fn name_ru(self) -> &'static str {
         match self {
             RelLevel::Hatred => "ненависть",
             RelLevel::Hostility => "вражда",
+            RelLevel::Tension => "напряжение",
             RelLevel::Dislike => "неприязнь",
-            RelLevel::Coldness => "холодность",
-            RelLevel::Indifference => "безразличие",
+            RelLevel::Neutrality => "нейтралитет",
+            RelLevel::Peace => "мир",
             RelLevel::Liking => "приязнь",
             RelLevel::Friendship => "дружба",
+            RelLevel::Alliance => "союз",
             RelLevel::Harmony => "гармония",
         }
     }
@@ -233,8 +233,8 @@ impl Trait {
 
     pub fn name_ru(self) -> &'static str {
         match self {
-            Trait::Militarist => "воинственный",
-            Trait::Pacifist => "миролюбивый",
+            Trait::Militarist => "милитарист",
+            Trait::Pacifist => "пацифист",
             Trait::Religious => "набожный",
             Trait::Greedy => "жадный",
             Trait::Expansionist => "захватчик",
@@ -242,9 +242,42 @@ impl Trait {
             Trait::Arrogant => "надменный",
             Trait::Grateful => "благодарный",
             Trait::Ungrateful => "неблагодарный",
-            Trait::Ruthless => "безжалостный",
-            Trait::Honourable => "честный",
+            Trait::Ruthless => "жестокий",
+            Trait::Honourable => "благородный",
         }
+    }
+
+    /// Имя черты в текстах оригинала.
+    pub fn text_key(self) -> &'static str {
+        match self {
+            Trait::Militarist => "ui_help;pers_militarist",
+            Trait::Pacifist => "ui_help;pers_pacifist",
+            Trait::Religious => "ui_help;pers_religious",
+            Trait::Greedy => "ui_help;pers_greedy",
+            Trait::Expansionist => "ui_help;pers_expansionist",
+            Trait::Timid => "ui_help;pers_timid",
+            Trait::Arrogant => "ui_help;pers_arrogant",
+            Trait::Grateful => "ui_help;pers_grateful",
+            Trait::Ungrateful => "ui_help;pers_ungrateful",
+            Trait::Ruthless => "ui_help;pers_ruthless",
+            Trait::Honourable => "ui_help;pers_honorable",
+        }
+    }
+
+    /// Противоположные черты не бывают у одного правителя.
+    fn opposes(self, o: Trait) -> bool {
+        use Trait::*;
+        matches!(
+            (self, o),
+            (Militarist, Pacifist)
+                | (Pacifist, Militarist)
+                | (Timid, Arrogant)
+                | (Arrogant, Timid)
+                | (Grateful, Ungrateful)
+                | (Ungrateful, Grateful)
+                | (Ruthless, Honourable)
+                | (Honourable, Ruthless)
+        )
     }
 
     /// Профиль `personalities.in2`, к которому черта тянет (`TRAIT_PROFILE`, интерпретация: в данных
@@ -360,6 +393,9 @@ pub mod agree {
 pub struct Ruler {
     pub profile: Profile,
     pub trait_: Trait,
+    /// Ещё до двух черт (кадры 1.05: у правителя их две-три).
+    #[serde(default)]
+    pub more: [Option<Trait>; 2],
 }
 
 impl Default for Ruler {
@@ -367,6 +403,7 @@ impl Default for Ruler {
         Self {
             profile: Profile::Default,
             trait_: Trait::Honourable,
+            more: [None; 2],
         }
     }
 }
@@ -380,12 +417,44 @@ impl Ruler {
             Profile::Default => [Profile::Default, Profile::Evil, Profile::Good][(r1 % 3) as usize],
             p => p,
         };
-        Self { profile, trait_ }
+        // вторая черта есть всегда, третья — у двух из трёх (`RULER_TRAITS`)
+        let mut more = [None; 2];
+        let mut r = r0 / 11;
+        let pick = |have: &[Option<Trait>], r: u64| {
+            (0..11)
+                .map(|i| Trait::ALL[((r + i) % 11) as usize])
+                .find(|&t| {
+                    have.iter()
+                        .flatten()
+                        .all(|&h| h != t && !h.opposes(t))
+                })
+        };
+        more[0] = pick(&[Some(trait_)], r);
+        r /= 11;
+        if !r.is_multiple_of(3) {
+            more[1] = pick(&[Some(trait_), more[0]], r / 3);
+        }
+        Self {
+            profile,
+            trait_,
+            more,
+        }
+    }
+
+    /// Черты по порядку показа.
+    pub fn traits(&self) -> impl Iterator<Item = Trait> + use<> {
+        std::iter::once(self.trait_).chain(self.more.into_iter().flatten())
+    }
+
+    pub fn has(&self, t: Trait) -> bool {
+        self.traits().any(|x| x == t)
     }
 
     pub fn scales(&self) -> Personality {
         let mut p = self.profile.scales();
-        self.trait_.adjust(&mut p);
+        for t in self.traits() {
+            t.adjust(&mut p);
+        }
         for v in [
             &mut p.pacifism,
             &mut p.diplomacy,
@@ -403,10 +472,12 @@ impl Ruler {
 
     /// Во сколько процентов правитель ценит подарок (`GIFT_GRATITUDE`: благодарный 150, неблагодарный 50).
     pub fn gift_pct(&self) -> i64 {
-        match self.trait_ {
-            Trait::Grateful => 150,
-            Trait::Ungrateful => 50,
-            _ => 100,
+        if self.has(Trait::Grateful) {
+            150
+        } else if self.has(Trait::Ungrateful) {
+            50
+        } else {
+            100
         }
     }
 
@@ -632,6 +703,31 @@ pub enum PeaceTerms {
     BecomeVassal,
     /// Адресат становится вассалом предлагающего.
     DemandVassal,
+    /// Мирный договор окна аудиенции: до четырёх условий, исполняет предлагающий.
+    Offer(PeaceDeal),
+    /// То же, исполняет адресат.
+    Claim(PeaceDeal),
+}
+
+/// Условие мирного договора (`conv_layout.in2`: OTG/DTG, OTL/DTL, MAR, OVS/DVS, DBR, DAT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PeaceItem {
+    Gold(u8),
+    Land(ProvinceId),
+    Marriage,
+    Vassal,
+    BreakWith(usize),
+    Attack(usize),
+}
+
+/// Четыре места листа условий (`peaceresolution`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PeaceDeal(pub [Option<PeaceItem>; 4]);
+
+impl PeaceDeal {
+    pub fn items(self) -> impl Iterator<Item = PeaceItem> {
+        self.0.into_iter().flatten()
+    }
 }
 
 /// Предложение аудиенции (`from` → `to`).
@@ -652,6 +748,8 @@ pub enum Proposal {
     AttackOn(usize),
     /// Королевская свадьба первой подходящей пары (выбор членов семьи — окно семьи Q10).
     Marriage,
+    /// Свадьба выбранной пары: член дома `from` и член дома `to`.
+    Wedding(MemberId, MemberId),
     /// Во время войны — только мир.
     Peace(PeaceTerms),
     /// Призвать союзника (или родственный дом) на свою войну против державы.
@@ -669,7 +767,7 @@ impl Proposal {
             Proposal::Demand(g) => format!("требование: {}", gift_ru(*g)),
             Proposal::BreakWith(_) => "разрыв с третьей державой".into(),
             Proposal::AttackOn(_) => "нападение на третью державу".into(),
-            Proposal::Marriage => "королевская свадьба".into(),
+            Proposal::Marriage | Proposal::Wedding(..) => "королевская свадьба".into(),
             Proposal::Peace(t) => match t {
                 PeaceTerms::White => "белый мир".into(),
                 PeaceTerms::Give(g) => format!("мир с данью ({})", gift_ru(*g)),
@@ -677,6 +775,8 @@ impl Proposal {
                 PeaceTerms::Marriage => "мир через брак".into(),
                 PeaceTerms::BecomeVassal => "мир ценой вассалитета".into(),
                 PeaceTerms::DemandVassal => "мир, если станут вассалом".into(),
+                PeaceTerms::Offer(_) => "мир на наших уступках".into(),
+                PeaceTerms::Claim(_) => "мир на наших требованиях".into(),
             },
             Proposal::CallToArms(_) => "призыв союзника".into(),
         }
@@ -986,17 +1086,18 @@ mod tests {
     }
 
     #[test]
-    fn eight_levels() {
-        assert_eq!(RelLevel::of(-1000), RelLevel::Hatred);
-        assert_eq!(RelLevel::of(-751), RelLevel::Hatred);
-        assert_eq!(RelLevel::of(-750), RelLevel::Hostility);
-        assert_eq!(RelLevel::of(-1), RelLevel::Coldness);
-        assert_eq!(RelLevel::of(0), RelLevel::Indifference);
-        assert_eq!(RelLevel::of(250), RelLevel::Liking);
-        assert_eq!(RelLevel::of(999), RelLevel::Harmony);
-        assert_eq!(RelLevel::of(1000), RelLevel::Harmony);
-        assert_eq!(RelLevel::Friendship.floor(), 500);
-        assert_eq!(RelLevel::ALL.len(), 8);
+    fn ten_levels() {
+        for (v, l) in [
+            (-1000, RelLevel::Hatred),
+            (-700, RelLevel::Hostility),
+            (-260, RelLevel::Dislike),
+            (0, RelLevel::Neutrality),
+            (220, RelLevel::Peace),
+            (999, RelLevel::Alliance),
+            (1000, RelLevel::Harmony),
+        ] {
+            assert_eq!(RelLevel::of(v), l, "{v}");
+        }
     }
 
     #[test]
@@ -1030,6 +1131,7 @@ mod tests {
         let r = Ruler {
             profile: Profile::Evil,
             trait_: Trait::Militarist,
+            more: [None; 2],
         };
         assert_eq!(r.scales().pacifism, 0);
         let mut seen = BTreeSet::new();

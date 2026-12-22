@@ -694,11 +694,54 @@ fn wagon_eats_outside_refills_home_camp_halves() {
         .unwrap();
     let store = w.provinces[cap as usize - 1].town.food;
     run_secs(&mut w, 15);
+    assert!(w.armies.get(a).unwrap().in_town, "вошла в свой город");
+    w.refill_food(t, a).unwrap();
     let army = w.armies.get(a).unwrap();
     assert_eq!(army.food(), 100);
     assert!(!army.hungry);
     // склад отдал недостающее (такты тем временем доливают урожай)
     assert!(w.provinces[cap as usize - 1].town.food < store);
+}
+
+#[test]
+fn army_enters_and_leaves_own_town() {
+    let (mut w, k, cap, a) = england();
+    let t = t();
+    w.player = Some(k);
+    w.kingdoms[k].treasury.gold = 100_000;
+    let other = *w.kingdoms[k].provinces.iter().find(|&&p| p != cap).unwrap();
+    w.set_army_map(line_map(&w, &[cap, other], 600));
+    // маршала назначают в город: он внутри и нанимает; в чужом поле — нет
+    assert_eq!(w.town_visitor(cap), Some(a));
+    let sw = w.recruit_options(t, k, cap, RecruitInto::Army(a));
+    let sw = sw.iter().find(|o| o.ok()).unwrap().unit;
+    w.recruit(t, k, cap, sw, RecruitInto::Army(a)).unwrap();
+    let here = w.armies.get(a).unwrap().pos;
+    w.order_army(
+        t,
+        a,
+        Order::March,
+        Some(Target::Point(cap, [here[0] + 200 * MPX, here[1]])),
+    )
+    .unwrap();
+    assert!(!w.armies.get(a).unwrap().in_town);
+    run_secs(&mut w, 30);
+    assert_eq!(
+        w.recruit(t, k, cap, sw, RecruitInto::Army(a)),
+        Err(ArmyError::NotHere)
+    );
+    // ячейка гостя одна: вторая армия игрока ждёт у ворот
+    w.order_army(t, a, Order::March, Some(Target::Province(cap)))
+        .unwrap();
+    run_secs(&mut w, 30);
+    assert_eq!(w.town_visitor(cap), Some(a));
+    let m = w.hire(t, k, super::tables::Profession::Marshal, 0).unwrap();
+    let b = w.create_army(t, kt(), k, m, cap).unwrap();
+    assert!(!w.armies.get(b).unwrap().in_town);
+    // в городе обоз не тратится
+    let food = w.armies.get(a).unwrap().food_milli;
+    run_secs(&mut w, 130);
+    assert_eq!(w.armies.get(a).unwrap().food_milli, food);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -779,6 +822,10 @@ pub(super) fn war_line() -> (SimWorld, usize, usize, ProvinceId, ProvinceId, u32
     w.set_army_map(line_map(&w, &[cap, paris], 3000));
     let king = w.kingdoms[fr].court.king().unwrap();
     let b = w.create_army(t, kt(), fr, king, paris).unwrap();
+    // обе армии — за воротами: гость города с встречными не воюет
+    for x in [a, b] {
+        w.armies.armies.get_mut(&x).unwrap().in_town = false;
+    }
     w.armies.rules.auto_resolve_ms = None;
     // Q21: армия Франции — ИИ; ходы ИИ выключены, чтобы проверять бои по приказам теста
     w.diplomacy.ai_paused = true;
@@ -902,6 +949,7 @@ fn siege_needs_walls_and_runs_food_race() {
         town.complete(t, t.b("palisade"));
     }
     town.food = 40;
+    w.provinces[paris as usize - 1].zones.clear();
     w.order_army(t, a, Order::Siege, Some(Target::Province(paris)))
         .unwrap();
     run_secs(&mut w, 60);
@@ -944,6 +992,7 @@ fn plunder_zone_burns_after_plunder_time() {
     let zi = w.provinces[paris as usize - 1].zones.len();
     assert!(zi > 0);
     w.provinces[paris as usize - 1].zones[0].level = 3;
+    w.provinces[paris as usize - 1].zones[0].ruined = 0;
     w.armies.armies.get_mut(&a).unwrap().bonus.plunder_gold = 300;
     let gold = w.kingdoms[k].treasury.gold;
     w.order_army(t, a, Order::Attack, Some(Target::Zone(paris, 0)))
@@ -954,7 +1003,7 @@ fn plunder_zone_burns_after_plunder_time() {
     assert_eq!(bt.ends_ms, Some(bt.started_ms + 120_000));
     run_secs(&mut w, 125);
     assert!(w.armies.battles.is_empty());
-    assert_eq!(w.provinces[paris as usize - 1].zones[0].level, 1);
+    assert!(w.provinces[paris as usize - 1].zones[0].is_ruined());
     assert!(w.kingdoms[k].treasury.gold >= gold + 300 - 10_000);
     let ev = army_events(&mut w);
     assert!(

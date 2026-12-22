@@ -36,7 +36,7 @@ use crate::data::politmap::ProvinceId;
 use crate::data::strat::StratDefs;
 use crate::data::world::{Period, PeriodSetup};
 use crate::sim::SimWorld;
-use crate::sim::zones::ZoneKind;
+use crate::sim::zones::{Zone, ZoneKind};
 use crate::data::worldmap::{CELLS, VERTS, WORLD_FILES, WorldGrids};
 use crate::view::MapView;
 use crate::view::raster::{Rgba, ramps_from};
@@ -707,138 +707,295 @@ pub struct TownSite {
     pub z: f32,
 }
 
+/// Вид объекта карты: из него собирают заново, когда партия его меняет.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TownLook {
+    pub owner: Option<usize>,
+    level: u8,
+    culture: u8,
+}
+
+/// Замок, флаги, подпись и ряд населения провинции.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub struct TownObj(pub ProvinceId, pub TownLook);
+
+/// Спрайт зоны `StratDefs::zone_list[site]`.
+#[derive(Component)]
+pub struct ZoneObj {
+    pub site: usize,
+    look: ZoneLook,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct ZoneLook {
+    level: u8,
+    ruined: bool,
+    culture: &'static str,
+    kind: Option<ZoneKind>,
+}
+
+/// Откуда брать вид карты: партия или (без неё) заглушка по долям `devlevels.ini`.
+#[derive(Clone, Copy)]
+pub struct MapSource<'a> {
+    pub data: &'a GameData,
+    pub period: Period,
+    pub world: Option<&'a SimWorld>,
+    pub defs: &'a StratDefs,
+}
+
+impl MapSource<'_> {
+    fn owner(&self, pid: ProvinceId) -> Option<usize> {
+        match self.world {
+            Some(w) => w.provinces.get(pid as usize - 1).and_then(|p| p.owner),
+            None => self.data.world.period(self.period).owner_index(pid),
+        }
+    }
+
+    fn religion(&self, pid: ProvinceId) -> &str {
+        if let Some(p) = self.world.and_then(|w| w.province(pid)) {
+            return p.faith.id();
+        }
+        let setup = self.data.world.period(self.period);
+        self.data
+            .world
+            .province(pid)
+            .and_then(|p| p.religion.as_deref())
+            .or_else(|| self.owner(pid).map(|k| setup.kingdoms[k].religion.as_str()))
+            .unwrap_or("catholic")
+    }
+
+    pub fn town_look(&self, pid: ProvinceId) -> TownLook {
+        let dev = self.defs.devlevels.get(self.period.key());
+        TownLook {
+            owner: self.owner(pid),
+            level: self
+                .world
+                .and_then(|w| w.provinces.get(pid as usize - 1))
+                .map(|sp| sp.town.level.saturating_sub(1).min(11) as u8)
+                .or_else(|| dev.map(|d| town_level(pid as u32, d)))
+                .unwrap_or(0),
+            culture: castle_culture(self.religion(pid), pid as u32),
+        }
+    }
+
+    /// Вид зоны партии.
+    fn zone_look(&self, site: usize, zone: Option<&Zone>) -> ZoneLook {
+        let zone_kind = zone.map(|z| z.kind);
+        let zone = zone.map(|z| (z.level, z.is_ruined()));
+        let dev = self.defs.devlevels.get(self.period.key());
+        let (level, ruined) = zone
+            .map(|(l, r)| (l.saturating_sub(1).min(2), r))
+            .or_else(|| dev.map(|d| (zone_level(site as u32, d), false)))
+            .unwrap_or((0, false));
+        ZoneLook {
+            level,
+            ruined,
+            culture: zone_culture(self.religion(self.defs.zone_list[site].3)),
+            kind: zone_kind,
+        }
+    }
+
+    /// Ключ спрайта: у деревень 9 видов (6 мусульманских), у ферм 3 — по жребию партии.
+    fn zone_art(&self, site: usize, look: &ZoneLook) -> String {
+        let (name, n) = match look.kind {
+            None => return self.defs.zone_list[site].0.clone(),
+            Some(ZoneKind::Harbor) => ("harbor", 1),
+            Some(ZoneKind::Monastery) => ("monastery", 1),
+            Some(ZoneKind::Farm) => ("farm", 3),
+            _ if look.culture == "arab" => ("village", 6),
+            _ => ("village", 9),
+        };
+        let seed = self.world.map_or(0, |w| w.seed);
+        let h = (seed ^ (site as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        match (h >> 40) % n {
+            0 => format!("{name}_zone"),
+            v => format!("{name}_zone_{}", v + 1),
+        }
+    }
+}
+
 /// Зоны, города, флаги на башнях и подписи провинций эпохи — с уровнями из партии (Q4): город —
 /// `Town::level` 1…12 → спрайт `castle_<культура>_<уровень−1>`, зона — `Zone::level` 1…3 → спрайт
 /// уровня 0…2; зоны `zones.ini` сопоставляются с зонами ядра по провинции и типу в порядке файла.
 /// Без мира (`None`) — прежняя заглушка Q3b по долям `devlevels.ini`. Всё помечено [`PeriodBound`].
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_period_objects(
     commands: &mut Commands,
     root: Entity,
-    data: &GameData,
-    period: Period,
-    world: Option<&SimWorld>,
-    defs: &StratDefs,
+    src: MapSource,
     art: &KingdomArt,
 ) -> Vec<TownSite> {
-    let setup = data.world.period(period);
-    let dev = defs.devlevels.get(period.key()).cloned();
-    let owner_of = |pid: ProvinceId| -> Option<usize> {
-        match world {
-            Some(w) => w.provinces.get(pid as usize - 1).and_then(|p| p.owner),
-            None => setup.owner_index(pid),
-        }
-    };
-    let religion_of = |pid: ProvinceId| -> String {
-        let p = data.world.province(pid);
-        p.and_then(|p| p.religion.clone())
-            .or_else(|| owner_of(pid).map(|k| setup.kingdoms[k].religion.clone()))
-            .unwrap_or_else(|| "catholic".into())
-    };
-
-    // --- зоны: деревни, фермы, монастыри, гавани, лес, каменоломни, литейные
-    let mut seen: HashMap<(ProvinceId, ZoneKind), usize> = HashMap::new();
-    for (i, z) in defs.zone_list.iter().enumerate() {
-        let kind = ZoneKind::from_key(z.0.split("_zone").next().unwrap_or_default());
-        let sim_level = world.zip(kind).and_then(|(w, kind)| {
-            let n = seen.entry((z.3, kind)).or_insert(0);
-            *n += 1;
-            w.provinces
-                .get(z.3 as usize - 1)?
-                .zones
-                .iter()
-                .filter(|sz| sz.kind == kind)
-                .nth(*n - 1)
-                .map(|sz| sz.level.saturating_sub(1).min(2))
-        });
-        let level = sim_level
-            .or_else(|| dev.as_ref().map(|d| zone_level(i as u32, d)))
-            .unwrap_or(0);
-        let Some((_, s)) = defs.zone(zone_culture(&religion_of(z.3)), &z.0, level) else {
-            continue;
-        };
-        let at = world_to_strat(Vec2::new(z.1 as f32, z.2 as f32));
-        commands.spawn((
-            ChildOf(root),
-            PeriodBound,
-            atlas_sprite(&art.zones_img, s.rect),
-            anchor(s.origin, s.rect),
-            Transform::from_translation(strat_local(at).extend(Z_OBJECT + depth(at) * Z_DEPTH)),
-        ));
+    // --- зоны: деревни, фермы, монастыри, гавани
+    for (site, state) in zone_states(src).into_iter().enumerate() {
+        spawn_zone(commands, root, src, art, site, src.zone_look(site, state));
     }
-
     // --- города, флаги на башнях, подписи
-    let fl = &defs.flags;
-    let mut sites = Vec::new();
-    for p in &data.world.provinces {
-        let at = world_to_strat(castle_world(p.castle_pt));
-        let culture = castle_culture(&religion_of(p.id));
-        let level = world
-            .and_then(|w| w.provinces.get(p.id as usize - 1))
-            .map(|sp| sp.town.level.saturating_sub(1).min(11) as u8)
-            .or_else(|| dev.as_ref().map(|d| town_level(p.id as u32, d)))
-            .unwrap_or(0);
-        let Some(t) = defs.town(culture, level) else {
-            continue;
-        };
-        let z = Z_OBJECT + depth(at) * Z_DEPTH;
-        commands.spawn((
-            ChildOf(root),
-            PeriodBound,
-            atlas_sprite(&art.towns_img, t.rect),
-            anchor(t.origin, t.rect),
-            Transform::from_translation(strat_local(at).extend(z)),
-        ));
-        if let Some(ki) = owner_of(p.id)
-            && let Some(img) = art.castle_flags.get(&ki)
-            && let Some(layout) = art.flag_layout.clone()
-        {
-            for (fi, f) in t.flags.iter().enumerate() {
-                let fat = at + Vec2::new(f[0] as f32, f[1] as f32);
-                commands.spawn((
-                    ChildOf(root),
-                    PeriodBound,
-                    Sprite::from_atlas_image(
-                        img.clone(),
-                        TextureAtlas {
-                            layout: layout.clone(),
-                            index: 0,
-                        },
-                    ),
-                    anchor(
-                        fl.castle.origin,
-                        [0, 0, fl.castle.frame[0], fl.castle.frame[1]],
-                    ),
-                    FrameAnim {
-                        frames: fl.castle.frames as usize,
-                        fps: FLAG_FPS,
-                        phase: (p.id as f32 * 0.37 + fi as f32 * 0.21).fract(),
+    src.data
+        .world
+        .provinces
+        .iter()
+        .filter_map(|p| spawn_town(commands, root, src, art, p.id))
+        .collect()
+}
+
+/// Зона партии на каждом месте `zone_list`.
+fn zone_states<'a>(src: MapSource<'a>) -> Vec<Option<&'a Zone>> {
+    super::cursor::site_index(&src.defs.zone_list)
+        .into_iter()
+        .map(|(p, i)| src.world?.province(p)?.zones.get(i as usize))
+        .collect()
+}
+
+fn spawn_zone(
+    commands: &mut Commands,
+    root: Entity,
+    src: MapSource,
+    art: &KingdomArt,
+    site: usize,
+    look: ZoneLook,
+) {
+    let z = &src.defs.zone_list[site];
+    let id = src.zone_art(site, &look);
+    let Some((_, s)) = src.defs.zone(look.culture, &id, look.level, look.ruined) else {
+        return;
+    };
+    let at = world_to_strat(Vec2::new(z.1 as f32, z.2 as f32));
+    commands.spawn((
+        ChildOf(root),
+        PeriodBound,
+        ZoneObj { site, look },
+        atlas_sprite(&art.zones_img, s.rect),
+        anchor(s.origin, s.rect),
+        Transform::from_translation(strat_local(at).extend(Z_OBJECT + depth(at) * Z_DEPTH)),
+    ));
+}
+
+fn spawn_town(
+    commands: &mut Commands,
+    root: Entity,
+    src: MapSource,
+    art: &KingdomArt,
+    pid: ProvinceId,
+) -> Option<TownSite> {
+    let p = src.data.world.province(pid)?;
+    let look = src.town_look(pid);
+    let obj = TownObj(pid, look);
+    let at = world_to_strat(castle_world(p.castle_pt));
+    let t = src.defs.town(look.culture, look.level)?;
+    let z = Z_OBJECT + depth(at) * Z_DEPTH;
+    commands.spawn((
+        ChildOf(root),
+        PeriodBound,
+        obj,
+        atlas_sprite(&art.towns_img, t.rect),
+        anchor(t.origin, t.rect),
+        Transform::from_translation(strat_local(at).extend(z)),
+    ));
+    if let Some(ki) = look.owner
+        && let Some(img) = art.castle_flags.get(&ki)
+        && let Some(layout) = art.flag_layout.clone()
+    {
+        let fl = &src.defs.flags;
+        for (fi, f) in t.flags.iter().enumerate() {
+            let fat = at + Vec2::new(f[0] as f32, f[1] as f32);
+            commands.spawn((
+                ChildOf(root),
+                PeriodBound,
+                obj,
+                Sprite::from_atlas_image(
+                    img.clone(),
+                    TextureAtlas {
+                        layout: layout.clone(),
+                        index: 0,
                     },
-                    Transform::from_translation(strat_local(fat).extend(z + 0.0001)),
-                ));
+                ),
+                anchor(
+                    fl.castle.origin,
+                    [0, 0, fl.castle.frame[0], fl.castle.frame[1]],
+                ),
+                FrameAnim {
+                    frames: fl.castle.frames as usize,
+                    fps: FLAG_FPS,
+                    phase: (p.id as f32 * 0.37 + fi as f32 * 0.21).fract(),
+                },
+                Transform::from_translation(strat_local(fat).extend(z + 0.0001)),
+            ));
+        }
+    }
+    let title = at + Vec2::new(t.title[0] as f32, t.title[1] as f32);
+    commands.spawn((
+        ChildOf(root),
+        PeriodBound,
+        obj,
+        MapMarker {
+            min_zoom: LABEL_MIN_ZOOM,
+        },
+        super::map_layers::Layer::Names,
+        BitmapText::new(p.name.ru.clone(), "realm_name")
+            .color(LABEL_COLOR)
+            .shadow(LABEL_SHADOW)
+            .align(Align::Center),
+        Transform::from_translation(strat_local(title).extend(Z_LABEL)),
+    ));
+    Some(TownSite {
+        province: p.id,
+        title,
+        z: Z_LABEL,
+    })
+}
+
+/// Захваченный, выросший или сменивший веру город и выросшая или разорённая зона — новый вид на карте.
+#[allow(clippy::too_many_arguments)]
+pub fn sync_period_objects(
+    mut commands: Commands,
+    data: Option<Res<GameData>>,
+    strat: Option<Res<StratWorld>>,
+    world: Option<Res<super::sim::SimWorldRes>>,
+    art: Option<Res<KingdomArt>>,
+    root: Option<Single<Entity, With<StratRoot>>>,
+    icons: Res<super::campaign::PopIcons>,
+    towns: Query<(Entity, &TownObj)>,
+    zones: Query<(Entity, &ZoneObj)>,
+    time: Res<Time>,
+    mut next: Local<f32>,
+) {
+    let (Some(data), Some(strat), Some(world), Some(art), Some(root)) =
+        (data, strat, world, art, root)
+    else {
+        return;
+    };
+    if time.elapsed_secs() < *next || towns.is_empty() {
+        return;
+    }
+    *next = time.elapsed_secs() + 0.5;
+    let src = MapSource {
+        data: &data,
+        period: world.period,
+        world: Some(&world.0),
+        defs: &strat.defs,
+    };
+    let mut stale: Vec<ProvinceId> = Vec::new();
+    for (e, t) in &towns {
+        if src.town_look(t.0) != t.1 {
+            commands.entity(e).despawn();
+            if !stale.contains(&t.0) {
+                stale.push(t.0);
             }
         }
-        let title = at + Vec2::new(t.title[0] as f32, t.title[1] as f32);
-        commands.spawn((
-            ChildOf(root),
-            PeriodBound,
-            MapMarker {
-                min_zoom: LABEL_MIN_ZOOM,
-            },
-            super::map_layers::Layer::Names,
-            BitmapText::new(p.name.ru.clone(), "tooltips")
-                .color(LABEL_COLOR)
-                .shadow(LABEL_SHADOW)
-                .align(Align::Center),
-            Transform::from_translation(strat_local(title).extend(Z_LABEL)),
-        ));
-        sites.push(TownSite {
-            province: p.id,
-            title,
-            z: Z_LABEL,
-        });
     }
-    sites
+    for p in stale {
+        if let Some(site) = spawn_town(&mut commands, *root, src, &art, p) {
+            super::campaign::spawn_pop_row(&mut commands, *root, &site, src, &icons);
+        }
+    }
+    let live = zone_states(src);
+    for (e, z) in &zones {
+        let look = src.zone_look(z.site, live[z.site]);
+        if look != z.look {
+            commands.entity(e).despawn();
+            spawn_zone(&mut commands, *root, src, &art, z.site, look);
+        }
+    }
 }
 
 fn spawn_cloud(

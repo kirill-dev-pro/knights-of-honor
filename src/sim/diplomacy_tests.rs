@@ -165,6 +165,7 @@ fn gold_gift_price_and_gratitude() {
     w.diplomacy.rulers[fr] = Ruler {
         profile: Profile::Default,
         trait_: Trait::Grateful,
+        more: [None; 2],
     };
     assert_eq!(
         w.propose(t(), en, fr, Proposal::Gift(Gift::Gold(2))),
@@ -230,6 +231,7 @@ fn war_breaks_treaties_with_kp_and_calls_allies() {
     w.diplomacy.rulers[ca] = Ruler {
         profile: Profile::Good,
         trait_: Trait::Honourable,
+        more: [None; 2],
     };
     let kp0 = w.kingdoms[en].power;
     let others0 = w.relation(en, ca);
@@ -267,6 +269,7 @@ fn dishonor_ally_costs_power() {
     w.diplomacy.rulers[ca] = Ruler {
         profile: Profile::Evil,
         trait_: Trait::Ruthless,
+        more: [None; 2],
     };
     w.kingdoms[ca].power = 0;
     w.dipl_declare_war(t(), en, fr).unwrap();

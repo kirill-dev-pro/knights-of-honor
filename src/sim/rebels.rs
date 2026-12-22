@@ -479,7 +479,7 @@ impl SimWorld {
             };
             let mut best: Option<(u8, u8, u16)> = None;
             for (zi, z) in pr.zones.iter().enumerate() {
-                if busy(zi as u16) || z.level < 2 {
+                if busy(zi as u16) || z.is_ruined() {
                     continue;
                 }
                 let prio = match z.kind {

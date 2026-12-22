@@ -210,9 +210,8 @@ impl BftFont {
         lines
     }
 
-    /// Атлас всех глифов: (ширина, высота, RGBA, прямоугольники `[x, y, w, h]` по символам).
-    /// Белый цвет, альфа = покрытие (0..252 → 0..255); цвет текста задаёт спрайт.
-    pub fn build_atlas(&self, max_width: u32) -> FontAtlas {
+    /// Места глифов в атласе шириной `max_width`: `[x, y, w, h]` по символам.
+    pub fn atlas_rects(&self, max_width: u32) -> BTreeMap<char, [u32; 4]> {
         let h = self.height;
         let pad = 1;
         let (mut x, mut y) = (0u32, 0u32);
@@ -228,7 +227,16 @@ impl BftFont {
             rects.insert(ch, [x, y, g.width, h]);
             x += g.width + pad;
         }
-        let height = (y + h + pad).next_power_of_two();
+        rects
+    }
+
+    /// Атлас всех глифов: (ширина, высота, RGBA, прямоугольники `[x, y, w, h]` по символам).
+    /// Белый цвет, альфа = покрытие (0..252 → 0..255); цвет текста задаёт спрайт.
+    pub fn build_atlas(&self, max_width: u32) -> FontAtlas {
+        let h = self.height;
+        let rects = self.atlas_rects(max_width);
+        let bottom = rects.values().map(|r| r[1] + r[3]).max().unwrap_or(0);
+        let height = (bottom + 1).next_power_of_two();
         let mut rgba = vec![0u8; (max_width * height * 4) as usize];
         for (ch, r) in &rects {
             let g = &self.glyphs[ch];

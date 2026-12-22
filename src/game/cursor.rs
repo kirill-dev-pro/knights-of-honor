@@ -287,41 +287,47 @@ pub fn battle_cursor(b: &BattleState) -> CursorKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ZoneTarget {
     pub at: Vec2,
+    /// Номер в `StratDefs::zone_list`.
+    pub site: usize,
     pub province: ProvinceId,
     pub index: u16,
 }
 
-/// Зоны `zones.ini` ↔ зоны ядра: по провинции и типу в порядке файла (как `strat::spawn_period_objects`).
-pub fn zone_targets(sites: &[ZoneSite], w: &SimWorld) -> Vec<ZoneTarget> {
-    let mut seen: std::collections::HashMap<(ProvinceId, ZoneKind), usize> = Default::default();
-    let mut out = Vec::new();
-    for z in sites {
-        let Some(kind) = ZoneKind::from_key(z.0.split("_zone").next().unwrap_or_default()) else {
-            continue;
-        };
-        let p = z.3 as ProvinceId;
-        let n = seen.entry((p, kind)).or_insert(0);
-        *n += 1;
-        let Some(index) = w
-            .province(p)
-            .and_then(|ps| {
-                ps.zones
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, sz)| sz.kind == kind)
-                    .nth(*n - 1)
-            })
-            .map(|(i, _)| i as u16)
-        else {
-            continue;
-        };
-        out.push(ZoneTarget {
-            at: world_to_strat(Vec2::new(z.1 as f32, z.2 as f32)),
-            province: p,
-            index,
-        });
+/// Место `zones.ini` → провинция и номер зоны ядра: `zones::start_zones` перечисляет места провинции по
+/// типам [`ZoneKind::ALL`], внутри типа — в порядке файла.
+pub fn site_index(sites: &[ZoneSite]) -> Vec<(ProvinceId, u16)> {
+    let kind = |z: &ZoneSite| {
+        let k = ZoneKind::from_key(z.0.split("_zone").next().unwrap_or_default());
+        ZoneKind::ALL.iter().position(|x| Some(*x) == k).unwrap_or(0)
+    };
+    let mut order: Vec<usize> = (0..sites.len()).collect();
+    order.sort_by_key(|&i| (sites[i].3, kind(&sites[i]), i));
+    let mut out = vec![(0, 0); sites.len()];
+    let (mut last, mut n) = (0, 0);
+    for i in order {
+        let p = sites[i].3;
+        n = if p == last { n + 1 } else { 0 };
+        last = p;
+        out[i] = (p, n);
     }
     out
+}
+
+pub fn zone_targets(sites: &[ZoneSite], w: &SimWorld) -> Vec<ZoneTarget> {
+    site_index(sites)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (p, i))| {
+            w.province(*p)
+                .is_some_and(|ps| (*i as usize) < ps.zones.len())
+        })
+        .map(|(site, (province, index))| ZoneTarget {
+            at: world_to_strat(Vec2::new(sites[site].1 as f32, sites[site].2 as f32)),
+            site,
+            province,
+            index,
+        })
+        .collect()
 }
 
 #[derive(Resource, Default)]
@@ -330,7 +336,7 @@ pub struct ZoneTargets(pub Vec<ZoneTarget>);
 /// Радиусы попадания (страт-px): фигура армии (как `army::army_input`), замок, зона.
 const FIG_RADIUS: f32 = 30.0;
 const TOWN_RADIUS: f32 = 44.0;
-const ZONE_RADIUS: f32 = 30.0;
+pub const ZONE_RADIUS: f32 = 30.0;
 
 /// Фигура: id, лагерь ли, позиция (страт-px).
 pub type Fig = (ArmyId, bool, Vec2);
@@ -582,7 +588,7 @@ pub struct CursorCtx<'w, 's> {
 
 /// Места двора: 9 × 60 px от левого края полоски `court::BAR` (правее — табличка сокровищницы).
 fn over_court_slot(v: Vec2) -> bool {
-    let bar = super::court::BAR;
+    let bar = super::noble_menu::BAR;
     let slots = crate::data::screens::IRect::new(
         bar.x,
         bar.y,

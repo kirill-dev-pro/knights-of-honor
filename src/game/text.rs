@@ -6,6 +6,7 @@
 //! глифы — её дети (других детей у такой сущности быть не должно).
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
@@ -15,51 +16,90 @@ use bevy::sprite::Anchor;
 
 use crate::data::bft::BftFont;
 
-/// Шрифты, которые лежат в `web/assets/fonts/` (ключ = имя файла без `.bft`).
-pub const FONT_KEYS: [&str; 9] = [
-    "old_eng_14",
-    "old_eng_18",
-    "mon_cor_14",
-    "mon_cor_16",
-    "mon_cor_18",
-    "tooltips",
-    "arial_10",
-    "polit_realm",
-    "polit_highlight",
+/// Шрифты набора `web/assets/fonts/fonts.dat` (`web/prepare_assets.py`, `FONTS`).
+pub const FONT_KEYS: [&str; 35] = [
+    "arial_6", "arial_6b", "arial_8", "arial_8b", "arial_8i", "arial_10", "arial_10b", "arial_10i",
+    "arial_12", "verdana_8", "verdana_10b", "mon_cor_10", "mon_cor_12", "mon_cor_13", "mon_cor_13b",
+    "mon_cor_14", "mon_cor_14b", "mon_cor_16", "mon_cor_17", "mon_cor_18", "mon_cor_18b",
+    "mon_cor_20", "mon_cor_24", "old_eng_12", "old_eng_14", "old_eng_16", "old_eng_18", "old_eng_20",
+    "old_eng_22", "morpheus_16", "morpheus_20", "merced_14", "gill_10", "cel_gara_11", "cel_gara_14",
 ];
 
-/// Логическое имя шрифта из `.in2` (`Fonts/fonts.in2`) → один из [`FONT_KEYS`].
-/// Своих файлов у ремейка восемь; остальные логические имена сводятся к ближайшему по гарнитуре.
+/// Логическое имя шрифта `.in2` → шрифт набора: таблица `Fonts/fonts.in2` RUS 1.05.
 pub fn resolve_font(logical: &str) -> &'static str {
     let l = logical.to_ascii_lowercase();
     if let Some(k) = FONT_KEYS.iter().find(|k| **k == l) {
         return k;
     }
-    let size: u32 = l
-        .rsplit('_')
-        .next()
-        .and_then(|s| s.trim_end_matches(char::is_alphabetic).parse().ok())
-        .unwrap_or(14);
     match l.as_str() {
-        "msg_title" => "old_eng_18",
+        "window" | "vbt_font1" => "verdana_8",
+        "vbt_font2" | "view_strings" => "verdana_10b",
+        "tooltips" | "toolbar" | "arial_10ab" | "arial_10abi" | "zone_name" => "arial_10b",
+        "arial_10a" | "tut_desc" | "myr_10" => "arial_10",
+        "roll_descr" => "arial_10i",
+        "myr_12" | "myr_13" | "myr_14" => "arial_12",
+        "arial_8ai" | "notices_i" => "arial_8i",
+        "notices" => "arial_8b",
+        "msg_ktitle" | "knights_title" | "army_noble_name" => "arial_8",
+        "polit_realm" => "arial_6",
+        "polit_highlight" => "arial_6b",
+        "mon_cor_8" | "mon_cor_8b" | "castle_small" => "mon_cor_10",
+        "rebels" | "spy_1" | "dipl_pers" | "inscribed" | "missionary_1" => "mon_cor_12",
+        "dipl_title" | "adv_13" | "tax_13" => "mon_cor_13",
+        "adv_13b" => "mon_cor_13b",
+        "proposalb" => "mon_cor_14b",
+        "happy_1" | "dipl_name" => "mon_cor_16",
+        "dipl_state" => "mon_cor_20",
+        "msg_title" => "old_eng_22",
         "knights_kingdom" => "old_eng_14",
-        "toolbar" | "notices" | "arial_10b" | "arial_10ab" => "tooltips",
-        "msg_body" | "dipl_state" | "proposal" | "buildings" => "mon_cor_14",
-        "window" | "msg_ktitle" | "msg_kname" => "arial_10",
-        _ if l.starts_with("old_eng") => {
-            if size >= 18 {
-                "old_eng_18"
-            } else {
-                "old_eng_14"
-            }
-        }
-        _ if l.starts_with("arial") || l.starts_with("myr") || l.starts_with("verdana") => {
-            "arial_10"
-        }
-        _ if size >= 17 => "mon_cor_18",
-        _ if size == 16 => "mon_cor_16",
+        "happy_2" => "gill_10",
+        "realm_name" => "morpheus_16",
+        "loadsavedlg" | "rndmapdlg" | "editwnd" | "playwnd" | "custommapwnd" | "loginwnd"
+        | "prefswnd" => "morpheus_20",
+        "msg_options" | "msg_optionsrel" | "msg_kname" | "dipl_14" | "dipl_20" => "merced_14",
+        "mainwnd" => "cel_gara_11",
+        // proposal, msg_body, dipl_btns, zone_1, spy_2, missionary_2, knights_listbox — Corsiva 14
         _ => "mon_cor_14",
     }
+}
+
+/// Разобрать `fonts.dat`: серые пиксели — байты набора (число, имена, смещения, файлы `.bft`).
+pub fn unpack_fonts(png: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    use bevy::image::{CompressedImageFormats, ImageType};
+    let img = Image::from_buffer(
+        png,
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        false,
+        ImageSampler::nearest(),
+        RenderAssetUsages::MAIN_WORLD,
+    )
+    .map_err(|e| format!("fonts.dat: {e}"))?;
+    // Bevy разворачивает серое в RGBA — берём по байту на пиксель
+    let step = {
+        let s = img.texture_descriptor.size;
+        let n = img.data.as_ref().map_or(0, Vec::len);
+        (n / (s.width * s.height) as usize).max(1)
+    };
+    let raw: Vec<u8> = img
+        .data
+        .ok_or("fonts.dat: пусто")?
+        .into_iter()
+        .step_by(step)
+        .collect();
+    let u = |o: usize| -> Option<usize> {
+        Some(u32::from_le_bytes(raw.get(o..o + 4)?.try_into().ok()?) as usize)
+    };
+    (0..u(0).unwrap_or(0))
+        .map(|i| {
+            let o = 4 + i * 32;
+            let name = raw.get(o..o + 24)?;
+            let (at, len) = (u(o + 24)?, u(o + 28)?);
+            let name = String::from_utf8_lossy(name).trim_end_matches('\0').to_owned();
+            Some((name, raw.get(at..at + len)?.to_vec()))
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| "fonts.dat обрезан".into())
 }
 
 pub struct LoadedFont {
@@ -68,18 +108,42 @@ pub struct LoadedFont {
     pub atlas_dark: Handle<Image>,
     pub atlas_light: Handle<Image>,
     pub rects: BTreeMap<char, [u32; 4]>,
+    /// Атласы собираются при первой надписи этим шрифтом (тёмный, светлый).
+    built: [AtomicBool; 2],
 }
 
 impl LoadedFont {
     /// Атлас под цвет надписи: тёмный текст — с утолщённым покрытием, светлый — с утончённым.
-    pub fn atlas_for(&self, color: Color) -> Handle<Image> {
+    pub fn atlas_for(&self, color: Color, images: &mut Assets<Image>) -> Handle<Image> {
         let c = color.to_srgba();
         let lum = 0.299 * c.red + 0.587 * c.green + 0.114 * c.blue;
-        if lum < 0.5 {
-            self.atlas_dark.clone()
+        let dark = lum < 0.5;
+        let h = if dark {
+            &self.atlas_dark
         } else {
-            self.atlas_light.clone()
+            &self.atlas_light
+        };
+        if !self.built[dark as usize].swap(true, Ordering::Relaxed) {
+            let a = self.font.build_atlas(512);
+            let mut rgba = a.rgba;
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px[3] = gamma_alpha(px[3], dark);
+            }
+            let mut img = Image::new(
+                Extent3d {
+                    width: a.width,
+                    height: a.height,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                rgba,
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::RENDER_WORLD,
+            );
+            img.sampler = ImageSampler::nearest();
+            let _ = images.insert(h, img);
         }
+        h.clone()
     }
 }
 
@@ -115,42 +179,22 @@ impl Fonts {
         self.get(logical).map_or(12.0, |f| f.font.height as f32)
     }
 
-    /// Разбор загруженных `.bft` и сборка атласов.
-    pub fn build(
-        raw: &[(&'static str, &[u8])],
-        images: &mut Assets<Image>,
-    ) -> Result<Self, String> {
+    /// Разбор набора `fonts.dat`.
+    pub fn build(png: &[u8], images: &Assets<Image>) -> Result<Self, String> {
         let mut out = HashMap::new();
-        for &(key, bytes) in raw {
-            let font = BftFont::parse(bytes).map_err(|e| format!("fonts/{key}.bft: {e}"))?;
-            let a = font.build_atlas(512);
-            let mut atlas = |dark: bool| {
-                let mut rgba = a.rgba.clone();
-                for px in rgba.as_chunks_mut::<4>().0 {
-                    px[3] = gamma_alpha(px[3], dark);
-                }
-                let mut img = Image::new(
-                    Extent3d {
-                        width: a.width,
-                        height: a.height,
-                        depth_or_array_layers: 1,
-                    },
-                    TextureDimension::D2,
-                    rgba,
-                    TextureFormat::Rgba8UnormSrgb,
-                    RenderAssetUsages::RENDER_WORLD,
-                );
-                img.sampler = ImageSampler::nearest();
-                images.add(img)
+        for (name, bytes) in unpack_fonts(png)? {
+            let Some(key) = FONT_KEYS.iter().copied().find(|k| *k == name) else {
+                continue;
             };
-            let (atlas_dark, atlas_light) = (atlas(true), atlas(false));
+            let font = BftFont::parse(&bytes).map_err(|e| format!("шрифт {key}: {e}"))?;
             out.insert(
                 key,
                 LoadedFont {
+                    rects: font.atlas_rects(512),
                     font,
-                    atlas_dark,
-                    atlas_light,
-                    rects: a.rects,
+                    atlas_dark: images.reserve_handle(),
+                    atlas_light: images.reserve_handle(),
+                    built: Default::default(),
                 },
             );
         }
@@ -224,6 +268,7 @@ pub struct GlyphSprite;
 pub fn layout_bitmap_text(
     mut commands: Commands,
     fonts: Option<Res<Fonts>>,
+    mut images: ResMut<Assets<Image>>,
     texts: Query<(Entity, Ref<BitmapText>)>,
 ) {
     let Some(fonts) = fonts else { return };
@@ -269,7 +314,7 @@ pub fn layout_bitmap_text(
                         ChildOf(e),
                         GlyphSprite,
                         Sprite {
-                            image: f.atlas_for(color),
+                            image: f.atlas_for(color, &mut images),
                             rect: Some(rect),
                             color,
                             ..default()
@@ -301,15 +346,18 @@ mod tests {
 
     #[test]
     fn logical_fonts_resolve_to_shipped_files() {
-        assert_eq!(resolve_font("old_eng_14"), "old_eng_14");
-        assert_eq!(resolve_font("old_eng_22"), "old_eng_18");
-        assert_eq!(resolve_font("knights_kingdom"), "old_eng_14");
-        assert_eq!(resolve_font("toolbar"), "tooltips");
-        assert_eq!(resolve_font("mon_cor_20"), "mon_cor_18");
-        assert_eq!(resolve_font("mon_cor_16"), "mon_cor_16");
-        assert_eq!(resolve_font("mon_cor_13b"), "mon_cor_14");
-        assert_eq!(resolve_font("msg_body"), "mon_cor_14");
-        assert_eq!(resolve_font("arial_12"), "arial_10");
-        assert_eq!(resolve_font("something_else"), "mon_cor_14");
+        for (logical, key) in [
+            ("old_eng_14", "old_eng_14"),
+            ("msg_title", "old_eng_22"),
+            ("toolbar", "arial_10b"),
+            ("roll_descr", "arial_10i"),
+            ("castle_small", "mon_cor_10"),
+            ("rebels", "mon_cor_12"),
+            ("dipl_title", "mon_cor_13"),
+            ("msg_body", "mon_cor_14"),
+            ("something_else", "mon_cor_14"),
+        ] {
+            assert_eq!(resolve_font(logical), key, "{logical}");
+        }
     }
 }

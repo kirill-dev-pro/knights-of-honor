@@ -24,8 +24,6 @@ use crate::view::virtual_to_world;
 /// Окно выборов (как аудиенция Q11).
 pub const WIN: IRect = IRect::new(162, 96, 700, 560);
 const CLOSE: IRect = IRect::new(WIN.x + WIN.w - 30, WIN.y + 8, 22, 20);
-/// Строка императора — под полосой «Сила державы».
-const HUD_LINE: (f32, f32) = (14.0, 44.0);
 
 const BACK: Color = Color::srgba(0.085, 0.075, 0.06, 0.97);
 const FRAME: Color = Color::srgb(0.62, 0.48, 0.24);
@@ -69,9 +67,6 @@ struct ElectUi {
 #[derive(Component)]
 struct ElectContent;
 
-#[derive(Component)]
-struct HudLine;
-
 pub struct ElectionsPlugin;
 
 impl Plugin for ElectionsPlugin {
@@ -86,7 +81,6 @@ impl Plugin for ElectionsPlugin {
                     election_watch,
                     election_input,
                     rebuild_election,
-                    update_hud_line,
                 )
                     .chain()
                     .after(super::ui::ui_clicks),
@@ -135,17 +129,6 @@ fn spawn_elections_ui(mut commands: Commands) {
         ElectContent,
         Transform::from_xyz(0.0, 0.0, 0.5),
         Visibility::Inherited,
-    ));
-    commands.spawn((
-        HudLine,
-        BitmapText::new("", "arial_10")
-            .color(GOLD)
-            .shadow(Color::BLACK)
-            .width(420.0),
-        Transform::from_translation(
-            virtual_to_world(Vec2::new(HUD_LINE.0, HUD_LINE.1))
-                .extend(super::hud::Z_HUD_TEXT + 2.0),
-        ),
     ));
 }
 
@@ -903,35 +886,3 @@ fn draw_election(
     }
 }
 
-/// Строка под «Силой державы»: император или срок выборов.
-fn update_hud_line(
-    tables: Option<Res<SimTablesRes>>,
-    world: Option<Res<SimWorldRes>>,
-    data: Option<Res<GameData>>,
-    session: Option<Res<Session>>,
-    mut q: Query<&mut BitmapText, With<HudLine>>,
-    mut last: Local<String>,
-) {
-    let (Some(tables), Some(world), Some(data), Some(session)) = (tables, world, data, session)
-    else {
-        return;
-    };
-    if !world.is_changed() {
-        return;
-    }
-    let s = match world.elections.emperor {
-        Some(e) if Some(e) == world.player => "Император — вы".to_string(),
-        Some(e) => format!("Император — {}", kingdom_ru(&data, &session, e)),
-        None if world.elections.current.is_some() => "Идут выборы императора · Y".into(),
-        None => format!(
-            "Выборы через {} · Y",
-            hhmm(next_elections_ms(&world, &tables))
-        ),
-    };
-    if *last != s {
-        for mut t in &mut q {
-            t.text.clone_from(&s);
-        }
-        *last = s;
-    }
-}

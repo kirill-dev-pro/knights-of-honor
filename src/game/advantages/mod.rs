@@ -55,7 +55,6 @@ const SLOT_MARK_Z: f32 = Z_WINDOW + 17.9;
 const IMPORT_Z: f32 = Z_WINDOW + 30.0;
 /// Диалог «Малая победа» — над всеми окнами, под подсказками.
 const DIALOG_Z: f32 = Z_TOOLTIP - 6.0;
-const TOAST_Z: f32 = Z_TOOLTIP + 0.4;
 
 /// Попап импорта: левее — закладки страниц окна города (250…296).
 const IMPORT_X: i32 = 304;
@@ -66,8 +65,6 @@ const RIGHT_COL: IRect = IRect::new(684, 312, 296, 148);
 /// Внизу, на раме: счётчик слева от «Закрыть», кнопка малой победы справа.
 const COUNTER_AT: (i32, i32) = (40, 743);
 const VICTORY_BTN: IRect = IRect::new(640, 737, 250, 25);
-const TOAST_Y: i32 = 108;
-const TOAST_SECS: f32 = 5.0;
 const MSG_SECS: f32 = 4.0;
 
 const INK: Color = Color::BLACK;
@@ -138,28 +135,19 @@ pub struct MinorVictory {
     pub accepted: bool,
 }
 
-struct Toast {
-    text: String,
-    good: bool,
-    left: f32,
-}
-
-/// Сообщения вверху экрана.
+/// Сообщения игроку: (текст, хорошее) — уходят в журнал событий (`news.rs`).
 #[derive(Resource, Default)]
-struct Toasts(Vec<Toast>);
+pub(super) struct Toasts(Vec<(String, bool)>);
 
 impl Toasts {
-    fn push(&mut self, text: String, good: bool) {
+    pub(super) fn push(&mut self, text: String, good: bool) {
         // и в консоль: журнал партии, smoke ждёт по ней прибытия товара
         info!("сообщение: {text}");
-        self.0.push(Toast {
-            text,
-            good,
-            left: TOAST_SECS,
-        });
-        if self.0.len() > 4 {
-            self.0.remove(0);
-        }
+        self.0.push((text, good));
+    }
+
+    pub(super) fn drain(&mut self) -> Vec<(String, bool)> {
+        std::mem::take(&mut self.0)
     }
 }
 
@@ -185,9 +173,6 @@ struct SlotMarkRoot;
 
 #[derive(Component)]
 struct DialogRoot;
-
-#[derive(Component)]
-struct ToastRoot;
 
 pub struct AdvantagesPlugin;
 
@@ -220,7 +205,6 @@ impl Plugin for AdvantagesPlugin {
                         rebuild_window,
                         rebuild_import,
                         rebuild_dialog,
-                        rebuild_toasts,
                     )
                         .chain()
                         .after(refresh_windows)
@@ -270,7 +254,6 @@ fn start_adv_loading(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn((ImportRoot, at(IMPORT_Z), Visibility::Inherited));
     commands.spawn((SlotMarkRoot, at(SLOT_MARK_Z), Visibility::Inherited));
     commands.spawn((DialogRoot, at(DIALOG_Z), Visibility::Inherited));
-    commands.spawn((ToastRoot, at(TOAST_Z), Visibility::Inherited));
 }
 
 fn finish_adv_loading(
@@ -337,7 +320,6 @@ fn adv_time(
     tables: Option<Res<SimTablesRes>>,
     world: Option<ResMut<SimWorldRes>>,
     mut ui: ResMut<ImportUi>,
-    mut toasts: ResMut<Toasts>,
 ) {
     if let (Some(t), Some(mut w)) = (tables, world)
         && w.bypass_change_detection().settle_imports(&t)
@@ -353,12 +335,6 @@ fn adv_time(
         if left <= 0.0 {
             ui.msg = None;
         }
-    }
-    if !toasts.0.is_empty() {
-        toasts.0.retain_mut(|t| {
-            t.left -= dt;
-            t.left > 0.0
-        });
     }
 }
 
@@ -1637,53 +1613,3 @@ fn rebuild_dialog(
     }
 }
 
-/// Сообщения вверху экрана.
-fn rebuild_toasts(
-    mut commands: Commands,
-    toasts: Res<Toasts>,
-    fonts: Option<Res<Fonts>>,
-    root: Option<Single<Entity, With<ToastRoot>>>,
-    mut last: Local<u64>,
-) {
-    let (Some(fonts), Some(root)) = (fonts, root) else {
-        return;
-    };
-    let root = *root;
-    let s = sig((
-        toasts
-            .0
-            .iter()
-            .map(|t| (&t.text, t.good))
-            .collect::<Vec<_>>(),
-        fonts.0.len(),
-    ));
-    if s == *last {
-        return;
-    }
-    *last = s;
-    commands.entity(root).despawn_children();
-    let mut pen = Pen {
-        commands: &mut commands,
-        parent: root,
-        fonts: &fonts,
-    };
-    let lh = pen.height(TEXT_FONT);
-    for (i, t) in toasts.0.iter().enumerate() {
-        let w = fonts.measure(TEXT_FONT, &t.text).ceil() as i32;
-        let y = TOAST_Y + i as i32 * (lh + 8);
-        let r = IRect::new(512 - w / 2 - 8, y - 3, w + 16, lh + 6);
-        pen.fill(PLATE, r, 0.0);
-        pen.outline(if t.good { GREEN } else { RED }, r, 1, 0.05);
-        pen.text(
-            t.text.clone(),
-            TEXT_FONT,
-            if t.good { GOLD } else { RED },
-            Some(Color::BLACK),
-            r.x + 8,
-            y,
-            None,
-            Align::Left,
-            0.1,
-        );
-    }
-}

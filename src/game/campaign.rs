@@ -29,9 +29,8 @@ use super::map::{MapCam, MapRoot, POLITMAP_SIZE};
 use super::polit::{MapMarker, spawn_period_markers};
 use super::sim::{SimLog, SimTablesRes, SimWorldRes};
 use super::strat::{
-    KingdomArt, StratRoot, StratWorld, TownSite, ViewCams, recolor_flags, spawn_period_objects,
+    KingdomArt, MapSource, StratRoot, StratWorld, TownObj, TownSite, ViewCams, recolor_flags, spawn_period_objects,
 };
-use super::text::BitmapText;
 use super::ui::{OpenWindows, WinKind};
 use crate::data::politmap::ProvinceId;
 use crate::data::world::Period;
@@ -42,11 +41,12 @@ use crate::view::MapView;
 use crate::view::strat::{
     DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM, STRAT_SIZE, castle_world, strat_local, world_to_strat,
 };
-use crate::view::virtual_to_world;
 
 /// Мест в ряду населения над городом (кадр VM 22: 9).
 pub const POP_SLOTS: i64 = 9;
 /// Шаг фигурок, экранные px.
+/// На сколько ряд ниже подписи провинции (кадр `22`).
+const POP_DROP: f32 = 24.0;
 const POP_STEP: f32 = 18.0;
 /// Ряд населения виден с этого зума (как подписи — постоянного экранного размера).
 const POP_MIN_ZOOM: f32 = 0.45;
@@ -145,10 +145,6 @@ pub struct PopRow(pub ProvinceId);
 #[derive(Component)]
 pub struct PopSlot(pub usize);
 
-/// Короткая строка внизу экрана («Игра сохранена»).
-#[derive(Component)]
-pub struct Toast(Timer);
-
 #[derive(Resource)]
 pub struct PopIcons(Handle<Image>);
 
@@ -165,8 +161,8 @@ impl Plugin for CampaignPlugin {
                     menu_clicks,
                     apply_requests,
                     rebuild_view,
+                    super::strat::sync_period_objects.before(update_pop_rows),
                     update_pop_rows,
-                    fade_toasts,
                 )
                     .chain()
                     .after(super::ui::ui_clicks)
@@ -428,24 +424,9 @@ pub fn save_name(data: &GameData, w: &SimWorld) -> String {
     format!("{who}, {era} — такт {}", w.ticks_done)
 }
 
+/// Сообщение игроку — в журнал событий.
 pub fn toast(commands: &mut Commands, text: String) {
-    commands.spawn((
-        Toast(Timer::from_seconds(4.0, TimerMode::Once)),
-        BitmapText::new(text, "mon_cor_14")
-            .color(super::hud::HUD_GOLD)
-            .shadow(Color::BLACK),
-        Transform::from_translation(
-            virtual_to_world(Vec2::new(14.0, 672.0)).extend(super::ui::Z_TOOLTIP),
-        ),
-    ));
-}
-
-pub fn fade_toasts(time: Res<Time>, mut commands: Commands, mut q: Query<(Entity, &mut Toast)>) {
-    for (e, mut t) in &mut q {
-        if t.0.tick(time.delta()).is_finished() {
-            commands.entity(e).despawn();
-        }
-    }
+    commands.queue(|w: &mut World| w.resource_mut::<super::advantages::Toasts>().push(text, true));
 }
 
 /// Пересобирает всё, что зависит от эпохи и партии, когда отстаёт поколение вида.
@@ -510,16 +491,21 @@ pub fn rebuild_view(
     let period = world.period;
     let setup = data.world.period(period);
     recolor_flags(&mut art, &strat.defs, setup, &mut images);
+    let src = MapSource {
+        data: &data,
+        period,
+        world: Some(&world.0),
+        defs: &strat.defs,
+    };
     let sites = spawn_period_objects(
         &mut commands,
         *strat_root,
-        &data,
-        period,
-        Some(&world.0),
-        &strat.defs,
+        src,
         &art,
     );
-    spawn_pop_rows(&mut commands, *strat_root, &sites, &world.0, &icons.0);
+    for s in &sites {
+        spawn_pop_row(&mut commands, *strat_root, s, src, &icons);
+    }
     spawn_period_markers(&mut commands, &data, &pm, period, &assets, *map_root);
 
     // камеры: стратегическая — на столицу игрока 1:1, политическая — вся Европа
@@ -573,52 +559,48 @@ pub fn rebuild_view(
     );
 }
 
-/// Ряды населения над городами игрока (`PopRow` → 9 `PopSlot`; кадры заполняет [`update_pop_rows`]).
-fn spawn_pop_rows(
+/// Ряд населения над своим городом (`PopRow` → 9 `PopSlot`; кадры заполняет [`update_pop_rows`]).
+pub fn spawn_pop_row(
     commands: &mut Commands,
     root: Entity,
-    sites: &[TownSite],
-    world: &SimWorld,
-    icons: &Handle<Image>,
+    s: &TownSite,
+    src: MapSource,
+    icons: &PopIcons,
 ) {
-    let Some(player) = world.player else { return };
-    for s in sites {
-        let Some(p) = world.provinces.get(s.province as usize - 1) else {
-            continue;
-        };
-        if p.owner != Some(player) {
-            continue;
-        }
-        // под подписью провинции (высота строки `tooltips` ≈ 14 px)
-        let at = strat_local(s.title) - Vec2::new(0.0, 15.0);
-        let row = commands
-            .spawn((
-                ChildOf(root),
-                PeriodBound,
-                PopRow(s.province),
-                MapMarker {
-                    min_zoom: POP_MIN_ZOOM,
-                },
-                super::map_layers::Layer::Icons,
-                Transform::from_translation(at.extend(s.z)),
-                Visibility::Inherited,
-            ))
-            .id();
-        for i in 0..POP_SLOTS as usize {
-            let x = (i as f32 - (POP_SLOTS as f32 - 1.0) / 2.0) * POP_STEP;
-            commands.spawn((
-                ChildOf(row),
-                PopSlot(i),
-                Sprite {
-                    image: icons.clone(),
-                    rect: Some(pop_frame(2)),
-                    ..default()
-                },
-                bevy::sprite::Anchor::TOP_CENTER,
-                Transform::from_xyz(x, 0.0, 0.001),
-                Visibility::Hidden,
-            ));
-        }
+    let look = src.town_look(s.province);
+    if look.owner.is_none() || look.owner != src.world.and_then(|w| w.player) {
+        return;
+    }
+    // под подписью провинции
+    let at = strat_local(s.title) - Vec2::new(0.0, POP_DROP);
+    let row = commands
+        .spawn((
+            ChildOf(root),
+            PeriodBound,
+            TownObj(s.province, look),
+            PopRow(s.province),
+            MapMarker {
+                min_zoom: POP_MIN_ZOOM,
+            },
+            super::map_layers::Layer::Icons,
+            Transform::from_translation(at.extend(s.z)),
+            Visibility::Inherited,
+        ))
+        .id();
+    for i in 0..POP_SLOTS as usize {
+        let x = (i as f32 - (POP_SLOTS as f32 - 1.0) / 2.0) * POP_STEP;
+        commands.spawn((
+            ChildOf(row),
+            PopSlot(i),
+            Sprite {
+                image: icons.0.clone(),
+                rect: Some(pop_frame(2)),
+                ..default()
+            },
+            bevy::sprite::Anchor::TOP_CENTER,
+            Transform::from_xyz(x, 0.0, 0.001),
+            Visibility::Hidden,
+        ));
     }
 }
 

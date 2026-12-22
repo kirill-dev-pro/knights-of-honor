@@ -222,8 +222,14 @@ pub fn fill(
     match kind {
         // свиток «I'll Lead» рисует `battle_view.rs`
         WinKind::Lead => {}
-        // чужую провинцию и державу рисует `super::foreign`
-        WinKind::Foreign | WinKind::ForeignScroll => {}
+        // панели оригинала рисуют `castle.rs`, `army_ui.rs`, `foreign.rs`, `noble_menu.rs`
+        WinKind::Foreign
+        | WinKind::ForeignScroll
+        | WinKind::Castle
+        | WinKind::Zone
+        | WinKind::Camp
+        | WinKind::Hire
+        | WinKind::Court => {}
 
         WinKind::Province => {
             let Some(p) = selected else { return };
@@ -569,69 +575,12 @@ pub fn fill(
                 Align::Left,
             );
         }
-        WinKind::Court => {
-            let title = data.ru_for(
-                "top_toolbar;view_knights",
-                player.map(|k| k.key.as_str()),
-                None,
-            );
-            pen.text(
-                33.0,
-                44.0,
-                450.0,
-                title,
-                "old_eng_18",
-                Color::BLACK,
-                Align::Center,
-            );
-            let mut y = 92.0;
-            if let Some(k) = player {
-                y = pen.text(
-                    58.0,
-                    y,
-                    400.0,
-                    k.name.ru.clone(),
-                    "mon_cor_18",
-                    INK,
-                    Align::Center,
-                ) + 6.0;
-            }
-            for key in ["marshal", "trader", "cleric", "farmer", "builder", "spy"] {
-                let name = w
-                    .names
-                    .get("knight_professions", key)
-                    .map_or(key.to_owned(), |n| n.ru.clone());
-                let mut chars = name.chars();
-                let cap: String = chars
-                    .next()
-                    .map(|c| c.to_uppercase().chain(chars).collect())
-                    .unwrap_or_default();
-                y = pen.text(
-                    90.0,
-                    y,
-                    340.0,
-                    format!("{cap} — место свободно"),
-                    "mon_cor_14",
-                    INK,
-                    Align::Left,
-                );
-            }
-            pen.text(
-                70.0,
-                y + 8.0,
-                380.0,
-                "Рыцари и их назначение — Q9. Щелчок по свитку закрывает его.",
-                "arial_10",
-                DIM,
-                Align::Left,
-            );
-        }
         // окно города рисует `super::town` (Q6)
         WinKind::Town => {}
         // армию и найм рисует `super::army_ui` (Q14)
         WinKind::Army | WinKind::Recruit | WinKind::Battle | WinKind::BattleResult => {}
         WinKind::Menu | WinKind::Legend | WinKind::LegendReligion => {}
-        WinKind::Diplomacy | WinKind::Rumors | WinKind::Election | WinKind::Religion => {}
+        WinKind::Diplomacy | WinKind::Offer | WinKind::Election | WinKind::Religion => {}
     }
 }
 

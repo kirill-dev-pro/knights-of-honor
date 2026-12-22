@@ -457,11 +457,10 @@ fn rebel_plunders_zone_and_gains_xp() {
     w.order_army(t, id, Order::March, Some(Target::Zone(p2, z)))
         .unwrap();
     run_secs(&mut w, 900);
-    // зона сожжена (уровень 1); за 15 минут бунтовщик успевает сжечь и ещё пару зон —
+    // зона разорена; за 15 минут бунтовщик успевает сжечь и ещё пару зон —
     // опыт: грабёж 50 + сожжение 50 за каждую (точные значения — в `rebel_battle_xp_by_kind`)
     let zp = &w.provinces[p2 as usize - 1].zones[z as usize];
-    assert_eq!(zp.level, 1);
-    assert_eq!(zp.growth, 0);
+    assert!(zp.is_ruined());
     let xp = w.rebels.experience_of(0);
     assert!(xp >= 100 && xp % 100 == 0, "{xp}");
     assert!(

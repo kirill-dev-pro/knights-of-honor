@@ -48,7 +48,7 @@ pub enum WinKind {
     Menu,
     /// B / клик по своему городу: окно города (Q6, `town/`).
     Town,
-    /// K / клик по местам рыцарей на верхней панели: двор (Q9, `court.rs`).
+    /// Выпадающее меню двора под местами рыцарей (`noble_menu.rs`).
     Court,
     /// Num7: легенда политического вида.
     Legend,
@@ -57,10 +57,11 @@ pub enum WinKind {
     /// D: аудиенция (Q11, `diplomacy.rs`).
     Diplomacy,
     /// Shift+F7: слухи (Q11, `diplomacy.rs`).
-    Rumors,
-    /// Панель выбранной армии внизу экрана (Q14, `army_ui.rs`).
+    /// Свиток предложения державы (`audience.rs`).
+    Offer,
+    /// Панель выбранной армии внизу экрана (`army_ui.rs`).
     Army,
-    /// Окно найма отрядов и гарнизона (Q14, `army_ui.rs`).
+    /// Диалоги панели города: наём, осадные машины, ввоз (`castle.rs`).
     Recruit,
     /// Y / начало выборов: выборы императора (Q19, `elections.rs`).
     Election,
@@ -76,19 +77,28 @@ pub enum WinKind {
     Foreign,
     /// Свиток этой панели: экономика, слухи, дипломатический статус.
     ForeignScroll,
+    /// Панель своего города внизу экрана (`castle.rs`).
+    Castle,
+    /// Деревня, ферма, гавань, монастырь внизу экрана (`zones_ui.rs`).
+    Zone,
+    /// Лагерь наёмников и наём в нём (`army_ui.rs`).
+    Camp,
+    Hire,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Slot {
+pub enum Slot {
     Left,
     Right,
+    /// Нижние панели (город, армия, чужая земля, лагерь) сменяют друг друга.
+    Bottom,
     Center,
     /// Поверх всего, никого не вытесняет (бой Q15); закрывают центральные диалоги.
     Free,
 }
 
 impl WinKind {
-    pub const ALL: [WinKind; 23] = [
+    pub const ALL: [WinKind; 27] = [
         WinKind::Province,
         WinKind::Economy,
         WinKind::Overview,
@@ -102,7 +112,7 @@ impl WinKind {
         WinKind::Legend,
         WinKind::LegendReligion,
         WinKind::Diplomacy,
-        WinKind::Rumors,
+        WinKind::Offer,
         WinKind::Army,
         WinKind::Recruit,
         WinKind::Election,
@@ -112,6 +122,10 @@ impl WinKind {
         WinKind::Lead,
         WinKind::Foreign,
         WinKind::ForeignScroll,
+        WinKind::Castle,
+        WinKind::Zone,
+        WinKind::Camp,
+        WinKind::Hire,
     ];
 
     /// Ключ фона `ui/windows/<key>.png` и раскладки `ui/screens/<key>.in2`.
@@ -125,7 +139,7 @@ impl WinKind {
             WinKind::Library
             | WinKind::Court
             | WinKind::Diplomacy
-            | WinKind::Rumors
+            | WinKind::Offer
             | WinKind::Election
             | WinKind::Religion => "court",
             WinKind::Menu => "menu",
@@ -138,7 +152,11 @@ impl WinKind {
             | WinKind::BattleResult
             | WinKind::Lead
             | WinKind::Foreign
-            | WinKind::ForeignScroll => "army",
+            | WinKind::ForeignScroll
+            | WinKind::Castle
+            | WinKind::Zone
+            | WinKind::Camp
+            | WinKind::Hire => "army",
         }
     }
 
@@ -152,16 +170,24 @@ impl WinKind {
         }
     }
 
-    fn slot(self) -> Slot {
+    pub fn slot(self) -> Slot {
         match self {
-            WinKind::Province | WinKind::Legend | WinKind::LegendReligion | WinKind::Rumors => {
-                Slot::Right
-            }
-            WinKind::Town | WinKind::Army | WinKind::Foreign => Slot::Left,
-            WinKind::Recruit => Slot::Right,
-            WinKind::Battle | WinKind::BattleResult | WinKind::Lead | WinKind::ForeignScroll => {
-                Slot::Free
-            }
+            WinKind::Province | WinKind::Legend | WinKind::LegendReligion => Slot::Right,
+            WinKind::Town => Slot::Left,
+            WinKind::Castle
+            | WinKind::Zone
+            | WinKind::Army
+            | WinKind::Foreign
+            | WinKind::Camp => Slot::Bottom,
+            WinKind::Recruit
+            | WinKind::Diplomacy
+            | WinKind::Offer
+            | WinKind::Court
+            | WinKind::Hire
+            | WinKind::Battle
+            | WinKind::BattleResult
+            | WinKind::Lead
+            | WinKind::ForeignScroll => Slot::Free,
             _ => Slot::Center,
         }
     }
@@ -336,14 +362,14 @@ pub fn spawn_ui(
     };
     // окна (двор рисует `court::CourtPlugin` — свой фон и `UiWindow`)
     for (i, kind) in WinKind::ALL.into_iter().enumerate() {
-        // свои фоны и `UiWindow`: двор — `court.rs`, аудиенция и слухи — `diplomacy.rs`,
+        // свои фоны и `UiWindow`: двор — `court.rs`, аудиенция и предложения — `audience.rs`,
         // армия и найм — `army_ui.rs`, выборы — `elections.rs`, церковь — `religion.rs`,
         // бой и табличка — `battle_ui.rs`
         if matches!(
             kind,
             WinKind::Court
                 | WinKind::Diplomacy
-                | WinKind::Rumors
+                | WinKind::Offer
                 | WinKind::Army
                 | WinKind::Recruit
                 | WinKind::Election
@@ -353,6 +379,9 @@ pub fn spawn_ui(
                 | WinKind::Lead
                 | WinKind::Foreign
                 | WinKind::ForeignScroll
+                | WinKind::Castle
+                | WinKind::Camp
+                | WinKind::Hire
         ) {
             continue;
         }
@@ -465,9 +494,9 @@ pub fn spawn_ui(
             commands.spawn((
                 ChildOf(root),
                 ViewTitle,
-                BitmapText::new("", "tooltips")
-                    .color(HUD_GOLD)
-                    .shadow(Color::BLACK)
+                BitmapText::new("", "notices")
+                    .color(Color::BLACK)
+                    .shadow(Color::srgba(253.0 / 255.0, 233.0 / 255.0, 150.0 / 255.0, 60.0 / 255.0))
                     .align(Align::Center)
                     .width(v.rect.w as f32),
                 Transform::from_xyz(v.rect.x as f32, -(v.rect.y as f32 + 1.0), 0.3),
@@ -596,7 +625,6 @@ pub fn hotkeys(
         (KeyCode::F7, WinKind::Advantages),
         (KeyCode::F8, WinKind::Overview),
         (KeyCode::F9, WinKind::Ranking),
-        (KeyCode::KeyK, WinKind::Court),
     ] {
         if keys.just_pressed(key) && !(shift && key == KeyCode::F7) {
             open.toggle(kind);
@@ -648,9 +676,6 @@ pub fn hotkeys(
         session.fog = !session.fog;
     }
     // Shift+B — отладочный бой Q15 (`battle_ui.rs`)
-    if keys.just_pressed(KeyCode::KeyB) && !shift && session.selected.is_some() {
-        open.toggle(WinKind::Town);
-    }
     if keys.just_pressed(KeyCode::KeyM) {
         let size = cam.0.map_size;
         cam.0.zoom = cam.0.min_zoom;
@@ -664,12 +689,9 @@ pub fn hotkeys(
         && let Some(p) = data.world.province(cap)
     {
         session.selected = Some(cap);
-        open.open(WinKind::Province);
-        // столица — посередине свободной части экрана слева от панели провинции
+        open.open(WinKind::Castle);
         cam.0
             .center_on(super::map::province_point(p, session.political, &pm));
-        cam.0
-            .drag(Vec2::new(super::map::FREE_AREA_CENTER - 512.0, 0.0));
     }
 }
 
@@ -913,36 +935,28 @@ mod tests {
 
     #[test]
     fn window_slots() {
+        use WinKind::*;
         let mut o = OpenWindows::default();
-        o.open(WinKind::Province);
-        o.open(WinKind::Town);
-        assert_eq!(o.0, vec![WinKind::Province, WinKind::Town]);
-        o.open(WinKind::Legend); // вытесняет панель провинции (то же место справа)
-        assert_eq!(o.0, vec![WinKind::Town, WinKind::Legend]);
-        o.open(WinKind::Dynasty); // центральный диалог закрывает всё
-        assert_eq!(o.0, vec![WinKind::Dynasty]);
-        o.open(WinKind::Ranking);
-        assert_eq!(o.0, vec![WinKind::Ranking]);
-        o.open(WinKind::Province); // боковая панель закрывает центральный диалог
-        assert_eq!(o.0, vec![WinKind::Province]);
-        o.toggle(WinKind::Province);
+        // панель города и колонка слева — вместе; соседняя нижняя панель сменяет панель города
+        o.open(Castle);
+        o.open(Town);
+        assert_eq!(o.0, vec![Castle, Town]);
+        o.open(Army);
+        assert_eq!(o.0, vec![Town, Army]);
+        o.open(Dynasty); // центральный диалог закрывает всё
+        assert_eq!(o.0, vec![Dynasty]);
+        o.open(Ranking);
+        assert_eq!(o.0, vec![Ranking]);
+        o.open(Castle);
+        assert_eq!(o.0, vec![Castle]);
+        // меню двора и бой — поверх панелей, центральный диалог закрывает и их
+        for k in [Court, Battle, BattleResult, Recruit] {
+            o.open(k);
+        }
+        assert_eq!(o.0, vec![Castle, Court, Battle, BattleResult, Recruit]);
+        o.open(Dynasty);
+        assert_eq!(o.0, vec![Dynasty]);
+        o.toggle(Dynasty);
         assert!(o.0.is_empty());
-        // бой: поверх панели армии и провинции, центральный диалог закрывает
-        o.open(WinKind::Province);
-        o.open(WinKind::Army);
-        o.open(WinKind::Battle);
-        o.open(WinKind::BattleResult);
-        o.open(WinKind::Recruit);
-        assert_eq!(
-            o.0,
-            vec![
-                WinKind::Army,
-                WinKind::Battle,
-                WinKind::BattleResult,
-                WinKind::Recruit
-            ]
-        );
-        o.open(WinKind::Dynasty);
-        assert_eq!(o.0, vec![WinKind::Dynasty]);
     }
 }

@@ -8,7 +8,7 @@ use bevy::asset::LoadState;
 use bevy::prelude::*;
 
 use super::assets::RawBytes;
-use super::text::{FONT_KEYS, Fonts};
+use super::text::Fonts;
 use crate::data::campaign::CampaignData;
 use crate::data::declension::Declension;
 use crate::data::politmap::{PoliticalMap, ProvinceId};
@@ -177,7 +177,7 @@ pub fn start_loading(mut commands: Commands, assets: Res<AssetServer>) {
     let mut files: Vec<String> = vec!["maps/realms.bmp".into()];
     files.extend(DATA_FILES.iter().map(|f| format!("data/{f}.json")));
     files.extend(SCREEN_FILES.iter().map(|f| format!("ui/screens/{f}.in2")));
-    files.extend(FONT_KEYS.iter().map(|f| format!("fonts/{f}.bft")));
+    files.push("fonts/fonts.dat".into());
     let handles = files
         .into_iter()
         .map(|f| {
@@ -286,11 +286,7 @@ fn build(
             .ok_or_else(|| format!("ui/screens/{s}.in2: нет [window]"))?;
         layouts.insert(s.to_owned(), l);
     }
-    let font_bytes: Vec<(&'static str, &[u8])> = FONT_KEYS
-        .iter()
-        .map(|k| Ok((*k, get(&format!("fonts/{k}.bft"))?)))
-        .collect::<Result<_, String>>()?;
-    let fonts = Fonts::build(&font_bytes, images)?;
+    let fonts = Fonts::build(get("fonts/fonts.dat")?, images)?;
     Ok((
         Politmap { map, adjacency },
         GameData {

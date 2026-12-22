@@ -706,7 +706,7 @@ pub fn governor_bonus_lines(t: &SimTables, p: Profession) -> Vec<GovernorLine> {
         Profession::Cleric => 3,
         Profession::Marshal | Profession::Spy => return Vec::new(),
     };
-    let unit = ["еды", "молот", "золота", "благочестия"][gi];
+    let unit = ["еды", "молот", "золота", "книги"][gi];
     let mut out = Vec::new();
     for s in 0..=MAX_STARS {
         let b = e.governor_base[gi][s as usize];
@@ -767,7 +767,6 @@ pub fn governor_bonus_lines(t: &SimTables, p: Profession) -> Vec<GovernorLine> {
             );
         }
         Profession::Cleric => {
-            add(0, format!("+{} книга", e.cleric0_books));
             add(2, format!("+{} книги при библиотеке", e.cleric2_library));
             add(
                 3,

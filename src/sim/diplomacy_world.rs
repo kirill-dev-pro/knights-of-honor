@@ -270,6 +270,96 @@ impl SimWorld {
         Ok(())
     }
 
+    /// Условия мира, которые исполняет `payer` в пользу `other`.
+    fn check_deal(
+        &self,
+        t: &SimTables,
+        payer: usize,
+        other: usize,
+        d: PeaceDeal,
+    ) -> Result<(), DiplError> {
+        let mut gold = 0;
+        let mut lands = 0;
+        for i in d.items() {
+            match i {
+                PeaceItem::Gold(g) => gold += self.gift_cost(t, payer, g),
+                PeaceItem::Land(p) => {
+                    self.check_gift(t, payer, Gift::Province(p))?;
+                    lands += 1;
+                }
+                PeaceItem::Marriage => {
+                    if self.marriage_pair(payer, other).is_none() {
+                        return Err(DiplError::NoMarriage);
+                    }
+                }
+                PeaceItem::Vassal => {}
+                PeaceItem::BreakWith(x) | PeaceItem::Attack(x) => {
+                    if x == payer || x == other || !self.alive(x) {
+                        return Err(DiplError::BadThird);
+                    }
+                }
+            }
+        }
+        if self.kingdoms[payer].treasury.gold < gold {
+            return Err(DiplError::NoGold { need: gold });
+        }
+        if lands >= self.kingdoms[payer].provinces.len() {
+            return Err(DiplError::BadProvince);
+        }
+        Ok(())
+    }
+
+    /// Прибавка, за которую ИИ согласится на `p` (`C:AskMore`, «за скромное подношение в 3600 золотых
+    /// монет»): наименьший сорт золота, по карману просителю и покрывающий нехватку оценки.
+    pub fn ask_more(&self, t: &SimTables, from: usize, to: usize, p: &Proposal) -> Option<u8> {
+        if matches!(p, Proposal::Demand(Gift::Gold(_)) | Proposal::Peace(_)) {
+            return None;
+        }
+        let v = self.dipl_verdict(t, from, to, p);
+        let dt = DiplTables::from_sim(t);
+        let pct = self.diplomacy.ruler(to).gift_pct();
+        (0..5).find(|&i| {
+            v.score + dt.gift_rel(i as usize) * pct / 100 >= v.threshold
+                && self.check_gift(t, from, Gift::Gold(i)).is_ok()
+        })
+    }
+
+    /// Согласиться на прибавку [`SimWorld::ask_more`]: заплатить, и предложение принято.
+    pub fn propose_paid(
+        &mut self,
+        t: &SimTables,
+        from: usize,
+        to: usize,
+        p: Proposal,
+        tier: u8,
+    ) -> Result<Reply, DiplError> {
+        self.dipl_check(t, from, to, &p)?;
+        self.check_gift(t, from, Gift::Gold(tier))?;
+        self.give(t, from, to, Gift::Gold(tier));
+        self.stat_proposal(from, to, Some(true), false);
+        self.apply_proposal(t, from, to, p);
+        Ok(Reply::Accepted)
+    }
+
+    fn apply_deal(&mut self, t: &SimTables, payer: usize, other: usize, d: PeaceDeal) {
+        for i in d.items() {
+            match i {
+                PeaceItem::Gold(g) => self.give(t, payer, other, Gift::Gold(g)),
+                PeaceItem::Land(p) => self.give(t, payer, other, Gift::Province(p)),
+                PeaceItem::Marriage => {
+                    if let Some((a, b)) = self.marriage_pair(payer, other) {
+                        let _ = self.marry(t, payer, a, other, b);
+                    }
+                }
+                PeaceItem::Vassal => self.make_vassal(t, payer, other),
+                PeaceItem::BreakWith(x) => self.break_all(t, payer, x),
+                PeaceItem::Attack(x) => {
+                    let _ = self.dipl_declare_war(t, payer, x);
+                }
+            }
+        }
+    }
+
     /// Можно ли предложить (лестница, война, вассалы, столица, деньги).
     pub fn dipl_check(
         &self,
@@ -290,6 +380,11 @@ impl SimWorld {
             Proposal::Alliance
             | Proposal::CallToArms(_)
             | Proposal::Peace(PeaceTerms::BecomeVassal | PeaceTerms::DemandVassal) => {
+                self.is_vassal(from) || self.is_vassal(to)
+            }
+            Proposal::Peace(PeaceTerms::Offer(d) | PeaceTerms::Claim(d))
+                if d.items().any(|i| i == PeaceItem::Vassal) =>
+            {
                 self.is_vassal(from) || self.is_vassal(to)
             }
             Proposal::AttackOn(x) => self.is_vassal(to) || self.is_vassal(x),
@@ -366,6 +461,11 @@ impl SimWorld {
                     return Err(DiplError::NoMarriage);
                 }
             }
+            Proposal::Wedding(a, b) => {
+                if self.check_marriage(from, a, to, b).is_err() {
+                    return Err(DiplError::NoMarriage);
+                }
+            }
             Proposal::Peace(terms) => {
                 if !war {
                     return Err(DiplError::NotAtWar);
@@ -385,6 +485,8 @@ impl SimWorld {
                         }
                     }
                     PeaceTerms::White | PeaceTerms::BecomeVassal | PeaceTerms::DemandVassal => {}
+                    PeaceTerms::Offer(d) => self.check_deal(t, from, to, d)?,
+                    PeaceTerms::Claim(d) => self.check_deal(t, to, from, d)?,
                 }
             }
             Proposal::CallToArms(enemy) => {
@@ -471,7 +573,7 @@ impl SimWorld {
                 base - self.relation(to, x) as i64,
                 agree::ALLIANCE_BASE + (sc.pacifism - 50) * 4,
             ),
-            Proposal::Marriage => (
+            Proposal::Marriage | Proposal::Wedding(..) => (
                 base + if self.marriage_accepted(from, to) {
                     0
                 } else {
@@ -498,6 +600,25 @@ impl SimWorld {
                     PeaceTerms::Marriage => dt.rel_marriage,
                     PeaceTerms::BecomeVassal => VASSAL_PRICE,
                     PeaceTerms::DemandVassal => -VASSAL_PRICE - (sc.arrogance - 50) * 4,
+                    PeaceTerms::Offer(d) | PeaceTerms::Claim(d) => {
+                        let claim = matches!(terms, PeaceTerms::Claim(_));
+                        let payer = if claim { to } else { from };
+                        let sign = if claim { -greed_pct } else { 100 };
+                        d.items()
+                            .map(|i| match i {
+                                PeaceItem::Gold(g) => gift_value(Gift::Gold(g), payer) * sign / 100,
+                                PeaceItem::Land(_) => dt.rel_realm_tribute * sign / 100,
+                                PeaceItem::Marriage => dt.rel_marriage,
+                                PeaceItem::Vassal => VASSAL_PRICE * sign.signum(),
+                                PeaceItem::BreakWith(x) => {
+                                    -(self.relation(payer, x) as i64).max(0) - NAP_BASE
+                                }
+                                PeaceItem::Attack(x) => {
+                                    -(self.relation(payer, x) as i64) - agree::ALLIANCE_BASE
+                                }
+                            })
+                            .sum()
+                    }
                 };
                 (s + extra, agree::PEACE_BASE)
             }
@@ -707,6 +828,9 @@ impl SimWorld {
                     let _ = self.marry(t, from, ma, to, mb);
                 }
             }
+            Proposal::Wedding(ma, mb) => {
+                let _ = self.marry(t, from, ma, to, mb);
+            }
             Proposal::Peace(terms) => {
                 match terms {
                     PeaceTerms::White => {}
@@ -715,6 +839,7 @@ impl SimWorld {
                     PeaceTerms::Marriage => {}
                     PeaceTerms::BecomeVassal => {}
                     PeaceTerms::DemandVassal => {}
+                    PeaceTerms::Offer(_) | PeaceTerms::Claim(_) => {}
                 }
                 self.make_peace(t, from, to);
                 match terms {
@@ -725,6 +850,8 @@ impl SimWorld {
                     }
                     PeaceTerms::BecomeVassal => self.make_vassal(t, from, to),
                     PeaceTerms::DemandVassal => self.make_vassal(t, to, from),
+                    PeaceTerms::Offer(d) => self.apply_deal(t, from, to, d),
+                    PeaceTerms::Claim(d) => self.apply_deal(t, to, from, d),
                     _ => {}
                 }
                 self.diplomacy.rumor(now, RumorKind::Peace, from, to);

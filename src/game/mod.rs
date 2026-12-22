@@ -1,15 +1,19 @@
 //! Bevy-слой: плагин ремейка, камера, карта, политический слой, HUD, окна.
 
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
 pub mod advantages;
 pub mod ai;
 pub mod army;
 pub mod army_map;
 pub mod army_ui;
 pub mod assets;
+mod audience;
 pub mod atmosphere;
 pub mod battle_ui;
 pub mod battle_view;
 pub mod campaign;
+pub mod castle;
 pub mod court;
 pub mod cursor;
 pub mod diplomacy;
@@ -23,6 +27,10 @@ pub mod hud;
 pub mod load;
 pub mod map;
 pub mod map_layers;
+pub mod news;
+pub mod noble_menu;
+pub mod orig;
+pub mod parts;
 pub mod polit;
 pub mod rebels;
 pub mod religion;
@@ -37,6 +45,7 @@ pub mod text;
 pub mod town;
 pub mod ui;
 pub mod windows;
+pub mod zones_ui;
 
 use bevy::prelude::*;
 use bevy::sprite_render::Material2dPlugin;
@@ -51,12 +60,18 @@ impl Plugin for KohPlugin {
         app.init_asset::<assets::RawBytes>()
             .init_asset_loader::<assets::RawBytesLoader>()
             // экономическое ядро (Q5) и окно города (Q6)
-            .add_plugins((sim::SimPlugin, town::TownPlugin))
+            .add_plugins((
+                orig::OrigPlugin,
+                sim::SimPlugin,
+                town::TownPlugin,
+                (castle::CastlePlugin, zones_ui::ZonesUiPlugin),
+            ))
+            .add_plugins(news::NewsPlugin)
             // двор (Q9)
-            .add_plugins(court::CourtPlugin)
+            .add_plugins((court::CourtPlugin, noble_menu::NobleMenuPlugin))
             .add_plugins(court::spies::SpiesPlugin)
             // дипломатия: аудиенция D, слухи Shift+F7, значки договоров (Q11)
-            .add_plugins(diplomacy::DiplomacyPlugin)
+            .add_plugins((diplomacy::DiplomacyPlugin, audience::AudiencePlugin))
             // выборы императора: окно Y, заявка на титул из окна семьи, строка императора (Q19)
             .add_plugins(elections::ElectionsPlugin)
             // вера: окно «Церковь» (C), религиозный вид Num4 (Q12)
@@ -145,7 +160,6 @@ impl Plugin for KohPlugin {
                     polit::scale_markers,
                     polit::update_hover_name,
                     hud::update_minimap_frame,
-                    hud::update_info_line,
                     ui::hud_buttons_hover,
                     ui::refresh_windows,
                     text::layout_bitmap_text,
@@ -157,7 +171,6 @@ impl Plugin for KohPlugin {
                 Update,
                 (
                     strat::update_strat_layer,
-                    hud::hide_hint,
                     strat::animate_frames,
                     strat::drift_clouds,
                     (army::sync_armies, army::draw_path).chain(),

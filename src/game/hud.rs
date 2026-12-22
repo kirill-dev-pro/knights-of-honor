@@ -5,9 +5,8 @@ use bevy::image::{ImageLoaderSettings, ImageSampler};
 use bevy::prelude::*;
 use bevy::sprite::{Anchor, Text2dShadow};
 
-use super::load::{GameData, LoadingLabel, Session};
-use super::map::{Hovered, MapCam};
-use super::text::BitmapText;
+use super::load::LoadingLabel;
+use super::map::MapCam;
 use super::ui::UiPointer;
 use crate::view::minimap::{MINIMAP_SIZE, minimap_to_map, viewport_frame};
 use crate::view::{BASE_H, BASE_W, virtual_to_world};
@@ -40,10 +39,6 @@ impl HudMask {
             && self.0[y * BASE_W as usize + x]
     }
 }
-
-/// Строка состояния под верхней панелью: провинция под курсором или сводка.
-#[derive(Component)]
-pub struct InfoLine;
 
 /// Рамка видимой области на миникарте (4 линии).
 #[derive(Component)]
@@ -91,38 +86,6 @@ pub fn spawn_hud(mut commands: Commands, assets: Res<AssetServer>) {
         Transform::from_translation(virtual_to_world(Vec2::new(14.0, 96.0)).extend(Z_HUD_TEXT)),
         LoadingLabel,
     ));
-    commands.spawn((
-        InfoLine,
-        BitmapText::new("", "tooltips")
-            .color(HUD_GOLD)
-            .shadow(Color::BLACK),
-        Transform::from_translation(virtual_to_world(Vec2::new(14.0, 96.0)).extend(Z_HUD_TEXT)),
-    ));
-    commands.spawn((
-        HintLine(Timer::from_seconds(HINT_SECS, TimerMode::Once)),
-        BitmapText::new(
-            "ЛКМ — город или войско · ПКМ — поход · перетаскивание — сдвиг · колесо, +/− — масштаб · F1 — клавиши",
-            "arial_10",
-        )
-        .color(HUD_GOLD)
-        .shadow(Color::BLACK),
-        Transform::from_translation(virtual_to_world(Vec2::new(14.0, 694.0)).extend(Z_HUD_TEXT)),
-    ));
-}
-
-/// Подсказка по управлению внизу слева. Там у оригинала лента сообщений поверх карты; постоянная
-/// строка налезала на подписи карты (хвост Q3), поэтому она видна только первые [`HINT_SECS`] с.
-#[derive(Component)]
-pub struct HintLine(Timer);
-
-const HINT_SECS: f32 = 20.0;
-
-pub fn hide_hint(time: Res<Time>, mut commands: Commands, mut q: Query<(Entity, &mut HintLine)>) {
-    for (e, mut hint) in &mut q {
-        if hint.0.tick(time.delta()).is_finished() {
-            commands.entity(e).despawn();
-        }
-    }
 }
 
 /// Когда картинка рамки загрузилась — строим маску по её альфе.
@@ -216,49 +179,3 @@ pub fn update_minimap_frame(
     }
 }
 
-/// Строка состояния: провинция под курсором (RU, EN, владелец) или сводка эпохи.
-pub fn update_info_line(
-    hovered: Res<Hovered>,
-    data: Option<Res<GameData>>,
-    session: Option<Res<Session>>,
-    mut q: Single<&mut BitmapText, With<InfoLine>>,
-) {
-    let (Some(data), Some(session)) = (data, session) else {
-        return;
-    };
-    if !hovered.is_changed() && !session.is_changed() && !data.is_added() {
-        return;
-    }
-    let w = &data.world;
-    let setup = session.setup(w);
-    let text = match hovered.0.and_then(|id| w.province(id)) {
-        Some(p) => {
-            let owner = setup
-                .owner_of(p.id)
-                .map(|k| {
-                    let lord = k
-                        .suzerain
-                        .map(|s| format!(", вассал: {}", setup.kingdoms[s].name.ru))
-                        .unwrap_or_default();
-                    format!(" — {}{lord}", k.name.ru)
-                })
-                .unwrap_or_default();
-            format!("{} ({}){owner}", p.name.ru, p.name.en)
-        }
-        None => match session.filter.pending_task().filter(|_| session.political) {
-            Some(task) => format!(
-                "Фильтр «{}»: раскраски пока нет — нужны данные {task}",
-                data.ru(session.filter.title_key())
-            ),
-            None => format!(
-                "Европа: {} провинций, {} государств · {}",
-                w.provinces.len(),
-                setup.landed().count(),
-                setup.label.ru
-            ),
-        },
-    };
-    if q.text != text {
-        q.text = text;
-    }
-}

@@ -14,7 +14,7 @@ art/full/ (PNG-зеркало tools/render_art.py — ускоряет, но н�
   ui/screens/*.in2          сами раскладки окон байт в байт (их разбирает src/data/screens.rs)
   ui/shields_big.png        атлас гербов 67×83 (Images/Shields/Size 0), ячейка на уникальную тройку цветов/фигуры
   ui/shields_small.png      то же 27×33 (Size 1) — для щитов у замков на карте
-  fonts/*.bft               растровые шрифты RU 1.05 байт в байт, под логическими именами из Fonts/fonts.in2
+  fonts/fonts.dat           растровые шрифты .bft RU 1.05 одним файлом (см. FONTS)
   data/provinces.json       168 провинций: id, имя, EN-имя, bounds, castle_pt, surface (realms.ini)
   data/kingdoms_provinces.json, data/names_en_ru.json, data/buildings.json — копии docs/data/json-full/ (Q2)
   data/constants.json, goods.json, advantages.json, happiness_rebels.json, religion.json, skills.json,
@@ -63,17 +63,25 @@ WINDOWS = {
 }
 # Кнопки нижней панели (main_world.in2): полосы N/R/S.
 BUTTONS = ('menu', 'help', 'dynasty', 'economy', 'advantages', 'realms', 'ranking', 'polit map')
-# Логическое имя (Fonts/fonts.in2) → файл .bft; заголовочный каллиграфический, основной, мелкий.
+# Шрифты Fonts/fonts.in2: ключ (`FONT_KEYS` в src/game/text.rs) → файл .bft. Лежат одной картинкой
+# fonts/fonts.dat (серые пиксели = байты; PNG сжимает их вдесятеро): u32 число, на шрифт — 24 байта имени,
+# u32 смещение, u32 длина.
 FONTS = {
-    'old_eng_14': 'Old English Text MT 14a.bft',   # заголовки окон (kingdom_info [title], knights_kingdom)
-    'old_eng_18': 'Old English Text MT 18a.bft',   # крупный заголовок панели
-    'mon_cor_14': 'Monotype Corsiva 14ai.bft',     # proposal/msg_body — текст на пергаменте
-    'mon_cor_16': 'Monotype Corsiva 16ai.bft',     # заголовок окна династии (royal_family [title]); RU — Palatino 28
-    'mon_cor_18': 'Monotype Corsiva 18ai.bft',     # имя провинции на пергаменте
-    'tooltips': 'Arial 10ab.bft',                  # подсказки, подписи HUD (toolbar)
-    'arial_10': 'Arial 10a.bft',                   # мелкий текст, tut_desc
-    'polit_realm': 'Arial 6.bft',                  # подписи государств на политкарте
-    'polit_highlight': 'Arial 6b.bft',             # подпись под курсором / выбранная
+    'arial_6': 'Arial 6', 'arial_6b': 'Arial 6b', 'arial_8': 'Arial 8a', 'arial_8b': 'Arial 8ab',
+    'arial_8i': 'Arial 8ai', 'arial_10': 'Arial 10a', 'arial_10b': 'Arial 10ab', 'arial_10i': 'Arial 10i',
+    'arial_12': 'Arial 12a', 'verdana_8': 'Verdana 8', 'verdana_10b': 'Verdana 10b',
+    'mon_cor_10': 'Monotype Corsiva 10ai', 'mon_cor_12': 'Monotype Corsiva 12ai',
+    'mon_cor_13': 'Monotype Corsiva 13ai', 'mon_cor_13b': 'Monotype Corsiva 13abi',
+    'mon_cor_14': 'Monotype Corsiva 14ai', 'mon_cor_14b': 'Monotype Corsiva 14abi',
+    'mon_cor_16': 'Monotype Corsiva 16ai', 'mon_cor_17': 'Monotype Corsiva 17ai',
+    'mon_cor_18': 'Monotype Corsiva 18ai', 'mon_cor_18b': 'Monotype Corsiva 18abi',
+    'mon_cor_20': 'Monotype Corsiva 20ai', 'mon_cor_24': 'Monotype Corsiva 24ai',
+    'old_eng_12': 'Old English Text MT 12a', 'old_eng_14': 'Old English Text MT 14a',
+    'old_eng_16': 'Old English Text MT 16a', 'old_eng_18': 'Old English Text MT 18a',
+    'old_eng_20': 'Old English Text MT 20a', 'old_eng_22': 'Old English Text MT 22a',
+    'morpheus_16': 'Morpheus 16ab', 'morpheus_20': 'Morpheus 20ab', 'merced_14': 'Merced 14a',
+    'gill_10': 'Gill Sans MT 10ab', 'cel_gara_11': 'Celtic Garamond the 2nd 11a',
+    'cel_gara_14': 'Celtic Garamond the 2nd 14a',
 }
 # Таблицы строк, которые нужны целиком (помимо ссылок из окон).
 TEXT_TABLES = ('main_game_toolbar', 'politicallegend', 'relig', 'titles', 'zone_village', 'royalfamilywnd',
@@ -89,7 +97,7 @@ OUTPUTS = ['maps/politmap_base.png', 'maps/realms.bmp', 'maps/minimap_mini.png',
            'data/provinces.json', 'data/kingdoms_provinces.json', 'data/names_en_ru.json', 'data/buildings.json',
            'data/heraldry.json', 'data/kings.json', 'data/ui_texts.json', 'data/declension.json'] + \
           ['ui/windows/%s.png' % k for k in WINDOWS] + ['ui/screens/%s.in2' % k for k in WINDOWS] + \
-          ['ui/buttons/%s.png' % b.replace(' ', '_') for b in BUTTONS] + ['fonts/%s.bft' % k for k in FONTS]
+          ['ui/buttons/%s.png' % b.replace(' ', '_') for b in BUTTONS] + ['fonts/fonts.dat']
 OUTPUTS += ['data/%s' % f for f in SIM_TABLES]
 
 
@@ -341,8 +349,17 @@ def build_windows():
 
 
 def build_fonts():
-    for key, fname in FONTS.items():
-        shutil.copyfile(os.path.join(FULL, 'Fonts', fname), out('fonts/%s.bft' % key))
+    import struct
+    from PIL import Image
+    files = [(k, open(os.path.join(FULL, 'Fonts', f + '.bft'), 'rb').read()) for k, f in FONTS.items()]
+    head, body, at = struct.pack('<I', len(files)), b'', 4 + 32 * len(files)
+    for k, b in files:
+        head += k.encode().ljust(24, b'\0') + struct.pack('<II', at + len(body), len(b))
+        body += b
+    raw = head + body
+    w = 2048
+    raw += b'\0' * (-len(raw) % w)
+    Image.frombytes('L', (w, len(raw) // w), raw).save(out('fonts/fonts.dat'), 'PNG', optimize=True)
 
 
 def build_declension():
@@ -407,8 +424,8 @@ def build_texts(refs):
 WORLD_DT = ('textures.dt', 'realms.dt', 'wtrees.dt', 'wroads.dt', 'wshores.dt', 'wrivers.dt')
 # Деревья: младшие 3 бита клетки wtrees.dt → набор (по географии: 1 — Европа, 2 — север, 4 — крайний север, 5 — Африка).
 TREE_TYPES = {1: 'decid', 2: 'pine', 3: 'decidpine', 4: 'snowpine', 5: 'palms'}
-# Культуры замков: wcastle_1 — католики/язычники (religion = 1), wcastle_2 — православные (2), wcastle_3 — мусульмане (0).
-CASTLE_SETS = (1, 2, 3)
+# Наборы замков `religion`: 1 и 4 — католики и язычники (1), 3 и 5 — православные (0), 2 — мусульмане (2).
+CASTLE_SETS = (1, 2, 3, 4, 5)
 # Зоны на карте (zones.ini id → файл .house); у мусульманских провинций — arab/ (если есть такой же файл).
 ZONE_HOUSES = {
     'village_zone': 'village_1', 'village_zone_2': 'village_2', 'village_zone_3': 'village_3',
@@ -586,8 +603,8 @@ def ini_objects(name):
     return res
 
 
-def house_levels(path):
-    """.house → (уровни [img], pad img): level0..N sublevel0 (целое здание; d/ — разрушенное — не берём)."""
+def house_levels(path, sub='sublevel0'):
+    """.house → (уровни [img], pad img): level0..N, sublevel0 — целое здание, sublevel1 — разорённое (d/)."""
     import koh_rle
     tree = koh_rle.parse_tree(koh_rle.read_text(path))
     obj = tree['children'][0] if tree['children'] else tree
@@ -595,7 +612,7 @@ def house_levels(path):
     pad = koh_rle.node_get(obj, 'pad_image')
     for c in obj['children']:
         if re.fullmatch(r'level\d+', c['name'].lower()):
-            subs = [s for s in c['children'] if s['name'].lower() == 'sublevel0']
+            subs = [s for s in c['children'] if s['name'].lower() == sub]
             if subs:
                 levels.append(koh_rle.node_get(subs[0], 'image'))
                 pad = pad or koh_rle.node_get(subs[0], 'pad_image')
@@ -732,29 +749,39 @@ def build_strat():
 
     # --- зоны (GPU): подложка + постройки уровня (1–3 у ферм, монастырей, гаваней…); arab/ — для мусульман
     zone_items, zones = [], {}
-    for culture in ('euro', 'arab'):
+    for culture in ('euro', 'arab', 'pagan'):
         for zid, house in ZONE_HOUSES.items():
-            hp = os.path.join(FULL, 'Defs', 'Structures', 'Zones', culture, house + '.house')
+            sub, name = culture, house
+            if culture == 'arab' and zid == 'monastery_zone':
+                name = 'mosque_1'
+            if culture == 'pagan':
+                if zid != 'monastery_zone':
+                    continue
+                sub, name = 'others', 'stonehenge_1'
+            hp = os.path.join(FULL, 'Defs', 'Structures', 'Zones', sub, name + '.house')
             if not os.path.isfile(hp):
                 continue
-            levels, pad = house_levels(hp)
-            for lv, img in enumerate(levels):
-                p = real_path(img) if img else None
-                if not p:
-                    continue
-                layers = img_layers(p)
-                padp = real_path(pad) if pad else None
-                if padp:
-                    for l in img_layers(padp):
-                        l['layer'] = -10
-                        layers.append(l)
-                    layers.sort(key=lambda l: (l['layer'], not l['back'], l['order']))
-                im, origin = flatten(layers)
-                if im is None:
-                    continue
-                key = '%s_%s_%d' % (culture, zid, lv)
-                zone_items.append((key, im))
-                zones[key] = dict(origin=list(origin))
+            tree = koh_rle.parse_tree(koh_rle.read_text(hp))
+            title = koh_rle.ints(koh_rle.node_get(tree['children'][0], 'title_offs'), 2) or [0, -50]
+            for state, sublevel in (('', 'sublevel0'), ('d', 'sublevel1')):
+                levels, pad = house_levels(hp, sublevel)
+                for lv, img in enumerate(levels):
+                    p = real_path(img) if img else None
+                    if not p:
+                        continue
+                    layers = img_layers(p)
+                    padp = real_path(pad) if pad else None
+                    if padp:
+                        for l in img_layers(padp):
+                            l['layer'] = -10
+                            layers.append(l)
+                        layers.sort(key=lambda l: (l['layer'], not l['back'], l['order']))
+                    im, origin = flatten(layers)
+                    if im is None:
+                        continue
+                    key = '%s_%s_%s%d' % (culture, zid, state, lv)
+                    zone_items.append((key, im))
+                    zones[key] = dict(origin=list(origin), title=title)
     atlas, pos = pack(zone_items, 4096)
     atlas.save(out('strat/zones.png'), optimize=True)
     for k, p in pos.items():

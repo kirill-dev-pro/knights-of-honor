@@ -339,8 +339,11 @@ fn shipped_window_layouts_parse() {
 
 #[test]
 fn bft_fonts_have_cyrillic() {
-    for name in crate::game::text::FONT_KEYS {
-        let f = BftFont::parse(&asset(&format!("fonts/{name}.bft"))).expect(name);
+    let pack = crate::game::text::unpack_fonts(&asset("fonts/fonts.dat")).unwrap();
+    assert_eq!(pack.len(), crate::game::text::FONT_KEYS.len());
+    for (name, bytes) in &pack {
+        assert!(crate::game::text::FONT_KEYS.contains(&name.as_str()), "{name}");
+        let f = BftFont::parse(bytes).expect(name);
         for ch in ['А', 'Ж', 'я', 'ё', 'A', 'z', '0'] {
             if ch == 'ё' {
                 continue; // в части шрифтов нет «ё» — пишем «е», как сама игра
@@ -454,7 +457,7 @@ fn strat_defs_cover_towns_and_zones() {
         }
     }
     for z in &defs.zone_list {
-        assert!(defs.zone("euro", &z.0, 0).is_some(), "{}", z.0);
+        assert!(defs.zone("euro", &z.0, 0, false).is_some(), "{}", z.0);
     }
     for era in ["800", "1000", "1200"] {
         assert_eq!(defs.devlevels[era].castle_levels.len(), 4);

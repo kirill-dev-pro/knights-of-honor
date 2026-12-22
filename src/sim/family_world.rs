@@ -1153,7 +1153,7 @@ impl SimWorld {
         Ok(true)
     }
 
-    fn check_marriage(
+    pub(super) fn check_marriage(
         &self,
         a: usize,
         ma: MemberId,

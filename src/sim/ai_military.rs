@@ -370,7 +370,7 @@ impl SimWorld {
                     .battles
                     .values()
                     .any(|b| b.province == here && b.zone == Some(zi as u16));
-                if busy {
+                if busy || z.is_ruined() {
                     continue;
                 }
                 let w = if low && z.kind == ZoneKind::Farm {
@@ -391,7 +391,7 @@ impl SimWorld {
             if b.id == id || b.at_sea || b.in_battle().is_some() || !near.contains(&b.province) {
                 continue;
             }
-            if !self.hostile(a, b) {
+            if b.in_town || !self.hostile(a, b) {
                 continue;
             }
             let bp = army_power(t, b).max(1);
@@ -653,6 +653,7 @@ impl SimWorld {
         let target = a.target;
         let marching = a.is_marching();
         let same = |x: Target| marching && target == Some(x);
+        let own = |p: ProvinceId| self.province(p).and_then(|x| x.owner) == Some(k);
         let res = match act {
             MarshalAct::Reinforce(b, side) => {
                 self.ai.stats.reinforcements += 1;
@@ -690,7 +691,7 @@ impl SimWorld {
             }
             MarshalAct::Retreat(p) | MarshalAct::GoTo(p) => {
                 if same(Target::Province(p))
-                    || (!marching && self.armies.get(id).is_some_and(|a| a.province == p))
+                    || (!marching && a.province == p && (a.in_town || !own(p)))
                 {
                     return;
                 }
@@ -702,6 +703,13 @@ impl SimWorld {
             }
             MarshalAct::Recruit => {
                 let here = a.province;
+                // `a_recruit.s`: сперва войти в город
+                if !a.in_town {
+                    if !same(Target::Province(here)) {
+                        let _ = self.order_army(t, id, Order::March, Some(Target::Province(here)));
+                    }
+                    return;
+                }
                 let picks = self.ai_recruit_picks(t, d, k, id, here, AI_RECRUITS_PER_TURN);
                 for u in picks {
                     if self.recruit(t, k, here, u, RecruitInto::Army(id)).is_ok() {
@@ -711,7 +719,8 @@ impl SimWorld {
                 Ok(())
             }
             MarshalAct::Camp => {
-                if matches!(
+                if a.in_town
+                    || matches!(
                     a.state,
                     ArmyState::Camping { .. } | ArmyState::Fortified { .. }
                 ) {

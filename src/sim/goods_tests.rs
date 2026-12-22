@@ -490,7 +490,7 @@ fn advantage_effects_match_core() {
     let zone = |kind, level| Zone {
         kind,
         level,
-        growth: 0,
+        ruined: 0,
     };
     let zones = vec![
         zone(ZoneKind::Farm, 1),

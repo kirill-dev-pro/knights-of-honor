@@ -138,8 +138,8 @@ fn sum_stars(row: &[i64; 6], stars: u8) -> i64 {
 }
 
 /// Бонусы наместника по звёздам (`econst Farmer*/Builder*/Trader*/Cleric*`, бонусы складываются).
-/// Клирик: «base» → благочестие (строка «Священнослужители»), `Books`/`Library`/`University` → книги,
-/// `Monast` → благочестие с каждого монастыря (в шапке файла «adds books» — флаг `CLERIC_RESOURCE`).
+/// Клирик (код `FUN_00669ae0`): «base», библиотека и университет → книги, `Monast` → благочестие с
+/// каждого монастыря; `Cleric0Books` игра не использует.
 fn governor(
     t: &SimTables,
     k: &Knight,
@@ -173,7 +173,7 @@ fn governor(
                 out.yield_.workers += e.builder5_villages * villages;
             }
             out.zone_growth_pct = if s >= 3 {
-                e.builder3_zones_upgrade as u64
+                (e.builder2_zones_upgrade * e.builder3_zones_upgrade / 100) as u64
             } else if s >= 2 {
                 e.builder2_zones_upgrade as u64
             } else {
@@ -186,14 +186,13 @@ fn governor(
                 out.yield_.gold += e.trader3_villages * villages;
             }
             if s >= 5 {
-                out.yield_.gold += e.trader5_zones * zones.len() as i64
+                out.yield_.gold += e.trader5_zones * zones.iter().filter(|z| !z.is_ruined()).count() as i64
                     + e.trader5_valuables * out.goods_made as i64;
             }
         }
         Profession::Cleric => {
             let base = sum_stars(&e.governor_base[3], s);
-            out.piety.clerics += base;
-            out.yield_.books += e.cleric0_books;
+            out.yield_.books += base;
             let monast = count_kind(zones, ZoneKind::Monastery);
             if s >= 2 && town.has_or_upgrade(t, t.b("library")) {
                 out.yield_.books += e.cleric2_library;
@@ -293,7 +292,7 @@ pub fn province_output(
         }
         out.yield_ += Yield { piety: 0, ..y };
     }
-    for z in zones {
+    for z in zones.iter().filter(|z| !z.is_ruined()) {
         let base = z.kind.base_yield(z.level);
         out.piety.monasteries += base.piety;
         out.yield_ += Yield { piety: 0, ..base };
@@ -329,6 +328,64 @@ pub fn province_output(
     }
     out.yield_.piety = out.piety.base();
     out
+}
+
+/// Выход одной зоны (`CHouse` +0x264): базовый и прибавки (постройки города, преимущества, наместник) —
+/// из них складываются значки над зоной.
+pub fn zone_yield(
+    t: &SimTables,
+    cfg: &SimConfig,
+    town: &Town,
+    z: &Zone,
+    advantages: AdvantageSet,
+    gov: Option<&Knight>,
+) -> (Yield, Yield) {
+    if z.is_ruined() {
+        return (Yield::ZERO, Yield::ZERO);
+    }
+    let mut add = Yield::ZERO;
+    for &b in &town.built {
+        for site in [
+            BonusSite::Villages,
+            BonusSite::Farms,
+            BonusSite::Monasteries,
+            BonusSite::Coastal,
+            BonusSite::AllRural,
+        ] {
+            if z.kind.matches(site, cfg.villages_include_coastal) {
+                add += t.buildings[b].bonus_at(site);
+            }
+        }
+    }
+    let param = |a: Advantage, d: i64| t.advantage(a).params.first().copied().unwrap_or(d);
+    if z.kind == ZoneKind::Harbor && advantages.has(Advantage::AgeOfDiscoveries) {
+        add.gold += param(Advantage::AgeOfDiscoveries, 5);
+    }
+    if z.kind == ZoneKind::Farm && advantages.has(Advantage::CropRotation) {
+        add.food += param(Advantage::CropRotation, 1);
+    }
+    if let Some(k) = gov {
+        let e = &t.econ;
+        let (s3, s4, s5) = (k.stars >= 3, k.stars >= 4, k.stars >= 5);
+        let on = |c: bool, v: i64| if c { v } else { 0 };
+        match (k.profession, z.kind) {
+            (Profession::Landlord, ZoneKind::Farm) => {
+                add.food += on(s3, e.farmer3_farms) + on(s4, e.farmer4_farms);
+            }
+            (Profession::Builder, ZoneKind::Village) => {
+                add.workers += on(s3, e.builder3_villages) + on(s5, e.builder5_villages);
+            }
+            (Profession::Merchant, kind) => {
+                add.gold += on(s5, e.trader5_zones)
+                    + on(s3 && kind == ZoneKind::Village, e.trader3_villages);
+            }
+            (Profession::Cleric, ZoneKind::Monastery) => {
+                add.piety += on(s3, e.cleric3_monast) + on(s5, e.cleric5_monast);
+            }
+            _ => {}
+        }
+    }
+    (z.kind.base_yield(z.level), add)
 }
 
 /// Книга баланса державы за такт (строки F6).

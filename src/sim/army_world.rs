@@ -230,6 +230,7 @@ impl SimWorld {
         let bonus = ArmyBonus::of(&MarshalBonuses::of(kt, kn));
         let id = self.spawn_army(t, Some(k), None, Some(marshal), province, Vec::new());
         self.armies.armies.get_mut(&id).unwrap().bonus = bonus;
+        self.enter_town(id);
         self.events.push(ev(ArmyEvent::Created {
             army: id,
             kingdom: k,
@@ -291,6 +292,7 @@ impl SimWorld {
                 bonus: ArmyBonus::default(),
                 attack_pct: 0,
                 max_men,
+                in_town: false,
             },
         );
         id
@@ -320,13 +322,92 @@ impl SimWorld {
         Ok(())
     }
 
-    /// Армия стоит в провинции (не идёт, не в бою, не на море).
+    /// Гость города: маршал, что стоит в нём (ячейка одна).
+    pub fn town_visitor(&self, province: ProvinceId) -> Option<ArmyId> {
+        self.armies
+            .armies
+            .values()
+            .find(|a| a.in_town && a.province == province)
+            .map(|a| a.id)
+    }
+
+    /// Войти в свой город, у ворот которого стоит армия (`CArmy::Deploy`). Занято — остаётся
+    /// снаружи; маршалы ИИ уступают место друг другу.
+    pub fn enter_town(&mut self, id: ArmyId) -> bool {
+        let Some(a) = self.armies.get(id) else {
+            return false;
+        };
+        let (p, owner) = (a.province, a.owner);
+        if a.in_town {
+            return true;
+        }
+        if a.at_sea
+            || a.in_battle().is_some()
+            || owner.is_none()
+            || self.province(p).and_then(|x| x.owner) != owner
+        {
+            return false;
+        }
+        if let Some(other) = self.town_visitor(p) {
+            let busy = self.armies.get(other).is_some_and(|o| o.in_battle().is_some());
+            if owner == self.player || busy {
+                return false;
+            }
+            self.leave_town(other);
+        }
+        let camp = self.army_map().camp_of(p);
+        let a = self.armies.armies.get_mut(&id).unwrap();
+        a.in_town = true;
+        a.path.clear();
+        a.target = None;
+        a.state = ArmyState::Idle;
+        if let Some(c) = camp {
+            a.pos = c;
+        }
+        true
+    }
+
+    /// Вывести армию за ворота.
+    fn leave_town(&mut self, id: ArmyId) {
+        if let Some(a) = self.armies.armies.get_mut(&id)
+            && a.in_town
+        {
+            a.in_town = false;
+            a.pos[0] += 70 * MPX;
+        }
+    }
+
+    /// Пополнить обоз со склада города (щелчок по значку обоза): даром, сколько есть на складе
+    /// (`econst FoodCost` = 0). Возвращает, сколько взято.
+    pub fn refill_food(&mut self, t: &SimTables, id: ArmyId) -> Result<i64, ArmyError> {
+        let a = self.armies.get(id).ok_or(ArmyError::NoArmy)?;
+        if !a.in_town {
+            return Err(ArmyError::NotHere);
+        }
+        let pi = a.province as usize - 1;
+        let max = t.army.c.max_food * 1000;
+        let need = (max - a.food_milli + 999) / 1000;
+        let take = need.min(self.provinces[pi].town.food).max(0);
+        if take == 0 {
+            return Err(ArmyError::NothingToDo);
+        }
+        self.provinces[pi].town.food -= take;
+        let a = self.armies.armies.get_mut(&id).unwrap();
+        a.food_milli = (a.food_milli + take * 1000).min(max);
+        if a.hungry {
+            a.hungry = false;
+            self.events.push(ev(ArmyEvent::Fed { army: id }));
+        }
+        Ok(take)
+    }
+
+    /// Армия в городе провинции.
     fn standing_in(&self, id: ArmyId, province: ProvinceId) -> Result<&Army, ArmyError> {
         let a = self.armies.get(id).ok_or(ArmyError::NoArmy)?;
         if a.in_battle().is_some() {
             return Err(ArmyError::InBattle);
         }
-        if a.province != province || a.is_marching() {
+        if a.province != province || !a.in_town {
             return Err(ArmyError::NotHere);
         }
         if a.at_sea {
@@ -519,7 +600,7 @@ impl SimWorld {
         Ok(())
     }
 
-    fn squad_ref(&self, r: SquadRef) -> Option<&Squad> {
+    pub fn squad_ref(&self, r: SquadRef) -> Option<&Squad> {
         match r {
             SquadRef::Army(a, i) => self.armies.get(a)?.squads.get(i),
             SquadRef::Engine(a, i) => self.armies.get(a)?.engines.get(i),
@@ -614,6 +695,28 @@ impl SimWorld {
         s.xp = (s.xp as u64 * s.men as u64 / size.max(1) as u64) as u32;
         s.men = size;
         self.refresh(t);
+        Ok(())
+    }
+
+    /// Расформировать отряд (`wa_disband_squad`): люди расходятся, денег не возвращают.
+    pub fn disband_squad(&mut self, r: SquadRef) -> Result<(), ArmyError> {
+        self.squad_ref(r).ok_or(ArmyError::NoSquad)?;
+        match r {
+            SquadRef::Army(id, i) | SquadRef::Engine(id, i) => {
+                let a = self.armies.armies.get_mut(&id).ok_or(ArmyError::NoArmy)?;
+                if a.in_battle().is_some() {
+                    return Err(ArmyError::InBattle);
+                }
+                if matches!(r, SquadRef::Army(..)) {
+                    a.squads.remove(i);
+                } else {
+                    a.engines.remove(i);
+                }
+            }
+            SquadRef::Garrison(p, i) => {
+                self.armies.garrisons[p as usize - 1].squads.remove(i);
+            }
+        }
         Ok(())
     }
 
@@ -846,7 +949,7 @@ impl SimWorld {
             Target::Point(p, at) => (p, Some(at)),
             Target::Army(id) => {
                 let b = self.armies.get(id).ok_or(ArmyError::NoArmy)?;
-                if !self.hostile(a, b) {
+                if b.in_town || !self.hostile(a, b) {
                     return Err(ArmyError::NotHostile);
                 }
                 (b.province, Some(b.pos))
@@ -865,7 +968,7 @@ impl SimWorld {
             Target::Zone(p, z)
                 if self
                     .province(p)
-                    .is_none_or(|x| (z as usize) >= x.zones.len()) =>
+                    .is_none_or(|x| x.zones.get(z as usize).is_none_or(|z| z.is_ruined())) =>
             {
                 return Err(ArmyError::NothingToDo);
             }
@@ -888,6 +991,7 @@ impl SimWorld {
         a.path = hops;
         a.target = Some(target);
         a.state = ArmyState::Marching;
+        a.in_town = false;
         Ok(())
     }
 
@@ -965,6 +1069,7 @@ impl SimWorld {
             return Err(ArmyError::NeedTactics);
         }
         let now = self.armies.time_ms;
+        self.leave_town(army);
         let a = self.armies.armies.get_mut(&army).unwrap();
         a.path.clear();
         a.target = None;
@@ -996,6 +1101,7 @@ impl SimWorld {
         }
         let a = self.armies.armies.get_mut(&army).unwrap();
         a.at_sea = true;
+        a.in_town = false;
         a.state = ArmyState::Idle;
         self.events.push(ev(ArmyEvent::Embarked { army }));
         Ok(())
@@ -1032,6 +1138,7 @@ impl SimWorld {
             return Err(ArmyError::NotCoastal);
         }
         let ready_ms = self.armies.time_ms + self.armies.rules.ship_build_ms;
+        self.leave_town(army);
         let a = self.armies.armies.get_mut(&army).unwrap();
         a.path.clear();
         a.state = ArmyState::BuildingShip { ready_ms };
@@ -1198,6 +1305,7 @@ impl SimWorld {
         side: Side,
     ) -> Result<(), ArmyError> {
         self.army_ready(army)?;
+        self.leave_town(army);
         let b = self
             .armies
             .battles
@@ -1503,13 +1611,12 @@ impl SimWorld {
         Ok(())
     }
 
-    /// Разграбленная зона: уровень сброшен до 1, добыча Грабителя в казну, обоз полон (флаг
+    /// Разграбленная зона разорена (`zones::Zone::ruin`), добыча Грабителя в казну, обоз полон (флаг
     /// `PLUNDER_ZONE`), «грабёж» в настроение провинции.
     fn plunder_zone(&mut self, t: &SimTables, province: ProvinceId, zone: u16, by: Option<ArmyId>) {
         let pi = province as usize - 1;
         if let Some(z) = self.provinces[pi].zones.get_mut(zone as usize) {
-            z.level = 1;
-            z.growth = 0;
+            z.ruin();
         }
         let mut gold = 0;
         let mut owner = None;
@@ -1566,6 +1673,18 @@ impl SimWorld {
     /// Один шаг армий: маршалы, движение, встречи, обоз, корабли, бои, наёмники.
     fn army_step(&mut self, t: &SimTables) {
         self.prune_orphans();
+        // город сменил хозяина — гость за воротами
+        let out: Vec<ArmyId> = self
+            .armies
+            .armies
+            .values()
+            .filter(|a| a.in_town && a.in_battle().is_none())
+            .filter(|a| self.province(a.province).and_then(|p| p.owner) != a.owner)
+            .map(|a| a.id)
+            .collect();
+        for id in out {
+            self.leave_town(id);
+        }
         let now = self.armies.time_ms;
         let ids: Vec<ArmyId> = self.armies.armies.keys().copied().collect();
         for id in ids {
@@ -1673,7 +1792,7 @@ impl SimWorld {
             .armies
             .armies
             .values()
-            .filter(|b| b.id != id && b.province == p && b.in_battle().is_none())
+            .filter(|b| b.id != id && b.province == p && b.in_battle().is_none() && !b.in_town)
             .filter(|b| b.at_sea == a.at_sea && self.hostile(a, b))
             .filter(|b| dist_mpx(a.pos, b.pos) <= r * 2)
             .map(|b| (b.id, b.state))
@@ -1699,7 +1818,8 @@ impl SimWorld {
         let Some(a) = self.armies.get(id) else { return };
         let (owner, rebel, pos) = (a.owner, a.rebel, a.pos);
         let r = self.armies.rules.meet_radius * MPX;
-        let defenders_at = |w: &SimWorld, p: ProvinceId| -> Vec<ArmyId> {
+        // `inside` — с гостем города: за стенами он защищает город, а не зоны
+        let defenders_at = |w: &SimWorld, p: ProvinceId, inside: bool| -> Vec<ArmyId> {
             let Some(o) = w.province(p).and_then(|x| x.owner) else {
                 return Vec::new();
             };
@@ -1708,17 +1828,18 @@ impl SimWorld {
                 .values()
                 .filter(|b| b.owner == Some(o) && b.province == p && !b.at_sea)
                 .filter(|b| b.in_battle().is_none() && !b.is_marching())
+                .filter(|b| inside || !b.in_town)
                 .filter(|b| dist_mpx(b.pos, pos) <= r * 3)
                 .map(|b| b.id)
                 .collect()
         };
         match target {
             Target::Town(p) if self.hostile_province(owner, rebel, p) => {
-                let d = defenders_at(self, p);
+                let d = defenders_at(self, p, true);
                 let _ = self.request_battle(t, BattleKind::TownAssault, p, vec![id], d);
             }
             Target::Siege(p) if self.hostile_province(owner, rebel, p) => {
-                let d = defenders_at(self, p);
+                let d = defenders_at(self, p, true);
                 let kind = if self.has_walls(t, p) {
                     BattleKind::Siege
                 } else {
@@ -1727,15 +1848,18 @@ impl SimWorld {
                 let _ = self.request_battle(t, kind, p, vec![id], d);
             }
             Target::Zone(p, z) if self.hostile_province(owner, rebel, p) => {
-                let d = defenders_at(self, p);
+                let d = defenders_at(self, p, false);
                 if let Ok(b) = self.request_battle(t, BattleKind::Plunder, p, vec![id], d) {
                     self.armies.battles.get_mut(&b).unwrap().zone = Some(z);
                 }
             }
+            // свой город — войти (`a_deploy.s`)
+            Target::Province(_) if self.enter_town(id) => {}
             Target::Army(e) => {
                 // погоня: если враг ушёл — идём за ним
                 if let Some(b) = self.armies.get(e)
                     && b.in_battle().is_none()
+                    && !b.in_town
                     && dist_mpx(b.pos, pos) > r
                 {
                     let _ = self.march(t, id, Target::Army(e));
@@ -1756,7 +1880,7 @@ impl SimWorld {
             .armies
             .armies
             .values()
-            .filter(|a| a.in_battle().is_none())
+            .filter(|a| a.in_battle().is_none() && !a.in_town)
             .collect();
         let mut pairs = Vec::new();
         for (i, a) in free.iter().enumerate() {
@@ -1793,35 +1917,19 @@ impl SimWorld {
         }
     }
 
-    /// Обоз: в своей провинции пополняется со склада города; иначе ест — отряд (и гвардия) по
-    /// единице за `ArmyEatTime` с; в лагере `CAMP_FOOD` %, Снабженец режет расход.
+    /// Обоз: отряд (и гвардия) съедает по единице за `ArmyEatTime` с, пока армия не в городе
+    /// (`army.cpp`, FUN_00564b50); в лагере `CAMP_FOOD` %, Снабженец режет расход. В городе обоз
+    /// наполняют щелчком ([`Self::refill_food`]), ИИ — сразу (`a_buy_food.s`).
     fn feed_army(&mut self, t: &SimTables, id: ArmyId) {
         let c = &t.army.c;
         let rules = &self.armies.rules;
         let Some(a) = self.armies.armies.get(&id) else {
             return;
         };
-        let max = c.max_food * 1000;
-        let home = !a.at_sea
-            && a.in_battle().is_none()
-            && a.owner.is_some()
-            && self.province(a.province).and_then(|p| p.owner) == a.owner;
-        let pi = a.province as usize - 1;
-        if home && a.food_milli < max {
-            let need = (max - a.food_milli + 999) / 1000;
-            let take = need.min(self.provinces[pi].town.food.max(0));
-            if take > 0 {
-                self.provinces[pi].town.food -= take;
-                let a = self.armies.armies.get_mut(&id).unwrap();
-                a.food_milli = (a.food_milli + take * 1000).min(max);
-                if a.hungry {
-                    a.hungry = false;
-                    self.events.push(ev(ArmyEvent::Fed { army: id }));
-                }
-                return;
+        if a.in_town && a.in_battle().is_none() {
+            if a.owner != self.player && a.food_milli < c.max_food * 1000 {
+                let _ = self.refill_food(t, id);
             }
-        }
-        if home {
             return;
         }
         let eaters = a.squads.len() as i64 + i64::from(a.guard > 0 && rules.guard_eats);

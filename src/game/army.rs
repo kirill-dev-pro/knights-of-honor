@@ -27,7 +27,7 @@ use super::strat::{
     FLAG_FPS, FrameAnim, KingdomArt, StratRoot, StratWorld, Z_DEPTH, Z_OBJECT, anchor, sprite_image,
 };
 use super::ui::{OpenWindows, UiPointer, WinKind};
-use crate::sim::army::{ArmyId, ArmyState, MPX, Order};
+use crate::sim::army::{ArmyId, MPX, Order};
 use crate::sim::army_world::ArmyError;
 use crate::view::raster::{Rgba, recolor};
 use crate::view::strat::{depth, dir8, strat_local, world_to_strat};
@@ -79,7 +79,6 @@ pub struct ArmyUi {
     pub pending: Option<Order>,
     /// Выбранный слот: (машина?, номер).
     pub squad: Option<(bool, usize)>,
-    pub msg: String,
 }
 
 /// Позиция ядра (мировые px × 1000) → страт-px.
@@ -140,21 +139,6 @@ pub fn err_text(e: &ArmyError) -> String {
     }
 }
 
-/// Название приказа.
-pub fn order_ru(o: Order) -> &'static str {
-    match o {
-        Order::March => "Поход",
-        Order::Stop => "Стой",
-        Order::Camp => "Лагерь",
-        Order::Fortify => "Укрепиться",
-        Order::Attack => "Атака",
-        Order::Siege => "Осада",
-        Order::BoardShip => "На корабль",
-        Order::Land => "Высадка",
-        Order::BuildShip => "Корабль",
-    }
-}
-
 /// Приказ без цели — сразу; с целью — ждёт ПКМ.
 pub fn give_order(
     w: &mut crate::sim::SimWorld,
@@ -165,14 +149,12 @@ pub fn give_order(
 ) {
     if matches!(o, Order::March | Order::Attack | Order::Siege) {
         ui.pending = Some(o);
-        ui.msg = format!("{}: укажите цель (ПКМ по карте).", order_ru(o));
         return;
     }
     ui.pending = None;
-    ui.msg = match w.order_army(t, id, o, None) {
-        Ok(()) => format!("{}: исполняется.", order_ru(o)),
-        Err(e) => err_text(&e),
-    };
+    if let Err(e) = w.order_army(t, id, o, None) {
+        info!("приказ {o:?}: {}", err_text(&e));
+    }
 }
 
 /// Цифровой блок — приказы выбранной своей армии (нажатия снимаются до `ui::hotkeys`).
@@ -227,7 +209,7 @@ pub fn army_keys(
 #[allow(clippy::too_many_arguments)]
 pub fn army_cycle(
     keys: Res<ButtonInput<KeyCode>>,
-    session: Option<Res<Session>>,
+    session: Option<ResMut<Session>>,
     world: Option<Res<SimWorldRes>>,
     scene: Option<Res<super::battle_view::Scene>>,
     mut cam: ResMut<MapCam>,
@@ -241,7 +223,7 @@ pub fn army_cycle(
     if scene.is_some_and(|s| s.battle.is_some()) {
         return;
     }
-    let (Some(session), Some(world)) = (session, world) else {
+    let (Some(mut session), Some(world)) = (session, world) else {
         return;
     };
     if session.political {
@@ -252,24 +234,27 @@ pub fn army_cycle(
         .armies
         .of_kingdom(k)
         .filter(|a| a.pos != [0, 0])
-        .map(|a| (a.id, a.pos))
+        .map(|a| (a.id, a.pos, a.in_town.then_some(a.province)))
         .collect();
     let next = own
         .iter()
-        .find(|(id, _)| selected.0.is_some_and(|s| *id > s))
+        .find(|(id, ..)| selected.0.is_some_and(|s| *id > s))
         .or(own.first())
         .copied();
-    let Some((id, pos)) = next else {
-        ui.msg = "Армий нет: наймите маршала при дворе (K).".into();
+    let Some((id, pos, town)) = next else {
         return;
     };
     if selected.0 != Some(id) {
         ui.pending = None;
         ui.squad = None;
-        ui.msg.clear();
     }
     selected.0 = Some(id);
-    open.open(WinKind::Army);
+    if town.is_some() {
+        session.selected = town;
+        open.open(WinKind::Castle);
+    } else {
+        open.open(WinKind::Army);
+    }
     cam.0.center_on(strat_of(pos));
 }
 
@@ -321,7 +306,7 @@ pub fn sync_armies(
         .armies
         .armies
         .values()
-        .filter(|x| x.pos != [0, 0])
+        .filter(|x| x.pos != [0, 0] && !x.in_town)
         .map(|x| Want {
             id: x.id,
             camp: false,
@@ -704,7 +689,11 @@ pub fn army_input(
     mut taken: ResMut<ClickTaken>,
     figs: Query<&Army>,
     mut press: Local<[Option<(Vec2, f32)>; 2]>,
-    (data, zones): (Option<Res<GameData>>, Res<super::cursor::ZoneTargets>),
+    (data, zones, mut camp): (
+        Option<Res<GameData>>,
+        Res<super::cursor::ZoneTargets>,
+        ResMut<super::army_ui::SelectedCamp>,
+    ),
 ) {
     if scene.is_some_and(|s| s.battle.is_some()) {
         return;
@@ -745,10 +734,15 @@ pub fn army_input(
                 if selected.0 != Some(f.id) {
                     ui.pending = None;
                     ui.squad = None;
-                    ui.msg.clear();
-                }
+                            }
                 selected.0 = Some(f.id);
                 open.open(WinKind::Army);
+                taken.0 = true;
+            }
+            Some(f) => {
+                selected.0 = None;
+                camp.0 = Some(f.id);
+                open.open(WinKind::Camp);
                 taken.0 = true;
             }
             _ if selected.0.is_some() => {
@@ -779,13 +773,12 @@ pub fn army_input(
         let all: Vec<super::cursor::Fig> = figs.iter().map(|f| (f.id, f.camp, f.pos)).collect();
         let hover = super::cursor::map_hover(s, id, w, &strat, &data, &all, &zones.0);
         let Some((order, target, _)) = super::cursor::rclick_plan(ui.pending.take(), &hover) else {
-            ui.msg = "Там некуда идти.".into();
             return;
         };
-        ui.msg = match world.order_army(&tables, id, order, Some(target)) {
-            Ok(()) => format!("{}: в путь.", order_ru(order)),
-            Err(e) => err_text(&e),
-        };
+        match world.order_army(&tables, id, order, Some(target)) {
+            Ok(()) => info!("армия {id}: {order:?} → {target:?}"),
+            Err(e) => info!("армия {id}: {}", err_text(&e)),
+        }
     }
 }
 
@@ -802,19 +795,6 @@ pub fn drop_lost_selection(
         selected.0 = None;
         open.close(WinKind::Army);
         open.close(WinKind::Recruit);
-    }
-}
-
-/// Состояние армии по-русски.
-pub fn state_ru(s: &ArmyState, at_sea: bool) -> &'static str {
-    match s {
-        _ if at_sea => "В море",
-        ArmyState::Idle => "Стоит",
-        ArmyState::Marching => "В походе",
-        ArmyState::Camping { .. } => "Лагерем",
-        ArmyState::Fortified { .. } => "Укрепилась",
-        ArmyState::BuildingShip { .. } => "Строит корабль",
-        ArmyState::InBattle(_) => "В бою",
     }
 }
 

@@ -11,7 +11,7 @@ use bevy::asset::LoadState;
 use bevy::prelude::*;
 
 use super::assets::RawBytes;
-use super::hud::{HUD_GOLD, Z_HUD_TEXT};
+use super::hud::Z_HUD_TEXT;
 use super::load::{GameData, Session};
 use super::text::{Align, BitmapText};
 use crate::sim::clock::SpeedKey;
@@ -86,6 +86,7 @@ impl Plugin for SimPlugin {
                     sim_keys,
                     advance_sim,
                     update_treasury,
+                    speed_note,
                 )
                     .chain(),
             );
@@ -238,17 +239,59 @@ fn spawn_treasury(mut commands: Commands, data: Res<GameData>) {
             Transform::from_xyz(c.rect.x as f32, -(c.rect.y as f32), 0.0),
         ));
     }
-    // скорость и пауза — под табличкой «Сокровищница», мелко
+    // «ПАУЗА» под табличкой «Сокровищница»
     commands.spawn((
         ChildOf(root),
         TreasuryField::Speed,
-        BitmapText::new("", "arial_10")
-            .color(HUD_GOLD)
+        BitmapText::new("", "notices")
+            .color(Color::WHITE)
             .shadow(Color::BLACK)
             .align(Align::Right)
             .width(120.0),
-        Transform::from_xyz(898.0, -46.0, 0.0),
+        Transform::from_xyz(845.0, -73.0, 0.0),
     ));
+    commands.spawn((
+        SpeedNote::default(),
+        BitmapText::new("", "window").color(Color::WHITE),
+        Transform::from_translation(
+            crate::view::virtual_to_world(Vec2::new(10.0, 101.0)).extend(super::hud::Z_HUD),
+        ),
+    ));
+}
+
+/// «Скорость: 2.0» слева под верхней панелью — на несколько секунд после смены скорости.
+#[derive(Component, Default)]
+struct SpeedNote {
+    pct: u32,
+    until: f32,
+}
+
+/// Сколько секунд видна надпись.
+const SPEED_NOTE_S: f32 = 5.0;
+
+fn speed_note(
+    time: Res<Time>,
+    world: Option<Res<SimWorldRes>>,
+    mut note: Query<(&mut SpeedNote, &mut BitmapText)>,
+) {
+    let Some(world) = world else { return };
+    let pct = world.clock.speed_pct();
+    for (mut n, mut t) in &mut note {
+        if n.pct != pct {
+            if n.pct != 0 {
+                n.until = time.elapsed_secs() + SPEED_NOTE_S;
+            }
+            n.pct = pct;
+        }
+        let s = if time.elapsed_secs() < n.until {
+            format!("Скорость: {:.1}", pct as f32 / 100.0)
+        } else {
+            String::new()
+        };
+        if t.text != s {
+            t.text = s;
+        }
+    }
 }
 
 fn update_treasury(
@@ -269,10 +312,9 @@ fn update_treasury(
             TreasuryField::Gold => kd.treasury.gold.to_string(),
             TreasuryField::Speed => {
                 if world.clock.paused {
-                    "пауза (P)".into()
+                    "ПАУЗА".into()
                 } else {
-                    let p = world.clock.speed_pct();
-                    format!("скорость ×{},{}", p / 100, p % 100 / 10)
+                    String::new()
                 }
             }
         };

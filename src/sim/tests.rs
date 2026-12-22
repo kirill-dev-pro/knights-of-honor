@@ -25,7 +25,7 @@ use super::tables::{
 use super::town::{Availability, BuildCtx, Construction, Lock, TOWN_SLOTS, Town};
 use super::treasury::{Treasury, inflation_deduction, inflation_pct, treasury_cap};
 use super::world::{ActionError, SimEvent, SimWorld};
-use super::zones::{ZONE_GROW_MS, Zone, ZoneKind, grow};
+use super::zones::{ZONE_GROW_MS, ZONE_RESETTLE_MS, Zone, ZoneKind, grow};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -314,7 +314,7 @@ fn zone_bonus_is_multiplied_by_zone_count() {
     let village = |l| Zone {
         kind: ZoneKind::Village,
         level: l,
-        growth: 0,
+        ruined: 0,
     };
     let zones = vec![village(1), village(2), village(1)];
     let out = province_output(t, &cfg, &town, &zones, AdvantageSet::default(), None);
@@ -325,21 +325,21 @@ fn zone_bonus_is_multiplied_by_zone_count() {
     let harbor = Zone {
         kind: ZoneKind::Harbor,
         level: 1,
-        growth: 0,
+        ruined: 0,
     };
     let mut z2 = zones.clone();
     z2.push(harbor);
     let out2 = province_output(t, &cfg, &town, &z2, AdvantageSet::default(), None);
     assert_eq!(
-        out2.yield_.gold, 4,
-        "прибрежная деревня — не «деревня» (VILLAGES_COASTAL)"
+        out2.yield_.gold, 5,
+        "+1 базового золота гавани; прибрежная деревня — не «деревня» (VILLAGES_COASTAL)"
     );
     let coastal_cfg = SimConfig {
         villages_include_coastal: true,
         ..SimConfig::default()
     };
     let out3 = province_output(t, &coastal_cfg, &town, &z2, AdvantageSet::default(), None);
-    assert_eq!(out3.yield_.gold, 5);
+    assert_eq!(out3.yield_.gold, 6);
     assert_eq!(
         t.buildings[t.b("market")]
             .bonus_at(BonusSite::Villages)
@@ -355,28 +355,37 @@ fn zone_growth_builder_120_and_150_percent() {
         vec![Zone {
             kind: ZoneKind::Farm,
             level: 1,
-            growth: 0,
+            ruined: 0,
         }]
     };
     let ms = |speed: u64| {
         let mut z = mk();
-        let mut ms = 0;
+        let (mut ms, mut since) = (0, 0);
         while z[0].level == 1 {
-            grow(&mut z, 3, 1000, speed);
+            grow(&mut z, &mut since, 3, 1000, speed);
             ms += 1000;
         }
         ms
     };
     assert_eq!(ms(100), ZONE_GROW_MS);
-    assert_eq!(ms(120), 250_000);
-    assert_eq!(ms(150), 200_000);
+    assert_eq!(ms(120), 150_000);
+    assert_eq!(ms(180), 100_000);
     // уровень замка 1 — зоны не растут выше 1
     let mut z = mk();
-    assert_eq!(grow(&mut z, 1, 10 * ZONE_GROW_MS, 100), 0);
+    assert_eq!(grow(&mut z, &mut 0, 1, 10 * ZONE_GROW_MS, 100), 0);
+    // разорённая зона не даёт ничего и заселяется через 25 минут
+    z[0].ruin();
+    let cfg = SimConfig::default();
+    let y = province_output(t, &cfg, &Town::new(1), &z, AdvantageSet::default(), None);
+    let y0 = province_output(t, &cfg, &Town::new(1), &[], AdvantageSet::default(), None);
+    assert_eq!(y.yield_, y0.yield_);
+    assert_eq!(grow(&mut z, &mut 0, 1, ZONE_RESETTLE_MS - 1000, 100), 0);
+    assert_eq!(grow(&mut z, &mut 0, 1, 1000, 100), 1);
+    assert!(!z[0].is_ruined());
     // зодчий 2★ / 3★
     let cfg = SimConfig::default();
     let town = Town::new(4);
-    for (stars, pct) in [(1, 100), (2, 120), (3, 150), (5, 150)] {
+    for (stars, pct) in [(1, 100), (2, 120), (3, 180), (5, 180)] {
         let k = Knight {
             profession: Profession::Builder,
             stars,
@@ -614,9 +623,9 @@ fn england_start_book_structure() {
         .filter(|z| z.kind == ZoneKind::Monastery)
         .collect();
     assert_eq!(monasteries.len(), 5);
-    let want: i64 = monasteries.iter().map(|z| z.level as i64 + 2).sum();
+    let want: i64 = monasteries.iter().map(|z| z.level as i64).sum();
     assert_eq!(pb.monasteries, want);
-    assert!((15..=25).contains(&pb.monasteries));
+    assert!((5..=15).contains(&pb.monasteries));
     assert_eq!(pb.clerics, 1);
     assert!(pb.towns >= 8, "8 городов × уровень 1");
     assert_eq!(pb.total, pb.base());
@@ -681,13 +690,12 @@ fn vassal_tribute_flows_to_suzerain() {
     assert_eq!(wb.tribute_out, wb.income * 50 / 100);
     assert_eq!(w.kingdoms[e].balance.vassals, wb.tribute_out);
     // Q23b, кадр `80`: книга Уэльса — Дань с городов 2 + Бонусы короля 3 (3★) + Религия 1 = 6 → дань 3.
-    // Стартовый город — бросок шаблона (Q23d); в сиде 0 Кумбрия — `misery` (town1, дань 1), а в партии
-    // кадра `80` у города была ещё постройка с +1 золота (здесь — охотничьи угодья, +1 в городе)
+    // Дань 2 = город 1 + прибрежная деревня 1-го уровня.
     let mut w = w;
-    let cambria = w.kingdoms[wales].provinces[0];
-    w.provinces[cambria as usize - 1]
-        .town
-        .complete(t, t.b("hunters huts"));
+    let cumbria = w.kingdoms[wales].provinces[0];
+    for z in &mut w.provinces[cumbria as usize - 1].zones {
+        z.level = 1;
+    }
     w.kingdoms[wales].king_economy = 3;
     w.refresh(t);
     let wb = w.kingdoms[wales].balance;
@@ -762,15 +770,12 @@ fn granada_is_province_1() {
     assert_eq!(g.key, "Granada");
     assert_eq!(g.faith, Faith::Muslim);
     let count = |k| g.zones.iter().filter(|z| z.kind == k).count();
-    assert_eq!(
-        (
-            count(ZoneKind::Farm),
-            count(ZoneKind::Harbor),
-            count(ZoneKind::Monastery),
-            count(ZoneKind::Village)
-        ),
-        (2, 1, 1, 3)
-    );
+    // 5 мест деревень и ферм (жребий `devlevels.ini villages`), гавань и монастырь — где в `zones.ini`
+    assert_eq!(count(ZoneKind::Farm) + count(ZoneKind::Village), 5);
+    assert_eq!((count(ZoneKind::Harbor), count(ZoneKind::Monastery)), (1, 1));
+    let free = |k| w.provinces.iter().flat_map(|p| &p.zones).filter(|z| z.kind == k).count();
+    let (v, f) = (free(ZoneKind::Village), free(ZoneKind::Farm));
+    assert!((38..=52).contains(&(100 * v / (v + f))), "45 %: {v}/{f}");
     assert_eq!(w.provinces.len(), 168);
 }
 

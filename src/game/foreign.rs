@@ -15,10 +15,11 @@ use super::court::KnightTablesRes;
 use super::diplomacy::DiploUi;
 use super::family::FamilyTablesRes;
 use super::load::{GameData, Session};
+use super::orig::{OrigDraw, Tip, TipOut};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::text::{Align, BitmapText, Fonts};
 use super::town::TownTexts;
-use super::ui::{OpenWindows, UiPointer, UiWindow, WinKind, Z_TOOLTIP, Z_WINDOW};
+use super::ui::{OpenWindows, UiPointer, UiWindow, WinKind, Z_WINDOW};
 use crate::data::politmap::ProvinceId;
 use crate::data::screens::IRect;
 use crate::data::world::AtlasGrid;
@@ -35,14 +36,12 @@ const SCROLL: IRect = IRect::new(0, 364, 394, 286);
 const CLOSE: IRect = IRect::new(342, 25, 24, 32);
 /// Гербов в строке свитка «Дипломатический статус» до стрелок (x 30…315).
 const SHIELDS_ROW: usize = 9;
-const TIP_W: f32 = 340.0;
 /// Как часто обновлять числа открытой панели, с.
 const REFRESH_S: f32 = 0.5;
 
 const LIGHT: Color = Color::srgb(230.0 / 255.0, 210.0 / 255.0, 145.0 / 255.0);
 const TITLE: Color = Color::srgb(85.0 / 255.0, 25.0 / 255.0, 10.0 / 255.0);
 const INK: Color = Color::srgb(55.0 / 255.0, 30.0 / 255.0, 20.0 / 255.0);
-const GOLD: Color = Color::srgb(0.93, 0.80, 0.52);
 /// Тень тёмных надписей на камне: светлая, как у `BL_DRAWSHADOW` этих кнопок.
 const PALE: Color = Color::srgba(0.75, 0.75, 0.72, 0.55);
 
@@ -153,11 +152,7 @@ impl Hits {
 #[derive(Component)]
 struct Content(WinKind);
 
-#[derive(Component)]
-struct ForeignTip;
 
-#[derive(Component)]
-struct ForeignTipBack;
 
 pub struct ForeignPlugin;
 
@@ -171,6 +166,7 @@ impl Plugin for ForeignPlugin {
                 (input, sync, rebuild, tooltip)
                     .chain()
                     .after(super::map::map_input)
+                    .before(OrigDraw)
                     .before(super::ui::refresh_windows),
             );
     }
@@ -219,28 +215,6 @@ fn spawn(mut commands: Commands, assets: Res<AssetServer>) {
             Visibility::Inherited,
         ));
     }
-    let tip = commands
-        .spawn((
-            ForeignTip,
-            Transform::from_xyz(0.0, 0.0, Z_TOOLTIP + 1.0),
-            Visibility::Hidden,
-        ))
-        .id();
-    commands.spawn((
-        ChildOf(tip),
-        ForeignTipBack,
-        Sprite::from_color(Color::srgba(0.08, 0.07, 0.05, 0.93), Vec2::ONE),
-        Anchor::TOP_LEFT,
-        Transform::from_xyz(-5.0, 4.0, 0.0),
-    ));
-    commands.spawn((
-        ChildOf(tip),
-        BitmapText::new("", "mon_cor_14")
-            .color(GOLD)
-            .shadow(Color::BLACK)
-            .width(TIP_W),
-        Transform::from_xyz(0.0, 0.0, 0.1),
-    ));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -720,9 +694,9 @@ fn draw_realm(pen: &mut Pen, cx: &Cx) {
         IRect::new(212, 34, 350, 36),
     );
     // риск мятежа: спокойно — зелёным, до 25 % — оранжевым, выше — красным
-    let risk = p.risk.max(0);
+    let risk = p.risk;
     let color = match risk {
-        0 => Color::srgb(0.0, 1.0, 0.0),
+        ..=0 => Color::srgb(0.0, 1.0, 0.0),
         1..=25 => Color::srgb_u8(240, 135, 19),
         _ => Color::srgb(1.0, 0.0, 0.0),
     };
@@ -830,9 +804,9 @@ fn draw_kingdom(pen: &mut Pen, cx: &Cx, ui: &ForeignUi) {
         IRect::new(215, 66, 120, 36),
     );
     let ruler = w.diplomacy.ruler(k);
-    for (s, y) in [(ruler.trait_.name_ru(), 68), (ruler.profile.name_ru(), 88)] {
+    for (tr, y) in ruler.traits().zip([68, 88, 108]) {
         pen.label(
-            s,
+            tr.name_ru(),
             "mon_cor_13",
             Color::WHITE,
             Color::BLACK,
@@ -1064,51 +1038,21 @@ fn draw_scroll(pen: &mut Pen, cx: &Cx, s: Scroll, ui: &mut ForeignUi) {
     }
 }
 
-#[allow(clippy::type_complexity)]
+/// Подсказка общей плашкой: до первой точки — заголовок.
 fn tooltip(
     pointer: Res<UiPointer>,
     hits: Res<Hits>,
     open: Res<OpenWindows>,
-    fonts: Option<Res<Fonts>>,
-    tip: Single<(&mut Transform, &mut Visibility, &Children), With<ForeignTip>>,
-    mut texts: Query<&mut BitmapText>,
-    mut backs: Query<&mut Sprite, With<ForeignTipBack>>,
+    mut out: ResMut<TipOut>,
 ) {
-    let (mut tf, mut vis, children) = tip.into_inner();
     let found = pointer
         .cursor
         .filter(|_| open.is_open(WinKind::Foreign) && !open.center_open())
-        .and_then(|v| hits.at(v).map(|h| (h.tip.clone(), v)))
-        .filter(|(t, _)| !t.is_empty());
-    let (Some((text, v)), Some(fonts)) = (found, fonts) else {
-        vis.set_if_neq(Visibility::Hidden);
-        return;
-    };
-    let Some(f) = fonts.get("mon_cor_14") else {
-        return;
-    };
-    let lines = f.font.wrap(&text, TIP_W);
-    let wide = lines.iter().map(|l| f.font.measure(l)).fold(0.0, f32::max);
-    let h = lines.len() as f32 * fonts.height("mon_cor_14");
-    let x = (v.x + 16.0).min(1024.0 - wide - 12.0);
-    let y = if v.y + 24.0 + h > 760.0 {
-        v.y - h - 12.0
-    } else {
-        v.y + 24.0
-    };
-    tf.translation = virtual_to_world(Vec2::new(x, y)).extend(Z_TOOLTIP + 1.0);
-    vis.set_if_neq(Visibility::Inherited);
-    for c in children.iter() {
-        if let Ok(mut t) = texts.get_mut(c)
-            && t.text != text
-        {
-            t.text = text.clone();
-        }
-        if let Ok(mut s) = backs.get_mut(c) {
-            let size = Some(Vec2::new(wide + 10.0, h + 7.0));
-            if s.custom_size != size {
-                s.custom_size = size;
-            }
-        }
+        .filter(|_| !open.is_open(WinKind::Diplomacy) && !open.is_open(WinKind::Offer))
+        .and_then(|v| hits.at(v).map(|h| h.tip.as_str()))
+        .filter(|t| !t.is_empty());
+    if let Some(t) = found {
+        let (title, body) = t.split_once(". ").unwrap_or((t, ""));
+        out.0 = Some(Tip::new(title, body));
     }
 }
