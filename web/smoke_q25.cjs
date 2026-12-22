@@ -18,7 +18,7 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
 const seen = [];
 const found = {};
 
-// Помощники одной вкладки: экран 1024×768 по центру окна 1280×900 (смещение 128, 66)
+// Помощники одной вкладки: экран 1024×768 — во всё окно
 function session(page, logs, out) {
   const has = (s, from = 0) => logs.slice(from).some((l) => l.includes(s));
   const waitLog = async (s, from = 0, secs = 240) => {
@@ -29,7 +29,7 @@ function session(page, logs, out) {
     }
     throw new Error(`нет «${s}» в консоли:\n` + logs.join('\n'));
   };
-  const off = { x: 128, y: 66 };
+  const off = { x: 0, y: 0 }; // окно 1024×768: панели пристыкованы к краям окна (4bab91c)
   const at = (x, y) => [off.x + x, off.y + y];
   const shot = (name) =>
     page.screenshot({ path: `${out}/${name}.png`, clip: { x: off.x, y: off.y, width: 1024, height: 768 } });
@@ -129,7 +129,7 @@ function session(page, logs, out) {
     executablePath: process.env.CHROME || undefined,
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
   const logs = [];
   page.on('console', (m) => logs.push(m.type() + ': ' + m.text()));
   page.on('pageerror', (e) => logs.push('pageerror: ' + e.message));
@@ -194,7 +194,7 @@ function session(page, logs, out) {
   await click(806, 621, 1500);
   await move(500, 420, 600);
   await shot('15_minimap_political_view');
-  await click(806, 621, 1500);
+  await click(967, 736, 1500); // «назад» панели фильтров: на полит-карте она стоит вместо миникарты
   await click(966, 621, 1500);
   await move(500, 420, 600);
   await shot('16_minimap_zoom');
@@ -263,24 +263,20 @@ function session(page, logs, out) {
   await page.waitForTimeout(1200);
   await cursorAt(420, 300, 'deploy');
   await shot('21_battle_deploy');
-  // свой отряд (осаждающие слева: поле x 200 + 90 × колонка, y 120 + 80 × ряд; экран y = поле + 64) → Space
-  for (const [x, y] of [[200, 184], [290, 184], [200, 264], [290, 264]]) {
-    await click(x, y, 500);
-    if ((await cursorAt(736, 352, 'assault', 500)) === 'assault') break;
-  }
+  // realtime-бой (Q28): камера к стене — ЛКМ по середине миникарты, все отряды — A; стена проходит посреди окна
   await key('Space', 900);
   await waitLog('бой Q16: бой начат', s1, 20);
-  // пауза (P): штурм идёт ~30 с, курсоры над стеной и врагом снимаются на стоящем поле
+  await click(909, 703, 900);
+  await key('KeyA', 400);
+  // пауза (P): курсоры над стеной и врагом снимаются на стоящем поле
   await key('KeyP', 600);
-  // ворота (стена x 712…760, ворота y 320…384) и стена
-  await cursorAt(736, 352, 'assault');
-  await shot('22_battle_gate_assault');
+  await shotCursor('22_battle_gate_assault', ['assault'], [512, 100, 512, 600], 16);
   // враг (защитники за стеной): меч, у стрелка или машины — стрелы
-  const enemy = await shotCursor('23_battle_enemy', ['sword', 'arrows'], [770, 80, 900, 330], 10);
-  // другой отряд — пока над врагом не встанет курсор другого рода (меч у пеших/конных, стрелы у стрелков)
+  const enemy = await shotCursor('23_battle_enemy', ['sword', 'arrows'], [600, 90, 940, 620], 24);
+  // один отряд значком (мечники, лучники) — пока над врагом не встанет курсор другого рода
   if (enemy) {
-    for (const [x, y] of [[200, 104], [290, 104], [200, 184], [290, 184], [200, 264], [290, 264], [200, 344]]) {
-      await click(x, y, 400);
+    for (const x of [400, 505, 540, 575, 610]) {
+      await click(x, 695, 400);
       const c = await cursorAt(enemy.x, enemy.y, enemy.c === 'sword' ? 'arrows' : 'sword', 700);
       if (c && c !== enemy.c && ['sword', 'arrows'].includes(c)) {
         await shot(`23b_battle_enemy_${c}`);
@@ -289,18 +285,24 @@ function session(page, logs, out) {
     }
   }
   // стена: целый участок — лестницы, разрушенный (пролом) — перелезть
-  await shotCursor('24_battle_wall_ladders', ['ladders'], [736, 84, 736, 630], 12);
-  // пролом: снять паузу до первого разрушенного участка, снова пауза — над проломом «перелезть»
+  await key('KeyA', 400);
+  await shotCursor('24_battle_wall_ladders', ['ladders'], [512, 84, 512, 630], 12);
+  // пролом: снять паузу до первого разрушенного участка (×10), снова пауза — над проломом «перелезть»
   const b0 = logs.length;
   await key('KeyP', 300);
-  for (let i = 0; i < 120 && !has('пролом в стене', b0) && !has('бой Q15: исход', b0); i++) await page.waitForTimeout(250);
+  await key('NumpadMultiply', 300);
+  for (let i = 0; i < 240 && !has('пролом в стене', s1) && !has('бой Q15: исход', b0); i++) await page.waitForTimeout(250);
+  await key('NumpadMultiply', 300);
   await key('KeyP', 600);
-  await shotCursor('24b_battle_breach_climb', ['climb'], [736, 84, 736, 630], 12);
+  for (const dy of [0, -14, 14, -28, 28]) {
+    await click(909, 703 + dy, 700);
+    if (await shotCursor('24b_battle_breach_climb', ['climb'], [512, 84, 512, 630], 12)) break;
+  }
 
   await page.close();
 
   // 9. вторая партия: Shift+S → вражеские деревни (грабёж), приказ «Атака» (Num5) над вражеской землёй — штурм
-  const p2 = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const p2 = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
   const logs2 = [];
   p2.on('console', (m) => logs2.push(m.type() + ': ' + m.text()));
   p2.on('pageerror', (e) => logs2.push('pageerror: ' + e.message));
@@ -322,7 +324,7 @@ function session(page, logs, out) {
 
   // 9b. третья партия: Space — столица выбрана, Esc — панель провинции закрыть; Shift+N — бунт в столице
   // (Q18), пауза P; Tab — армия короля выбрана: над армией бунтовщиков — стратегический sword (приказ Attack)
-  const p3 = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const p3 = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
   const logs3 = [];
   p3.on('console', (m) => logs3.push(m.type() + ': ' + m.text()));
   p3.on('pageerror', (e) => logs3.push('pageerror: ' + e.message));

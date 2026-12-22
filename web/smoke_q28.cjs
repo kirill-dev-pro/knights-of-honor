@@ -1,19 +1,22 @@
 // Смоук realtime-боя (Q28) в headless Chromium → кадры docs/smoke/q28/: кампания за Францию (как
 // web/smoke_q16.cjs), Shift+G — отладочный бой сразу в боевом виде: расстановка на карте-шаблоне, выбор
 // рамкой, протяжка ПКМ (место и сторона строя), Space — бой, приказ «бить» по отряду врага, схватка,
-// фильтры, камера по миникарте; затем Shift+S дважды — осада и штурм города со стеной. Запуск:
+// фильтры, камера по миникарте; Shift+S дважды — осада и штурм города со
+// стеной; Alt+Shift+G — переправа; Ctrl+Shift+G — лагерь. Каждый сценарий — своя страница. Запуск:
 //
 //   python3 web/serve.py 8128 web/dist &
 //   URL=http://127.0.0.1:8128/ PWCORE=… CHROME=… node web/smoke_q28.cjs docs/smoke/q28
 const { chromium } = require(process.env.PWCORE || 'playwright-core');
 
-(async () => {
-  const out = process.argv[2] || '.';
+const out = process.argv[2] || '.';
+const only = process.argv[3]; // field | siege | river | camp; без него — все
+
+async function run(scenario) {
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
   const logs = [];
   page.on('console', (m) => logs.push(m.type() + ': ' + m.text()));
   page.on('pageerror', (e) => logs.push('pageerror: ' + e.message));
@@ -33,8 +36,8 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await waitLog('армии: граф карты');
   await page.waitForTimeout(2500);
 
-  // экран 1024×768 по центру окна 1280×900: смещение (128, 66)
-  const off = { x: 128, y: 66 };
+  // окно ровно 1024×768: доски всех панелей совпадают с экраном
+  const off = { x: 0, y: 0 };
   const at = (x, y) => [off.x + x, off.y + y];
   const shot = (name) =>
     page.screenshot({ path: `${out}/${name}.png`, clip: { x: off.x, y: off.y, width: 1024, height: 768 } });
@@ -64,12 +67,14 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
     await page.waitForTimeout(500);
   };
   // Shift+клавиша с повторами: на медленном headless нажатие иногда не попадает в кадр Bevy
-  const shiftKey = async (k, s, from, tries = 5) => {
+  const shiftKey = async (k, s, from, tries = 5, mod = '') => {
     for (let a = 0; a < tries && !has(s, from); a++) {
       await page.keyboard.down('Shift');
+      if (mod) await page.keyboard.down(mod);
       await page.waitForTimeout(250);
       await page.keyboard.press(k);
       await page.waitForTimeout(250);
+      if (mod) await page.keyboard.up(mod);
       await page.keyboard.up('Shift');
       for (let i = 0; i < 16 && !has(s, from); i++) await page.waitForTimeout(250);
     }
@@ -91,56 +96,143 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   for (const i of (process.env.ROWS || '0,0,0').split(',').map(Number)) {
     await click(560 + 318, 300 + 80 + 26 * i, 700);
   }
+  await shot(`${scenario}_00_recruit`);
   await click(560 + 416, 540, 600);
 
-  // 1. Shift+G — бой в боевом виде: поле по карте-шаблону, расстановка
-  const b0 = logs.length;
-  await shiftKey('KeyG', 'бой Q28: поле', b0);
-  await waitLog('бой Q28: карта', b0, 60);
-  await page.waitForTimeout(3000);
-  await shot('01_deploy');
-  // 2. рамка по полю — свои отряды; протяжка ПКМ ставит строй лицом
-  await drag(60, 110, 960, 620, 'left', '02_band');
-  await shot('03_selected');
-  await drag(500, 330, 600, 330, 'right', '04_place_facing');
-  await page.waitForTimeout(600);
-  await shot('05_placed');
-  // 3. Space — бой; A — все, камера — на врага по миникарте, ПКМ по полю — вперёд
-  await key('Space', 700);
-  await waitLog('бой Q16: бой начат', b0, 20);
-  await key('KeyA', 300);
-  await click(909 + 40, 703, 900);
-  await shot('06_enemy_half');
-  await click(480, 330, 150, 'right');
-  await click(480, 330, 300, 'right');
-  await waitLog('бой Q28: приказ', b0, 20);
-  const fps = await page.evaluate(
-    () =>
-      new Promise((done) => {
-        let n = 0;
-        const t0 = performance.now();
-        const step = () => {
-          n += 1;
-          const dt = performance.now() - t0;
-          if (dt < 4000) requestAnimationFrame(step);
-          else done((n * 1000) / dt);
-        };
-        requestAnimationFrame(step);
-      }),
-  );
-  console.log(`кадров/с (SwiftShader): ${fps.toFixed(1)}`);
-  await shot('07_march');
-  const n = Number(process.env.MELEE || 10);
-  for (let i = 0; i < n; i++) {
-    await page.waitForTimeout(4000);
-    await shot(`08_battle_${String(i).padStart(2, '0')}`);
-    if (has('бой Q15: исход', b0)) break;
+
+  if (scenario === 'river' || scenario === 'camp') {
+    // Alt+Shift+G — переправа, Ctrl+Shift+G — лагерь: карта, середина поля, схватка
+    const b0 = logs.length;
+    await shiftKey('KeyG', 'бой Q28: поле', b0, 5, scenario === 'river' ? 'Alt' : 'Control');
+    await waitLog('бой Q28: карта', b0, 60);
+    await page.waitForTimeout(3000);
+    await shot(`${scenario}_01_deploy`);
+    await click(909, 703, 1200);
+    await shot(`${scenario}_02_middle`);
+    await click(909 + 40, 703, 1200);
+    await shot(`${scenario}_03_enemy`);
+    await key('Space', 700);
+    await waitLog('бой Q16: бой начат', b0, 20);
+    await key('KeyA', 300);
+    await click(909 + 40, 703, 400, 'right');
+    await click(909, 703, 400);
+    await key('NumpadMultiply', 200);
+    for (let i = 0; i < 6 && !has('бой Q15: исход', b0); i++) {
+      await page.waitForTimeout(2500);
+      await shot(`${scenario}_04_${i}`);
+    }
+  } else if (scenario === 'field') {
+    // 1. Shift+G — бой в боевом виде: поле по карте-шаблону, расстановка
+    const b0 = logs.length;
+    await shiftKey('KeyG', 'бой Q28: поле', b0);
+    await waitLog('бой Q28: карта', b0, 60);
+    await page.waitForTimeout(3000);
+    await shot('01_deploy');
+    // 2. рамка по полю — свои отряды; протяжка ПКМ ставит строй лицом
+    await drag(60, 110, 960, 620, 'left', '02_band');
+    await shot('03_selected');
+    await drag(500, 330, 600, 330, 'right', '04_place_facing');
+    await page.waitForTimeout(600);
+    await shot('05_placed');
+    // 3. Space — бой; A — все; ПКМ дважды по полю — бегом вперёд
+    await key('Space', 700);
+    await waitLog('бой Q16: бой начат', b0, 20);
+    await key('KeyA', 300);
+    const dbl = async (x, y, button = 'right') => {
+      await page.mouse.move(...at(x, y));
+      for (let i = 0; i < 2; i++) {
+        await page.mouse.down({ button });
+        await page.waitForTimeout(40);
+        await page.mouse.up({ button });
+        await page.waitForTimeout(90);
+      }
+    };
+    await dbl(960, 330);
+    await waitLog('бой Q28: приказ', b0, 20);
+    const fps = await page.evaluate(
+      () =>
+        new Promise((done) => {
+          let n = 0;
+          const t0 = performance.now();
+          const step = () => {
+            n += 1;
+            const dt = performance.now() - t0;
+            if (dt < 4000) requestAnimationFrame(step);
+            else done((n * 1000) / dt);
+          };
+          requestAnimationFrame(step);
+        }),
+    );
+    console.log(`кадров/с (SwiftShader): ${fps.toFixed(1)}`);
+    await shot('06_march');
+    // 4. камера по миникарте — на врага
+    await click(909 + 50, 703, 900);
+    await shot('07_enemy_half');
+    // 5. всем — навстречу по миникарте (ПКМ), Numpad * — ×10 на подход, камера за отрядом (значок дважды)
+    const follow = async () => {
+      await click(370, 700, 400);
+      await click(370, 700, 400);
+      await key('KeyA', 200);
+    };
+    await click(909 + 30, 703, 400, 'right');
+    await key('NumpadMultiply', 200);
+    const contact = async (from, secs) => {
+      for (let i = 0; i < secs * 4 && !has('бой Q28: контакт', from); i++) await page.waitForTimeout(250);
+      await key('NumpadMultiply', 200);
+    };
+    await contact(b0, 60);
+    for (let i = 0; i < Number(process.env.MELEE || 8) && !has('бой Q15: исход', b0); i++) {
+      await follow();
+      await key(['F9', 'F8', 'F6', 'F7', 'F5'][i % 5], 200);
+      await page.waitForTimeout(2000);
+      await shot(`08_battle_${i}`);
+    }
+    await key('NumpadMultiply', 200);
+    await waitLog('бой Q15: исход', b0, 240);
+    await key('NumpadMultiply', 200);
+    await page.waitForTimeout(1500);
+    await shot('09_outcome');
+    await click(272 + 240, 170 + 330 - 24, 1500); // «Хорошо»
+  } else {
+    // 1. Shift+S дважды — осада ближайшего чужого города и штурм; «Веду сам»
+    const s0 = logs.length;
+    await shiftKey('KeyS', 'осада Q17: осада', s0);
+    await page.waitForTimeout(1500);
+    const s1 = logs.length;
+    await shiftKey('KeyS', 'осада Q17: штурм', s1);
+    await waitLog('бой Q16: свиток', s1, 20);
+    await page.waitForTimeout(1000);
+    for (let i = 0; i < 4 && !has('бой Q16: боевой вид', s1); i++) await click(430, 488, 1200);
+    await waitLog('бой Q28: карта', s1, 60);
+    await page.waitForTimeout(3000);
+    await shot('11_siege_deploy');
+    // стена — посреди поля
+    await click(909, 703, 1500);
+    await shot('12_siege_wall');
+    await key('Space', 700);
+    await waitLog('бой Q16: бой начат', s1, 20);
+    await key('KeyA', 300);
+    await key('NumpadMultiply', 200);
+    for (let i = 0; i < 4; i++) {
+      await page.waitForTimeout(3000);
+      await shot(`13_siege_${i}`);
+    }
+    await click(909, 703, 400, 'right');
+    for (let i = 4; i < 10 && !has('бой Q15: исход', s1); i++) {
+      await page.waitForTimeout(3000);
+      await shot(`13_siege_${i}`);
+    }
   }
   if (process.env.SMOKE_LOGS) console.log(logs.join('\n'));
   const bad = logs.filter((l) => /pageerror|panicked|error:/.test(l));
   if (bad.length) console.log('ошибки консоли:\n' + bad.join('\n'));
   console.log(logs.filter((l) => /бой Q(1[56]|28)|осада Q17/.test(l)).join('\n'));
   await browser.close();
+  if (bad.length) throw new Error('в консоли есть ошибки');
+}
+
+(async () => {
+  for (const s of ['field', 'siege', 'river', 'camp']) if (!only || only === s) await run(s);
 })().catch((e) => {
   console.error(e);
   process.exit(1);

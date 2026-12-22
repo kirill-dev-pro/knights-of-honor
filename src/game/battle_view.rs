@@ -30,8 +30,8 @@ use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
 use super::assets::RawBytes;
-use super::battle_rt_view as rt_view;
 use super::atmosphere::{AtmoAssets, AtmoSettings, SPLASH_FPS, particle_motion, rect, rnd};
+use super::battle_rt_view as rt_view;
 use super::load::{GameData, Session};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::strat::{KingdomArt, StratWorld, anchor, atlas_sprite, sprite_image};
@@ -386,12 +386,16 @@ impl SceneHits {
 struct ViewArt {
     icons: Handle<Image>,
     icon: HashMap<String, usize>,
+    /// Значки боевого вида оригинала (`battle/icons.png`): 41×41, со строки `face_rows` — 31×31.
+    faces: Handle<Image>,
+    face: HashMap<String, usize>,
+    face_rows: usize,
     portraits: Handle<Image>,
     objects: Handle<Image>,
 }
 
 #[derive(Resource)]
-struct ViewArtPending(Handle<RawBytes>);
+struct ViewArtPending(Handle<RawBytes>, Handle<RawBytes>);
 
 pub struct BattleViewPlugin;
 
@@ -436,10 +440,16 @@ fn view_art(mut commands: Commands, assets: Res<AssetServer>) {
     commands.insert_resource(ViewArt {
         icons: nearest("ui/army/icons.png".into()),
         icon: HashMap::new(),
+        faces: nearest("battle/icons.png".into()),
+        face: HashMap::new(),
+        face_rows: 0,
         portraits: nearest("ui/court/portraits_large.png".into()),
         objects: nearest("strat/objects.png".into()),
     });
-    commands.insert_resource(ViewArtPending(assets.load("data/army_ui.json")));
+    commands.insert_resource(ViewArtPending(
+        assets.load("data/army_ui.json"),
+        assets.load("battle/icons.json"),
+    ));
 }
 
 /// Номера иконок отрядов из `data/army_ui.json` (как в `army_ui.rs`).
@@ -450,19 +460,25 @@ fn view_art_json(
     mut art: ResMut<ViewArt>,
 ) {
     let Some(pending) = pending else { return };
-    let Some(bytes) = raw.get(&pending.0) else {
+    let (Some(a), Some(b)) = (raw.get(&pending.0), raw.get(&pending.1)) else {
         return;
     };
-    let v: serde_json::Value = serde_json::from_slice(&bytes.0).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_slice(&a.0).unwrap_or_default();
+    let f: serde_json::Value = serde_json::from_slice(&b.0).unwrap_or_default();
     commands.remove_resource::<ViewArtPending>();
-    art.icon = v["icons"]
-        .as_object()
-        .map(|o| {
-            o.iter()
-                .filter_map(|(k, n)| Some((k.clone(), n.as_u64()? as usize)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let index = |v: &serde_json::Value| {
+        v["icons"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, n)| Some((k.clone(), n.as_u64()? as usize)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    art.icon = index(&v);
+    art.face = index(&f);
+    art.face_rows = f["rows"].as_u64().unwrap_or(0) as usize;
 }
 
 fn spawn_windows(mut commands: Commands) {
@@ -946,7 +962,8 @@ fn rebuild_lead(
 // отладочный бой в боевом виде
 // ---------------------------------------------------------------------------------------------
 
-/// Shift+G: мятежники у своей армии и бой сразу в боевом виде (как Shift+B для панели Q15).
+/// Shift+G: мятежники у своей армии и бой сразу в боевом виде (как Shift+B для панели Q15);
+/// с Alt — на переправе, с Ctrl — у лагеря мятежников.
 #[allow(clippy::too_many_arguments)]
 fn debug_scene(
     keys: Res<ButtonInput<KeyCode>>,
@@ -983,15 +1000,36 @@ fn debug_scene(
         famous: false,
         patron: None,
     };
-    let Some(r) = w.spawn_rebel_army(&tables, prov, 4, tag) else {
+    let Some(r) = w.spawn_rebel_army(&tables, prov, 6, tag) else {
         scene.msg = "Мятежники не встали (нет отрядов края).".into();
         return;
     };
     if let Some(x) = w.armies.armies.get_mut(&r) {
         x.pos = [pos[0] + 60 * crate::sim::army::MPX, pos[1]];
     }
+    // маршал с одной гвардией — в бою смотреть не на что: отладке выдаём по отряду каждого рода войск
+    if let Some(x) = w.armies.armies.get_mut(&id)
+        && x.squads.is_empty()
+    {
+        x.squads = ["swordsman", "spearman", "archer", "archer", "cavalry"]
+            .iter()
+            .filter_map(|u| tables.army.unit(u))
+            .map(|u| crate::sim::army::Squad::full(&tables.army, u))
+            .collect();
+        info!(
+            "бой Q16: отладка — королю выдано отрядов {}",
+            x.squads.len()
+        );
+    }
     w.combat.rules.live = true;
-    match w.request_battle(&tables, BattleKind::OpenField, prov, vec![id], vec![r]) {
+    let kind = if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) {
+        BattleKind::RiverCross
+    } else if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
+        BattleKind::CampAssault
+    } else {
+        BattleKind::OpenField
+    };
+    match w.request_battle(&tables, kind, prov, vec![id], vec![r]) {
         Ok(bid) => {
             info!("бой Q16: отладочный бой {bid} в боевом виде");
             w.battle_lead(bid, LeadChoice::Lead);
@@ -1154,7 +1192,8 @@ fn scene_input(
     mut press: Local<[Option<(Vec2, f32)>; 2]>,
     mut open: ResMut<OpenWindows>,
 ) {
-    let (Some(tables), Some(mut world), Some(v)) = (tables, world, pointer.at(Place::Center)) else {
+    let (Some(tables), Some(mut world), Some(v)) = (tables, world, pointer.at(Place::Center))
+    else {
         return;
     };
     let t = &tables.0;
@@ -1668,18 +1707,57 @@ struct HudSig {
     rt: Option<(u64, [i32; 3], Vec<(usize, i32, bool)>)>,
 }
 
-/// Иконка отряда: у гвардии маршала (`knight`) в `army_ui.json` нет своей — берём
-/// иконку `knight guard`.
+/// Иконка отряда: у гвардии маршала (`knight`, `knight guard`) в `army_ui.json` своей нет (там «?») —
+/// берём рыцарей, как на снимках оригинала (карточка «Рыцари»).
 fn icon_of<'a>(
     va: &'a ViewArt,
     t: &crate::sim::SimTables,
     unit: crate::sim::army::UnitId,
 ) -> Option<&'a usize> {
-    let id = t.army.def(unit).id.as_str();
-    va.icon.get(id).or_else(|| {
-        (id == "knight")
-            .then(|| va.icon.get("knight guard"))
-            .flatten()
+    va.icon.get(t.army.def(unit).id.as_str())
+}
+
+/// Ряд значков своих отрядов: до 8 — крупные с шагом 50, больше — мелкие 35×35 в два ряда, как в оригинале
+/// (`screenshots/ingame/141_battle_b3.png` и `09_battle-view_town-assault_deployment.png`).
+struct Faces {
+    big: bool,
+    cell: i32,
+    step: i32,
+    per_row: usize,
+}
+
+impl Faces {
+    fn of(n: usize) -> Self {
+        let big = n <= 8;
+        Faces {
+            big,
+            cell: if big { 41 } else { 31 },
+            step: if big { 50 } else { 35 },
+            per_row: if big { 8 } else { 12 },
+        }
+    }
+
+    fn at(&self, n: usize) -> (i32, i32) {
+        let (c, r) = (n % self.per_row, n / self.per_row);
+        (350 + c as i32 * self.step, 682 + r as i32 * 40)
+    }
+}
+
+/// Значок отряда боевого вида: `big` — 41×41, иначе 31×31.
+fn face(
+    va: &ViewArt,
+    t: &crate::sim::SimTables,
+    unit: crate::sim::army::UnitId,
+    big: bool,
+) -> Option<Sprite> {
+    let n = *va.face.get(t.army.def(unit).id.as_str())?;
+    let c = if big { 41.0 } else { 31.0 };
+    let row = n / 16 + if big { 0 } else { va.face_rows };
+    let p = Vec2::new((n % 16) as f32, row as f32) * 41.0;
+    Some(Sprite {
+        image: va.faces.clone(),
+        rect: Some(Rect::from_corners(p, p + c)),
+        ..default()
     })
 }
 
@@ -1799,7 +1877,11 @@ fn scene_hud(
     let rsel = sel.and_then(|i| rt?.squads.get(i));
     let rt_sig = rt.map(|rt| {
         (
-            if scene.phase == Phase::Fight { rt.now() / 1000 } else { 0 },
+            if scene.phase == Phase::Fight {
+                rt.now() / 1000
+            } else {
+                0
+            },
             rsel.map_or([0; 3], |s| [s.stamina / 10, s.arrows, s.status as i32]),
             own.iter()
                 .map(|&i| {
@@ -1994,7 +2076,14 @@ fn scene_hud(
     p.fill(EDGE, 4, 644, 202, 1);
     if let Some(x) = card {
         let name = super::battle_ui::fighter_label(&tables, x);
-        if let Some(&n) = icon_of(&va, &tables, x.unit) {
+        if let Some(sprite) = face(&va, &tables, x.unit, true) {
+            p.commands.spawn((
+                ChildOf(p.parent),
+                sprite,
+                Anchor::TOP_LEFT,
+                Transform::from_xyz(12.0, -654.0, 0.3),
+            ));
+        } else if let Some(&n) = icon_of(&va, &tables, x.unit) {
             p.commands.spawn((
                 ChildOf(p.parent),
                 Sprite {
@@ -2051,15 +2140,7 @@ fn scene_hud(
                 tables.battle.unit(x.unit).ranged,
             ),
         };
-        p.text(
-            line,
-            "arial_10",
-            SOFT,
-            10,
-            712,
-            190.0,
-            Align::Left,
-        );
+        p.text(line, "arial_10", SOFT, 10, 712, 190.0, Align::Left);
         let st = match x.state {
             FState::Fighting => "",
             FState::Fled => "бежит",
@@ -2143,15 +2224,7 @@ fn scene_hud(
             Some(rt) => format!("бой {}:{:02}", rt.now() / 60_000, rt.now() / 1000 % 60),
             None => format!("раунд {round}"),
         };
-        p.text(
-            line,
-            "mon_cor_14",
-            SOFT,
-            216,
-            690,
-            120.0,
-            Align::Left,
-        );
+        p.text(line, "mon_cor_14", SOFT, 216, 690, 120.0, Align::Left);
     }
     if rt.is_some() && scene.phase == Phase::Fight {
         p.button("Отступить", 216, 716, 120, 24, false, Act::Retreat);
@@ -2170,38 +2243,31 @@ fn scene_hud(
     }
     // realtime-бой: значки своих отрядов — кнопки выбора с полоской фильтра; миникарта — `battle_rt_view.rs`
     if let Some(rt) = rt {
-        for (n, &i) in own.iter().take(30).enumerate() {
+        let faces = Faces::of(own.len());
+        for (n, &i) in own.iter().take(faces.per_row * 2).enumerate() {
             let s = &rt.squads[i];
-            let (x0, y0) = (348 + (n % 15) as i32 * 30, 682 + (n / 15) as i32 * 43);
+            let (x0, y0) = faces.at(n);
+            let c = faces.cell;
             if scene.group.contains(&i) {
-                p.fill(GOLD, x0 - 1, y0 - 1, 28, 43);
+                p.fill(GOLD, x0 - 2, y0 - 2, c + 4, c + 7);
             }
-            match icon_of(&va, &tables, s.unit) {
-                Some(&ic) => {
+            match face(&va, &tables, s.unit, faces.big) {
+                Some(sprite) => {
                     p.commands.spawn((
                         ChildOf(p.parent),
-                        Sprite {
-                            image: va.icons.clone(),
-                            rect: Some(Rect::new(
-                                (ic % 16) as f32 * 44.0,
-                                (ic / 16) as f32 * 70.0,
-                                ((ic % 16) as f32 + 1.0) * 44.0,
-                                ((ic / 16) as f32 + 1.0) * 70.0,
-                            )),
-                            custom_size: Some(Vec2::new(26.0, 37.0)),
-                            ..default()
-                        },
+                        sprite,
                         Anchor::TOP_LEFT,
                         Transform::from_xyz(x0 as f32, -y0 as f32, 0.3),
                     ));
                 }
-                None => p.fill(BTN, x0, y0, 26, 37),
+                None => p.fill(BTN, x0, y0, c, c),
             }
             let (k, c) = rt_view::gauge(s, scene.filter, levels);
-            p.fill(Color::BLACK, x0, y0 + 37, 26, 4);
-            p.fill(c, x0, y0 + 38, (k * 26.0).ceil() as i32, 2);
+            let w = faces.cell;
+            p.fill(Color::BLACK, x0, y0 + w, w, 4);
+            p.fill(c, x0, y0 + w + 1, (k * w as f32).ceil() as i32, 2);
             p.hits.push(Hit {
-                rect: IRect::new(x0, y0, 28, 42),
+                rect: IRect::new(x0, y0, w, w + 4),
                 act: Act::Pick(i),
             });
         }

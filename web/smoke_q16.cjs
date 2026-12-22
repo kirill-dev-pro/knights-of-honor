@@ -96,14 +96,16 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await waitLog('бой Q16: боевой вид', b0, 20);
   await page.waitForTimeout(900);
   await shot('03_deploy');
-  // 4. выбор отряда ЛКМ и перетаскивание ПКМ: место и направление строя
-  await click(170, 120, 500);
-  await page.mouse.move(...at(170, 120));
+  // 4. выбор отряда значком в нижней панели и протяжка ПКМ: место и направление строя (realtime-бой Q28)
+  await click(370, 700, 500);
+  await page.mouse.move(...at(300, 200));
+  await page.waitForTimeout(200);
   await page.mouse.down({ button: 'right' });
   for (let i = 1; i <= 8; i++) {
-    await page.mouse.move(...at(170 + i * 20, 120 + i * 18));
-    await page.waitForTimeout(40);
+    await page.mouse.move(...at(300 + i * 20, 200 + i * 18));
+    await page.waitForTimeout(60);
   }
+  await page.waitForTimeout(300);
   await page.mouse.up({ button: 'right' });
   await page.waitForTimeout(900);
   await shot('04_formation_drag');
@@ -117,10 +119,15 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await key('F7', 500);
   await shot('07_filter_arrows');
   await key('F9', 500);
-  await page.waitForTimeout(1400);
+  // realtime-бой идёт минуты: Numpad * — ×10 до сшибки, камера за отрядом (значок дважды), кадр схватки
+  await key('NumpadMultiply', 200);
+  await waitLog('бой Q28: контакт', b0, 120);
+  await click(370, 700, 400);
+  await click(370, 700, 600);
   await shot('06_battle_melee');
   // 7. исход: табличка исхода Q15 поверх карты
-  await waitLog('бой Q15: исход', b0, 120);
+  await waitLog('бой Q15: исход', b0, 240);
+  await key('NumpadMultiply', 200);
   await page.waitForTimeout(900);
   await shot('08_outcome_plaque');
   await click(272 + 240, 170 + 330 - 24, 900); // «Хорошо»

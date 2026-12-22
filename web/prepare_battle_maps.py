@@ -11,6 +11,8 @@
   battle/ground.png|json    атлас текстур земли (ячейки разного размера; вода — 6 кадров)
   battle/objects.png|json   атлас объектов: деревья, кусты, камни, дома, палатки, стены: [x, y, w, h, ox, oy, пятно]
   battle/flags.png|flags_w  знамёна отрядов: полотнище и 31 узор (столбцы 40 px) × 15 кадров, _w — вес перекраски
+  battle/icons.png|json     значки отрядов боя (Units/Icons/battle_view, из PNG-зеркала art/full/png): 16 в ряд,
+                            верхняя половина листа — 41×41 (middle_size), нижняя — 31×31 (small_size)
 
 Формат textures.dt и terrain.dt (docs/BATTLE-RT.md «Карта»): поле — ромб в квадрате N×N блоков по 512 px,
 в строке r лежат 2·(min(r, N−1−r)+1) блоков по центру; блок — 17×17 вершин (клетка 32 px), края общие.
@@ -173,6 +175,31 @@ def flags():
         res.save(out('battle/%s.png' % name), optimize=True)
 
 
+def icons():
+    """Значки отрядов боевого вида: имя файла — имя отряда; у ополчения с оружием своих картинок нет."""
+    base = os.path.join(ROOT, 'art', 'full', 'png')
+    if not os.path.isdir(base):
+        base = os.path.join(SRC, 'art', 'full', 'png')
+    base = os.path.join(base, 'Images', 'Units', 'Icons', 'battle_view')
+    units = json.load(open(out('data/units.json'), encoding='utf-8'))['units']
+    index, names = {}, []
+    for u in (u['id'] for u in units):
+        name = 'militia' if u.startswith('militia_') else u
+        if any(os.path.isfile(os.path.join(base, 'middle_size', name + e)) for e in ('.rle.png', '.bmp.png')):
+            if name not in names:
+                names.append(name)
+            index[u] = names.index(name)
+    rows = (len(names) + 15) // 16
+    res = Image.new('RGBA', (16 * 41, rows * 82))
+    for i, name in enumerate(names):
+        for d, c, y0 in (('middle_size', 41, 0), ('small_size', 31, rows * 41)):
+            f = next(f for f in (os.path.join(base, d, name + e) for e in ('.rle.png', '.bmp.png')) if os.path.isfile(f))
+            res.paste(Image.open(f).convert('RGBA').crop((0, 0, c, c)), (i % 16 * 41, y0 + i // 16 * 41))
+    res.save(out('battle/icons.png'), optimize=True)
+    json.dump(dict(rows=rows, icons=index), open(out('battle/icons.json'), 'w'), separators=(',', ':'))
+    print('значков', len(names), res.size)
+
+
 def main():
     maps, drawn = [], []
     for name in sorted(os.listdir(TEMPLATES)):
@@ -287,6 +314,7 @@ def main():
               open(out('battle/objects.json'), 'w'), separators=(',', ':'))
     print('атлас объектов', atlas.size)
     flags()
+    icons()
     for s, res in per.items():
         json.dump([[num[o], x, y] for o, x, y in sorted(res, key=lambda r: (r[2], r[1])) if o in num],
                   open(out('battle/maps/%s.json' % s), 'w'), separators=(',', ':'))

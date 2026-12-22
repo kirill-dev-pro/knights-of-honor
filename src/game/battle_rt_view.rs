@@ -10,7 +10,7 @@
 //!   раскладывается по пулу сущностей: бойцы, снаряды, розетки выбора, вымпелы, полоски, стена, миникарта.
 //! * **Приказы** — `SimWorld::rt_order`: ЛКМ — отряд, рамка — несколько, Shift — добавить, двойной щелчок —
 //!   все такие же в окне, A — все; ПКМ — идти (дважды — бегом) или бить врага (дважды — натиск), протяжка
-//!   ПКМ — место и сторона строя; S — стой; остальное — клавиши и кнопки `battle_view.rs`.
+//!   ПКМ — место и сторона строя, ПКМ по миникарте — идти туда; S — стой; остальное — клавиши и кнопки `battle_view.rs`.
 //!
 //! Схема, источники и отступления — `docs/BATTLE-RT.md`.
 
@@ -48,6 +48,8 @@ const WIN_AT: Vec2 = Vec2::new(FIELD.x as f32, FIELD.y as f32);
 /// Миникарта — ромб 2:1 справа внизу (как в оригинале): середина и полуоси.
 pub const MINI: Vec2 = Vec2::new(909.0, 703.0);
 pub const MINI_R: Vec2 = Vec2::new(108.0, 54.0);
+/// ПКМ по миникарте не дальше этого от метки врага — приказ «бить».
+const MINI_SNAP: f32 = 8.0;
 /// Прокрутка: px/с и поле у края доски.
 const SCROLL: f32 = 900.0;
 const EDGE: f32 = 6.0;
@@ -276,7 +278,9 @@ fn tint_palette(hex: &str, ramp: &[[u8; 3]]) -> Vec<[u8; 3]> {
         .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap_or(0))
         .collect();
     let mut out: Vec<[u8; 3]> = b
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| {
             let w = c[3] as u32;
             if w == 0 || ramp.is_empty() {
@@ -353,9 +357,13 @@ pub struct RtView {
     /// Упавшие камни: место и время удара (`hit`).
     hits: Vec<(P, u64)>,
     shots_seen: u64,
+    /// Первая сшибка уже была (в журнал — раз).
+    contact: bool,
     /// Размер поля в px экрана.
     size: Vec2,
     diamond: bool,
+    /// Середины отрядов (по живым бойцам), px экрана от угла поля: вымпел, розетка, миникарта.
+    mids: Vec<Vec2>,
     /// Рамка выбора: начало и конец на доске.
     band: Option<(Vec2, Vec2)>,
 }
@@ -392,6 +400,20 @@ impl Plugin for BattleRtViewPlugin {
                     .before(super::battle_view::SceneDraw),
             );
     }
+}
+
+/// Середины отрядов: среднее место живых бойцов, у пустых — место отряда.
+fn middles(rt: &RtBattle, place: impl Fn(&Man) -> P) -> Vec<Vec2> {
+    let mut sum = vec![(Vec2::ZERO, 0.0f32); rt.squads.len()];
+    for m in rt.men.iter().filter(|m| m.alive()) {
+        let s = &mut sum[m.squad as usize];
+        s.0 += project(place(m));
+        s.1 += 1.0;
+    }
+    sum.iter()
+        .zip(&rt.squads)
+        .map(|(&(p, n), s)| if n > 0.0 { p / n } else { project(s.pos) })
+        .collect()
 }
 
 /// Идёт ли в сцене realtime-бой.
@@ -453,7 +475,7 @@ fn rt_enter(
     if let Some(root) = view.root.take() {
         commands.entity(root).despawn();
     }
-    for (_, s) in view.sheets.iter_mut() {
+    for s in view.sheets.values_mut() {
         for (_, h) in s.tint.drain() {
             images.remove(&h);
         }
@@ -466,6 +488,7 @@ fn rt_enter(
     view.marks.clear();
     view.hits.clear();
     view.placed = false;
+    view.contact = false;
     view.band = None;
     view.battle = bid;
     scene.group.clear();
@@ -864,7 +887,7 @@ struct Press {
 }
 
 /// Отряд под точкой доски: ближайший боец, иначе — вымпел.
-fn squad_at(rt: &RtBattle, cam: Vec2, v: Vec2) -> Option<usize> {
+fn squad_at(rt: &RtBattle, mids: &[Vec2], cam: Vec2, v: Vec2) -> Option<usize> {
     let p = v - WIN_AT + cam;
     let mut best: Option<(f32, usize)> = None;
     for m in rt.men.iter().filter(|m| m.alive()) {
@@ -879,8 +902,8 @@ fn squad_at(rt: &RtBattle, cam: Vec2, v: Vec2) -> Option<usize> {
         }
     }
     best.map(|b| b.1).or_else(|| {
-        rt.squads.iter().position(|s| {
-            let f = p - pennant_at(s);
+        rt.squads.iter().zip(mids).position(|(s, &c)| {
+            let f = p - pennant_at(s, c);
             s.alive > 0
                 && s.status.on_field()
                 && (0.0..22.0).contains(&f.x)
@@ -889,10 +912,10 @@ fn squad_at(rt: &RtBattle, cam: Vec2, v: Vec2) -> Option<usize> {
     })
 }
 
-/// Левый верхний угол полотнища вымпела, px экрана от угла поля.
-fn pennant_at(s: &RtSquad) -> Vec2 {
+/// Левый верхний угол полотнища вымпела отряда с серединой `c`, px экрана от угла поля.
+fn pennant_at(s: &RtSquad, c: Vec2) -> Vec2 {
     let up = if s.tower { DECK + 60.0 } else { 88.0 };
-    project(s.pos) - Vec2::new(9.0, up)
+    c - Vec2::new(9.0, up)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -980,7 +1003,9 @@ fn rt_input(
         scene.selected = scene.group.first().copied();
     }
     let in_field = FIELD.contains(v.x, v.y) && !hud.over(v);
-    let hover = in_field.then(|| squad_at(rt, scene.cam, v)).flatten();
+    let hover = in_field
+        .then(|| squad_at(rt, &view.mids, scene.cam, v))
+        .flatten();
     if scene.hover != hover {
         scene.hover = hover;
     }
@@ -1014,7 +1039,7 @@ fn rt_input(
             got.dedup();
             got
         } else {
-            let hit = squad_at(rt, scene.cam, v);
+            let hit = squad_at(rt, &view.mids, scene.cam, v);
             let double = hit.is_some()
                 && press
                     .click
@@ -1067,7 +1092,7 @@ fn rt_input(
             .is_some_and(|(at, p)| t - at < DOUBLE && (p - a).length() < 12.0);
         press.order = Some((t, a));
         let to = unproject(a - WIN_AT + scene.cam);
-        let foe = squad_at(rt, scene.cam, a)
+        let foe = squad_at(rt, &view.mids, scene.cam, a)
             .filter(|&i| me.is_some_and(|m| rt.squads[i].side != m) && rt.squads[i].targetable());
         if (v - a).length() >= SLOP {
             let face = unproject(v - a).unit();
@@ -1102,6 +1127,34 @@ fn rt_input(
                 }),
             ));
         }
+    }
+    // ПКМ по миникарте — туда, а у метки врага — бить его
+    if buttons.just_pressed(MouseButton::Right)
+        && let Some(u) = mini_hit(v)
+    {
+        let run = press.order.is_some_and(|(at, p)| t - at < DOUBLE && p == v);
+        press.order = Some((t, v));
+        let foe = (0..rt.squads.len())
+            .filter(|&i| me.is_some_and(|m| rt.squads[i].side != m) && rt.squads[i].targetable())
+            .map(|i| (i, (mini_at(view.mids[i] / view.size) - v).length()))
+            .filter(|&(_, d)| d <= MINI_SNAP)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let (order, at) = match foe {
+            Some((target, _)) => (RtOrder::Attack { target, run }, rt.squads[target].pos),
+            None => {
+                let to = unproject(u * view.size);
+                (
+                    RtOrder::Move {
+                        to,
+                        face: None,
+                        run,
+                    },
+                    to,
+                )
+            }
+        };
+        let attack = foe.is_some();
+        orders.push((order, Some(Mark { at, t, attack })));
     }
     if orders.is_empty() || scene.group.is_empty() {
         return;
@@ -1278,6 +1331,11 @@ fn rt_draw(
             m.pos
         }
     };
+    view.mids = middles(rt, place);
+    if !view.contact && rt.squads.iter().any(|s| s.contact_ms > 0) {
+        view.contact = true;
+        info!("бой Q28: контакт на {} с", rt.now() / 1000);
+    }
     let mut b = Batch::default();
     let od = art.object_defs.as_ref();
     let colors: Vec<(u8, u8, u8)> = rt
@@ -1420,7 +1478,7 @@ fn rt_draw(
             continue;
         }
         let picked = scene.group.contains(&i) || scene.selected == Some(i);
-        let c = project(s.pos) - cam;
+        let c = view.mids[i] - cam;
         if picked && let Some(r) = rose {
             b.cut(
                 &art.objects,
@@ -1434,7 +1492,7 @@ fn rt_draw(
                 },
             );
         }
-        let f = pennant_at(s) - cam;
+        let f = pennant_at(s, view.mids[i]) - cam;
         if let Some(img) = view.pennants.get(&colors[i]) {
             let row = ((anim_ms + i as u64 * 130) / FLAG_MS % FLAG_ROWS as u64) as i32;
             b.cut(
@@ -1534,10 +1592,7 @@ fn rt_draw(
         if s.alive == 0 || !s.status.on_field() {
             continue;
         }
-        let u = Vec2::new(
-            s.pos.x as f32 / rt.size.x as f32,
-            s.pos.y as f32 / rt.size.y as f32,
-        );
+        let u = view.mids[i] / view.size;
         let col = if scene.group.contains(&i) {
             PICKED
         } else if Some(s.side) == me {
@@ -1559,8 +1614,8 @@ fn rt_draw(
     if scene.figs.len() != rt.squads.len() {
         scene.figs.resize(rt.squads.len(), Fig::default());
     }
-    for (f, s) in scene.figs.iter_mut().zip(&rt.squads) {
-        f.pos = project(s.pos) - cam + WIN_AT;
+    for ((f, s), &c) in scene.figs.iter_mut().zip(&rt.squads).zip(&view.mids) {
+        f.pos = c - cam + WIN_AT;
         f.dir = crate::sim::battle_rt::dir8(s.face);
     }
 
@@ -1784,8 +1839,8 @@ mod tests {
             "угол квадрата вне ромба"
         );
         // ромб целиком на нижней панели
-        assert!(MINI.y - MINI_R.y >= 640.0 && MINI.y + MINI_R.y <= 768.0);
-        assert!(MINI.x + MINI_R.x <= 1024.0);
+        const { assert!(MINI.y - MINI_R.y >= 640.0 && MINI.y + MINI_R.y <= 768.0) };
+        const { assert!(MINI.x + MINI_R.x <= 1024.0) };
     }
 
     #[test]

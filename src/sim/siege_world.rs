@@ -807,8 +807,10 @@ impl SimWorld {
         }
         // армия: пехота, лучники и машины штурма
         let a = self.armies.armies.get_mut(&army).unwrap();
-        for id in ["swordsman", "swordsman", "spearman", "archer"] {
-            if a.squads.len() >= 6 {
+        for id in [
+            "swordsman", "swordsman", "spearman", "archer", "swordsman", "swordsman", "archer", "spearman",
+        ] {
+            if a.squads.len() >= 8 {
                 break;
             }
             if let Some(u) = at.unit(id) {

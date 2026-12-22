@@ -168,7 +168,8 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await key('Space', 700);
   await waitLog('бой Q16: бой начат', b, 20);
   await waitLog('ack_charge', b, 30);
-  // комментатор: бой идёт 15–20 с, реплика (заметка, порог потерь/морали, бегство) может прийти и к самому
+  await key('NumpadMultiply', 200); // realtime-бой Q28 идёт минуты: ×10
+  // комментатор: реплика (заметка, порог потерь/морали, бегство) может прийти и к самому
   // концу — ждём её или исхода боя, а после исхода ещё 20 с (реплика из очереди голосов доигрывает)
   for (let i = 0; i < 180 * 4 && !has('комментатор', b) && !has('бой Q15: исход', b); i++) {
     if (logs.some((l) => /pageerror|panicked/.test(l))) break;
@@ -178,7 +179,8 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await page.waitForTimeout(800);
   a = await note('бой, комментатор');
   await shot('07_battle_commentator');
-  await waitLog('бой Q15: исход', b, 180);
+  await waitLog('бой Q15: исход', b, 240);
+  await key('NumpadMultiply', 200);
   await page.waitForTimeout(900);
   await click(272 + 240, 170 + 330 - 24, 900); // «Хорошо»
   await waitLog('q24: музыка world', b, 30);

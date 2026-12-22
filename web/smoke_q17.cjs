@@ -122,11 +122,33 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await waitLog('бой Q16: бой начат', s1, 20);
   await page.waitForTimeout(1000);
   await shot('06_assault_fight');
+  // realtime-штурм (Q28) идёт минуты: Numpad * — ×10; ЛКМ по середине миникарты — камера к стене
+  await key('NumpadMultiply', 200);
   const hit = await waitAny(['пролом в стене', 'ворота выбиты'], s1, 180);
-  await page.waitForTimeout(300);
+  await click(909, 703, 600);
   await shot('07_breach');
+  // всем (A), кроме гвардии короля (Shift+щелчок по первому значку: падёт маршал — уйдёт армия), — бить: ПКМ по миникарте вдоль города; у метки врага это приказ «бить» (Q28), мимо меток —
+  // «идти», его тут же перекрывает следующий щелчок; найдя врага, отряды дерутся 8 с (×10)
+  for (let i = 0; i < 40 && !has('бой Q15: исход', s1); i++) {
+    await key('KeyA', 300);
+    await page.keyboard.down('Shift');
+    await page.waitForTimeout(200);
+    await click(362, 695, 200);
+    await page.keyboard.up('Shift');
+    await page.waitForTimeout(200);
+    const n = logs.length;
+    search: for (const dx of [0, 10, 20, 32]) {
+      for (const dy of [0, -12, 12, -24, 24, -36, 36]) {
+        await click(909 + dx, 703 + dy, 120, 'right');
+        if (has('приказ Attack', n) || has('бой Q15: исход', s1)) break search;
+      }
+    }
+    if (i === 2) await shot('07b_assault_inside');
+    await page.waitForTimeout(8000);
+  }
   // 7. исход: табличка исхода Q15 — «Город взят — взятие власти»
-  await waitLog('бой Q15: исход', s1, 240);
+  await waitLog('бой Q15: исход', s1, 60);
+  await key('NumpadMultiply', 200);
   await page.waitForTimeout(900);
   await shot('08_outcome_plaque');
   const s2 = logs.length;
