@@ -3,7 +3,8 @@
 //! Фигура армии — лист `Images/Units/Army/army_walk|idle` (8 сторон из 16, 73 × 73 px), перекрашенный
 //! по карте веса W в рампу `color1` государства; знамя — `Images/Flags/World` (поле `color1`,
 //! фигура `ornament` в `color2`). За маршалом — уменьшенные фигурки по числу отрядов (до 9, строем по
-//! три позади, по направлению похода). Лагеря наёмников — серые фигуры без знамени.
+//! три позади, по направлению похода). Лагеря наёмников — серые фигуры без знамени. Армия в море —
+//! корабль ([`super::ship`], Q30).
 //!
 //! Позиция — из ядра (мировые px × 1000 → страт-px), между шагами ядра (100 игровых мс) фигура
 //! догоняет её плавно. Направление — `heading` ядра.
@@ -19,9 +20,11 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::sprite::Anchor;
 
 use super::load::{GameData, Session};
 use super::map::{ClickTaken, MapCam};
+use super::ship::{self, ShipArt};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::strat::{
     FLAG_FPS, FrameAnim, KingdomArt, StratRoot, StratWorld, Z_DEPTH, Z_OBJECT, anchor, sprite_image,
@@ -45,6 +48,10 @@ const SNAP: f32 = 400.0;
 /// Рампа лагерей наёмников и мятежников (серая).
 const NEUTRAL_COLOR: u8 = 0;
 
+/// Знамя над всадником, чуть сзади; на корабле — над кормой.
+const BANNER_AT: Vec3 = Vec3::new(10.0, 14.0, -0.00001);
+const SHIP_BANNER_AT: Vec3 = Vec3::new(16.0, 24.0, -0.00001);
+
 /// Фигура армии ядра (или лагеря наёмников — `camp`).
 #[derive(Component)]
 pub struct Army {
@@ -55,7 +62,13 @@ pub struct Army {
     pub pos: Vec2,
     pub dir: u8,
     pub squads: usize,
+    /// Нарисована кораблём (Q30).
+    pub ship: bool,
 }
+
+/// Знамя над фигурой.
+#[derive(Component)]
+pub struct ArmyBanner;
 
 /// Фигурка отряда за маршалом.
 #[derive(Component)]
@@ -269,6 +282,8 @@ pub fn sync_armies(
     world: Option<Res<SimWorldRes>>,
     art: Option<ResMut<KingdomArt>>,
     mut images: ResMut<Assets<Image>>,
+    mut ships: ResMut<ShipArt>,
+    (assets, mut layouts): (Res<AssetServer>, ResMut<Assets<TextureAtlasLayout>>),
     root: Option<Single<Entity, With<StratRoot>>>,
     selected: Res<SelectedArmy>,
     mut figs: Query<(
@@ -276,9 +291,11 @@ pub fn sync_armies(
         &mut Army,
         &mut Transform,
         &mut Sprite,
+        &mut Anchor,
         Option<&Children>,
     )>,
     mut squad_figs: Query<(&SquadFig, &mut Transform, &mut Sprite, &mut Visibility), Without<Army>>,
+    mut banners: Query<&mut Transform, (With<ArmyBanner>, Without<Army>, Without<SquadFig>)>,
 ) {
     let (Some(data), Some(session), Some(strat), Some(world), Some(mut art), Some(root)) =
         (data, session, strat, world, art, root)
@@ -374,6 +391,7 @@ pub fn sync_armies(
                     pos: x.pos,
                     dir: 0,
                     squads: 0,
+                    ship: false,
                 },
                 Sprite::from_atlas_image(
                     image.clone(),
@@ -419,14 +437,14 @@ pub fn sync_armies(
                     fps: FLAG_FPS,
                     phase: k as f32 * 0.13,
                 },
-                // знамя над всадником, чуть сзади
-                Transform::from_xyz(10.0, 14.0, -0.00001),
+                ArmyBanner,
+                Transform::from_translation(BANNER_AT),
             ));
         }
     }
     // позиция, кадр, строй отрядов
     let t_now = time.elapsed_secs();
-    for (e, mut f, mut tf, mut sprite, children) in &mut figs {
+    for (e, mut f, mut tf, mut sprite, mut anch, children) in &mut figs {
         let Some(x) = want.iter().find(|x| x.id == f.id && x.camp == f.camp) else {
             continue;
         };
@@ -440,6 +458,33 @@ pub fn sync_armies(
             f.dir = dir;
         }
         f.squads = x.squads;
+        // вышла в море — корабль, высадилась — снова всадник (Q30)
+        let color = x
+            .kingdom
+            .and_then(|k| setup.kingdoms.get(k))
+            .map_or(NEUTRAL_COLOR, |k| k.color1);
+        let swap = if x.sea == f.ship {
+            None
+        } else if x.sea {
+            ships
+                .sheet(&assets, &mut images, &mut layouts, &art.ramps, color)
+                .map(|(i, l)| (i, l, anchor(ship::ORIGIN, [0, 0, ship::FRAME[0], ship::FRAME[1]])))
+        } else {
+            let image = art.armies.get(&x.kingdom.unwrap_or(usize::MAX)).cloned();
+            image
+                .zip(art.army_layout.clone())
+                .map(|(i, l)| (i, l, anchor(a.origin, [0, 0, a.frame[0], a.frame[1]])))
+        };
+        if let Some((image, layout, at)) = swap {
+            f.ship = x.sea;
+            *sprite = Sprite::from_atlas_image(image, TextureAtlas { layout, index: 0 });
+            *anch = at;
+            for c in children.iter().flat_map(|c| c.iter()) {
+                if let Ok(mut b) = banners.get_mut(c) {
+                    b.translation = if f.ship { SHIP_BANNER_AT } else { BANNER_AT };
+                }
+            }
+        }
         let (rows, fps, row0) = if x.walking {
             (a.walk_rows, WALK_FPS, 0)
         } else {
@@ -449,15 +494,18 @@ pub fn sync_armies(
         // (у Bevy нижние биты сущности не обязаны быть малыми, а паника здесь убивала
         // обновление Transform — фигурки замерали на месте)
         let frame = ((t_now * fps) as u32).wrapping_add(e.index().index()) % rows.max(1);
-        let index = ((row0 + frame) * a.dirs + f.dir as u32) as usize;
+        let index = if f.ship {
+            ship::frame(f.dir, x.walking, t_now, e.index().index())
+        } else {
+            ((row0 + frame) * a.dirs + f.dir as u32) as usize
+        };
         if let Some(atlas) = sprite.texture_atlas.as_mut() {
             atlas.index = index;
         }
         let sel = !f.camp && selected.0 == Some(f.id);
-        sprite.color = if x.battle {
+        // бой: корабль не красится — парус залило бы целиком, хватает значка и шкалы (Q30)
+        sprite.color = if x.battle && !f.ship {
             Color::srgb(1.35, 0.75, 0.7)
-        } else if x.sea {
-            Color::srgb(0.75, 0.85, 1.3)
         } else if sel {
             Color::srgb(1.25, 1.2, 1.0)
         } else if f.camp {
@@ -476,7 +524,7 @@ pub fn sync_armies(
             let Ok((sq, mut st, mut ss, mut vis)) = squad_figs.get_mut(c) else {
                 continue;
             };
-            if sq.0 >= x.squads {
+            if f.ship || sq.0 >= x.squads {
                 vis.set_if_neq(Visibility::Hidden);
                 continue;
             }

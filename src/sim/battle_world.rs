@@ -19,6 +19,7 @@ use super::battle::{
     LeadChoice, MoraleKind, Note, REPORTS_CAP, SideReport, Src, TimedMod, charge_pct, level_chance,
     other, side_index,
 };
+use super::battle_sea::SEA_ROUND_MS;
 use super::court::RoyalRole;
 use super::knights::KnightTables;
 use super::knights_skills::BattleContext;
@@ -121,7 +122,7 @@ impl SimWorld {
 
     /// Бой игрока ждёт ответа на свиток «Веду сам» / «Наблюдать»: свиток показывают
     /// (`Combat.lead_scroll`), в бою армия игрока, ответа (`Combat.lead`) нет, бой — не гонка
-    /// осады (свиток там не показывают, Q17). Пока ждёт,
+    /// осады (свиток там не показывают, Q17) и не морской бой (вести его нельзя, Q30). Пока ждёт,
     /// раунды стоят: иначе бой шёл бы, пока свиток висит, и «Веду сам» открывал бы бой с середины
     /// (тараны у ворот после `RAM_APPROACH`). Это же условие показывает свиток (`battle_view`).
     pub fn lead_pending(&self, bid: BattleId) -> bool {
@@ -130,6 +131,7 @@ impl SimWorld {
         };
         self.combat.lead_scroll
             && b.kind != BattleKind::Siege
+            && !b.kind.auto_only()
             && !self.combat.lead.contains_key(&bid)
             && b.attackers
                 .iter()
@@ -140,6 +142,9 @@ impl SimWorld {
     /// Ответ на свиток боя (отчёт 957): «Наблюдать» — авторасчёт на карте, «Веду сам» —
     /// боевой вид: раунды ждут [`fight_deploy`]. Выбор один на бой — вернуться нельзя.
     pub fn battle_lead(&mut self, bid: BattleId, lead: LeadChoice) {
+        // морской бой не ведут (Q30)
+        let sea = (self.armies.battles.get(&bid)).is_some_and(|b| b.kind.auto_only());
+        let lead = if sea { LeadChoice::Watch } else { lead };
         self.combat.lead.insert(bid, lead);
         if lead == LeadChoice::Lead
             && let Some(f) = self.combat.fights.get_mut(&bid)
@@ -246,10 +251,12 @@ impl SimWorld {
             return Vec::new();
         };
         let r = self.combat.rules.reinforce_radius * MPX;
+        // к морскому бою — только корабли, к наземному — только с суши (Q30)
+        let sea = b.kind == BattleKind::Sea;
         let mut v: Vec<(i64, ArmyId)> = self
             .armies
             .of_kingdom(k)
-            .filter(|a| a.in_battle().is_none() && a.men() > 0 && !a.at_sea)
+            .filter(|a| a.in_battle().is_none() && a.men() > 0 && a.at_sea == sea)
             .filter(|a| !self.combat.joining.iter().any(|j| j.0 == a.id))
             .map(|a| (dist_mpx(a.pos, b.pos), a.id))
             .filter(|&(d, _)| d <= r)
@@ -350,7 +357,11 @@ impl SimWorld {
             return self.retreat(t, army);
         };
         let now = self.armies.time_ms;
-        if self.combat.rules.retreat_pursuit {
+        if b.kind == BattleKind::Sea && self.combat.rules.retreat_pursuit {
+            // Q30: вдогонку — один такт морской формулы
+            let salt = 0x7f_0000 | f.round as u64;
+            self.sea_strikes(t, &b, &mut f, salt, Some(army));
+        } else if self.combat.rules.retreat_pursuit {
             let strikes: Vec<Strike> = self
                 .plan_strikes(t, &b, &f)
                 .into_iter()
@@ -967,7 +978,8 @@ impl SimWorld {
                 .any(|x| x.side == s && x.state == FState::Fighting && x.src.targetable())
         };
         let (att, def) = (fighting(Side::Attacker), fighting(Side::Defender));
-        let timeout = now >= f.started_ms + self.combat.rules.max_ms;
+        // у морского боя предела времени нет (Q30)
+        let timeout = b.kind != BattleKind::Sea && now >= f.started_ms + self.combat.rules.max_ms;
         let winner = match (att, def) {
             (true, true) if !timeout => None,
             (true, false) => Some(Side::Attacker),
@@ -983,10 +995,15 @@ impl SimWorld {
             self.fight_finish(t, bid, w);
             return;
         }
-        // 3. удары
-        let strikes = self.plan_strikes(t, &b, &f);
+        // 3. удары (на море — своя формула и такт, Q30: `battle_sea`)
         let salt = f.round as u64;
-        let fallen = self.resolve_strikes(t, &b, &mut f, &strikes, salt);
+        let (fallen, round_ms) = if b.kind == BattleKind::Sea {
+            (self.sea_strikes(t, &b, &mut f, salt, None), SEA_ROUND_MS)
+        } else {
+            let strikes = self.plan_strikes(t, &b, &f);
+            let fallen = self.resolve_strikes(t, &b, &mut f, &strikes, salt);
+            (fallen, self.combat.rules.round_ms)
+        };
         for ai in fallen {
             let fate = if rng.chance_pct(self.combat.rules.capture_pct) {
                 Fate::Captured
@@ -997,7 +1014,7 @@ impl SimWorld {
         }
         self.write_back(&b, &f);
         f.round += 1;
-        f.next_ms = now + self.combat.rules.round_ms;
+        f.next_ms = now + round_ms;
         self.combat.fights.insert(bid, f);
     }
 

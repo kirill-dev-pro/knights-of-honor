@@ -979,9 +979,14 @@ impl SimWorld {
             if !map.is_coastal(dest) {
                 return Err(ArmyError::NotCoastal);
             }
+            // к берегу — на рейд, к чужому кораблю — прямо к нему (Q30)
+            let pt = match target {
+                Target::Army(_) => end_pt,
+                _ => map.berth_of(dest).unwrap_or(end_pt),
+            };
             vec![Hop {
                 to: dest,
-                pt: end_pt,
+                pt,
                 link: LinkKind::Sea,
             }]
         } else {
@@ -1099,7 +1104,10 @@ impl SimWorld {
         if !port && !a.has_ship {
             return Err(ArmyError::NeedPort);
         }
+        // корабль встаёт на рейде (Q30)
+        let berth = self.army_map().berth_of(a.province);
         let a = self.armies.armies.get_mut(&army).unwrap();
+        a.pos = berth.unwrap_or(a.pos);
         a.at_sea = true;
         a.in_town = false;
         a.state = ArmyState::Idle;
@@ -1117,7 +1125,9 @@ impl SimWorld {
             return Err(ArmyError::Busy);
         }
         let p = a.province;
+        let camp = self.army_map().camp_of(p);
         let a = self.armies.armies.get_mut(&army).unwrap();
+        a.pos = camp.unwrap_or(a.pos);
         a.at_sea = false;
         a.state = ArmyState::Idle;
         self.events

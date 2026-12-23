@@ -38,6 +38,7 @@ pub mod polit_view;
 pub mod rebels;
 pub mod religion;
 pub mod screen;
+pub mod ship;
 pub mod siege_ui;
 pub mod sim;
 pub mod sound;
@@ -122,6 +123,7 @@ impl Plugin for KohPlugin {
             .insert_resource(screen::ScreenFit(Letterbox::fit(UVec2::new(1024, 768))))
             .init_resource::<ui::UiPointer>()
             .init_resource::<ui::OpenWindows>()
+            .init_resource::<ship::ShipArt>()
             .add_systems(PreUpdate, screen::track_cursor)
             .add_systems(
                 PostUpdate,
@@ -184,7 +186,7 @@ impl Plugin for KohPlugin {
                     strat::update_strat_layer,
                     strat::animate_frames,
                     strat::drift_clouds,
-                    (army::sync_armies, army::draw_path).chain(),
+                    (ship::debug_sea_battle, army::sync_armies, army::draw_path).chain(),
                 )
                     .after(map::hover_province),
             );

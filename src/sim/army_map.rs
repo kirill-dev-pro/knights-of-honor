@@ -42,6 +42,8 @@ pub struct ArmyMap {
     pub links: Vec<Vec<Link>>,
     /// Провинция у моря (есть береговые клетки): можно садиться на корабль и высаживаться.
     pub coastal: Vec<bool>,
+    /// Рейд прибрежной провинции: вода у берега, где стоят её корабли, мировые px × [`MPX`] (Q30).
+    pub berth: Vec<Option<[i64; 2]>>,
     pub terrain: Vec<Terrain>,
     /// Сетка путей: армии идут по земле к любой точке; `None` — только от замка к замку.
     pub nav: Option<super::army_nav::NavGrid>,
@@ -68,6 +70,7 @@ impl ArmyMap {
             camp,
             links,
             coastal: vec![false; n],
+            berth: vec![None; n],
             terrain: vec![Terrain::Plain; n],
             nav: None,
         }
@@ -79,6 +82,11 @@ impl ArmyMap {
 
     pub fn camp_of(&self, p: ProvinceId) -> Option<[i64; 2]> {
         self.camp.get(p as usize).copied().flatten()
+    }
+
+    /// Где стоят корабли провинции: рейд, а без него — точка стоянки армий.
+    pub fn berth_of(&self, p: ProvinceId) -> Option<[i64; 2]> {
+        (self.berth.get(p as usize).copied().flatten()).or_else(|| self.camp_of(p))
     }
 
     pub fn is_coastal(&self, p: ProvinceId) -> bool {

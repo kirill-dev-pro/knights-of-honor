@@ -274,7 +274,7 @@ pub fn start_strat_loading(mut commands: Commands, assets: Res<AssetServer>) {
     });
 }
 
-fn load_image(assets: &AssetServer, path: &str, cpu_only: bool) -> Handle<Image> {
+pub(super) fn load_image(assets: &AssetServer, path: &str, cpu_only: bool) -> Handle<Image> {
     let usage = if cpu_only {
         RenderAssetUsages::MAIN_WORLD
     } else {

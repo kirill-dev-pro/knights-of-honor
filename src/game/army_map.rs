@@ -22,7 +22,7 @@ use super::strat::StratWorld;
 use crate::data::politmap::ProvinceId;
 use crate::data::strat::StratDefs;
 use crate::data::worldmap::{CELL_PX, CELLS, WorldGrids};
-use crate::sim::army::Terrain;
+use crate::sim::army::{MPX, Terrain};
 use crate::sim::army_map::{ArmyMap, LinkKind};
 use crate::sim::army_nav::{BLOCKED, NAV_PX, NO_PROVINCE, NavGrid};
 use crate::view::strat::castle_world;
@@ -39,6 +39,10 @@ const ROCK_CELL_PCT: usize = 60;
 
 /// Радиус подошвы нарисованной горы, мировые px (спрайт ≈ 130 страт-px шириной).
 const PEAK_R: f32 = 60.0;
+
+/// Корабль на рейде: сколько клеток воды вокруг и как далеко от стоянки его ищут, клетки 16 px (Q30).
+const BERTH_CLEAR: i64 = 4;
+const BERTH_REACH: i64 = 300;
 
 /// Готовый граф (строится один раз на карту).
 #[derive(Resource, Clone)]
@@ -126,6 +130,14 @@ pub fn build(data: &GameData, pm: &Politmap, grids: &WorldGrids, defs: &StratDef
             }
         }
     }
+    for p in 0..n {
+        if map.coastal[p]
+            && let Some(camp) = map.camp[p]
+        {
+            map.berth[p] = berth(grids, camp.map(|v| v / MPX / CELL_PX as i64))
+                .map(|c| c.map(|v| (v * CELL_PX as i64 + CELL_PX as i64 / 2) * MPX));
+        }
+    }
     for (p, castle) in castles.iter().enumerate() {
         if let Some(c) = castle {
             map.terrain[p] = terrain_at(grids, &rock, *c);
@@ -133,6 +145,34 @@ pub fn build(data: &GameData, pm: &Politmap, grids: &WorldGrids, defs: &StratDef
     }
     map.nav = Some(nav_grid(grids, &rock, &peaks(defs)));
     map
+}
+
+/// Рейд провинции: ближайшая к стоянке клетка моря, вокруг которой на [`BERTH_CLEAR`] клеток — вода (Q30).
+fn berth(grids: &WorldGrids, camp: [i64; 2]) -> Option<[i64; 2]> {
+    let clear = |x: i64, y: i64| {
+        let k = BERTH_CLEAR;
+        (-k..=k).step_by(k as usize).all(|dy| {
+            (-k..=k)
+                .step_by(k as usize)
+                .all(|dx| grids.realms.is_sea(x + dx, y + dy))
+        })
+    };
+    let mut best: Option<(i64, [i64; 2])> = None;
+    for r in 0..BERTH_REACH {
+        // кольца растут, пока на них может найтись клетка ближе найденной
+        if best.is_some_and(|(d, _)| r * r > d) {
+            break;
+        }
+        for i in -r..=r {
+            for [dx, dy] in [[i, -r], [i, r], [-r, i], [r, i]] {
+                let (d, at) = (dx * dx + dy * dy, [camp[0] + dx, camp[1] + dy]);
+                if best.is_none_or(|(b, _)| d < b) && clear(at[0], at[1]) {
+                    best = Some((d, at));
+                }
+            }
+        }
+    }
+    best.map(|(_, at)| at)
 }
 
 /// Сетка путей: клетка 64 px = 4 × 4 клетки провинций, клетка `wrivers` той же стороны.
@@ -270,11 +310,12 @@ pub fn install_army_map(
             let count =
                 |k: LinkKind| map.links.iter().flatten().filter(|l| l.kind == k).count() / 2;
             info!(
-                "армии: граф карты — {} переходов, рек {}, гор {}, побережий {}, {:.0} мс",
+                "армии: граф карты — {} переходов, рек {}, гор {}, побережий {} (рейдов {}), {:.0} мс",
                 map.links.iter().map(Vec::len).sum::<usize>() / 2,
                 count(LinkKind::River),
                 count(LinkKind::Mountain),
                 map.coastal.iter().filter(|&&c| c).count(),
+                map.berth.iter().flatten().count(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
             commands.insert_resource(ArmyMapRes(map));
@@ -302,6 +343,32 @@ mod tests {
         rock.sort();
         // Gray Rock, yellow rock, snow1…6; «… rock grass» — трава с камнями, проходима
         assert_eq!(rock, vec![13, 17, 51, 52, 53, 54, 55, 56]);
+    }
+
+    /// Настоящая карта: рейд — открытая вода, клетки вокруг тоже.
+    #[test]
+    fn berths_lie_in_open_water() {
+        let read = |rel: &str| {
+            std::fs::read(format!("{}/web/assets/{rel}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        };
+        let files: Vec<Vec<u8>> = crate::data::worldmap::WORLD_FILES
+            .iter()
+            .map(|f| read(&format!("maps/world/{f}.dt")))
+            .collect();
+        let grids = WorldGrids::from_files(std::array::from_fn(|i| files[i].as_slice())).unwrap();
+        let provs: serde_json::Value =
+            serde_json::from_slice(&read("data/provinces.json")).unwrap();
+        let mut found = 0;
+        for p in provs["provinces"].as_array().unwrap() {
+            let camp = [0, 1].map(|i| p["castle_pt"][i].as_i64().unwrap() + 11 * i as i64);
+            if let Some([x, y]) = berth(&grids, camp) {
+                found += 1;
+                for (dx, dy) in [(0, 0), (-4, 0), (4, 0), (0, -4), (0, 4), (4, 4), (-4, -4)] {
+                    assert!(grids.realms.is_sea(x + dx, y + dy), "{} {x},{y}", p["id"]);
+                }
+            }
+        }
+        assert!(found >= 108, "рейдов {found}");
     }
 
     /// Настоящая карта: по сетке путей доходят от замка к соседнему замку.

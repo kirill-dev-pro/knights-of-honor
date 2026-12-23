@@ -28,6 +28,7 @@
 //!   сдача, судьбы маршалов, опыт отрядов, подкрепления и отступление (`docs/BATTLE.md`);
 //! * [`battle_rt`], [`battle_rt_world`] — realtime-бой Q28, который игрок ведёт сам: порт боевого движка
 //!   оригинала — бойцы, строй, столкновения, залпы, выносливость, отход и сдача, ИИ (`docs/BATTLE-RT.md`);
+//! * [`battle_sea`] — морской бой Q30: удары кораблей в авторасчёте (`docs/BATTLE-SEA.md`);
 //! * [`battle_nav`] — проходимость поля боя Q28: дома, кольцо стен города с проходами, поиск пути.
 //! * [`ai`], [`ai_eval`], [`ai_econ`], [`ai_military`] — ИИ королевств Q21: оценка провинций, экономический и
 //!   военный ходы по `difficulty.in2`, найм, стройка по `ai_build.in2`, армии и вторжения, война и мир
@@ -60,6 +61,7 @@ pub mod battle;
 pub mod battle_nav;
 pub mod battle_rt;
 pub mod battle_rt_world;
+pub mod battle_sea;
 pub mod battle_world;
 pub mod clock;
 pub mod court;
@@ -113,6 +115,8 @@ mod ai_tests;
 mod army_tests;
 #[cfg(test)]
 mod battle_rt_tests;
+#[cfg(test)]
+mod battle_sea_tests;
 #[cfg(test)]
 mod battle_tests;
 #[cfg(test)]

@@ -51,6 +51,9 @@ const RESULT_CLOSE: IRect = IRect::new(RESULT.x + RESULT.w - 28, RESULT.y + 4, 2
 const ROWS: usize = 11;
 const ROW_H: i32 = 17;
 const COL_W: i32 = 284;
+/// Ширина `sea.bmp` и высота шапки, которую он закрывает (до строк отрядов).
+const SEA_BACK_W: f32 = 638.0;
+const SEA_BACK_H: f32 = 72.0;
 /// Сколько живёт весть, с реального времени.
 const NEWS_SECS: f32 = 14.0;
 const NEWS_MAX: usize = 5;
@@ -377,6 +380,8 @@ struct Paint<'a, 'w, 's> {
     parent: Entity,
     origin: (i32, i32),
     hits: Vec<Hit>,
+    /// Заливок уже положено: каждая следующая — чуть ближе, иначе порядок слоёв случайный.
+    fills: u32,
 }
 
 impl Paint<'_, '_, '_> {
@@ -388,8 +393,9 @@ impl Paint<'_, '_, '_> {
             ChildOf(self.parent),
             Sprite::from_color(color, Vec2::new(w as f32, h as f32)),
             Anchor::TOP_LEFT,
-            Transform::from_xyz(x as f32, -y as f32, 0.2),
+            Transform::from_xyz(x as f32, -y as f32, 0.2 + self.fills as f32 * 1e-4),
         ));
+        self.fills += 1;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -411,6 +417,24 @@ impl Paint<'_, '_, '_> {
                 .shadow(Color::BLACK)
                 .width(width),
             Transform::from_xyz(x as f32, -y as f32, 0.5),
+        ));
+    }
+
+    /// Фон шапки морского боя: два корабля борт о борт, `World battle/backs/sea.bmp` (638×93) — по центру,
+    /// без нижних рядов, приглушён под текст (Q30).
+    fn sea_back(&mut self, assets: &AssetServer) {
+        let size = Vec2::new(BATTLE.w as f32, SEA_BACK_H);
+        let left = (SEA_BACK_W - size.x) / 2.0;
+        self.commands.spawn((
+            ChildOf(self.parent),
+            Sprite {
+                image: assets.load("ui/battle/sea.png"),
+                rect: Some(Rect::new(left, 0.0, left + size.x, size.y)),
+                color: Color::srgb(0.6, 0.6, 0.6),
+                ..default()
+            },
+            Anchor::TOP_LEFT,
+            Transform::from_xyz(0.0, 0.0, 0.1),
         ));
     }
 
@@ -481,7 +505,9 @@ fn debug_battle(
     mut cam: ResMut<MapCam>,
 ) {
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if !(shift && keys.just_pressed(KeyCode::KeyB)) {
+    // Alt+Shift+B — морской бой (`ship::debug_sea_battle`)
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    if !(shift && !alt && keys.just_pressed(KeyCode::KeyB)) {
         return;
     }
     let (Some(tables), Some(mut world)) = (tables, world) else {
@@ -561,13 +587,14 @@ fn follow_battles(
     let w = &world.0;
     let now = time.elapsed_secs();
     // выбранная армия в бою — панель боя (раз на бой: закрытую сам не открываю);
-    // свиток «I'll Lead» отвечает первым, панель — только для «Наблюдать» (Q16)
+    // свиток «I'll Lead» отвечает первым, панель — только для «Наблюдать» (Q16); у морского боя свитка нет
     if let Some(bid) = selected
         .0
         .and_then(|id| w.armies.get(id))
         .and_then(|a| a.in_battle())
         && *auto_opened != Some(bid)
-        && w.combat.lead.get(&bid) == Some(&LeadChoice::Watch)
+        && (w.combat.lead.get(&bid) == Some(&LeadChoice::Watch)
+            || w.armies.battles.get(&bid).is_some_and(|b| b.kind.auto_only()))
     {
         *auto_opened = Some(bid);
         view.battle = Some(bid);
@@ -831,6 +858,7 @@ fn rebuild_panel(
     news: Res<BattleNews>,
     open: Res<OpenWindows>,
     view: Res<BattleView>,
+    assets: Res<AssetServer>,
     content: Option<Single<Entity, With<PanelContent>>>,
     mut hits: ResMut<BattleHits>,
     mut last: Local<Option<PanelSig>>,
@@ -875,7 +903,11 @@ fn rebuild_panel(
         parent: root,
         origin: (BATTLE.x, BATTLE.y),
         hits: Vec::new(),
+        fills: 0,
     };
+    if b.kind == BattleKind::Sea {
+        p.sea_back(&assets);
+    }
     let secs = w.armies.time_ms.saturating_sub(b.started_ms) / 1000;
     p.text(
         format!("{} — {}", kind_ru(b.kind), province_name(&data, b.province)),
@@ -1187,6 +1219,7 @@ fn rebuild_result(
         parent: root,
         origin: (RESULT.x, RESULT.y),
         hits: Vec::new(),
+        fills: 0,
     };
     let win = title.starts_with("Победа");
     p.text(
