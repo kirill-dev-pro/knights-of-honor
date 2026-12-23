@@ -4,6 +4,9 @@
 //!
 //! Сетку строит Bevy-слой (`game::army_map`) из тех же `.dt`, что и граф; без неё (маленькие тесты)
 //! армии ходят по графу «замок → замок».
+//!
+//! Такая же сетка есть у моря (`ArmyMap::water`, Q32): вода — [`NO_PROVINCE`], суша — [`BLOCKED`], клетка
+//! с берегом помечена как река, поэтому корабли держатся открытой воды и заходят в неё только в проливах.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -23,6 +26,9 @@ const RIVER_COST: u32 = 4;
 /// Как далеко (в клетках) искать проходимую клетку, если точка стоит на скале или у воды.
 const SNAP_CELLS: i64 = 12;
 
+/// Сколько ближайших к рейду клеток земли проверить, ища причал: дальше — островки и скалы у берега.
+const SHORE_TRIES: usize = 40;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NavGrid {
     pub side: usize,
@@ -33,6 +39,18 @@ pub struct NavGrid {
 }
 
 type Cell = (i64, i64);
+
+/// Восемь соседей клетки: сперва прямые.
+const AROUND: [Cell; 8] = [
+    (1, 0),
+    (-1, 0),
+    (0, 1),
+    (0, -1),
+    (1, 1),
+    (1, -1),
+    (-1, 1),
+    (-1, -1),
+];
 
 impl NavGrid {
     fn idx(&self, (x, y): Cell) -> Option<usize> {
@@ -135,6 +153,49 @@ impl NavGrid {
         Some(self.hops(&self.straighten(&pts, &open), start, dest))
     }
 
+    /// Земля провинции `p` ближе всего к точке моря `at`, до которой можно дойти от `from` (Q32).
+    pub fn shore(&self, p: ProvinceId, at: [i64; 2], from: [i64; 2]) -> Option<[i64; 2]> {
+        let n = self.side as i64;
+        let mut cells: Vec<(i64, [i64; 2])> = (self.prov.iter().enumerate())
+            .filter(|x| ProvinceId::from(*x.1) == p)
+            .map(|(i, _)| Self::center((i as i64 % n, i as i64 / n)))
+            .map(|c| (dist_mpx(c, at), c))
+            .collect();
+        cells.sort_unstable();
+        (cells.into_iter().take(SHORE_TRIES))
+            .map(|x| x.1)
+            .find(|&c| self.path(from, p, c, p, false, &|_| true).is_some())
+    }
+
+    /// Путь корабля (Q32): точки поворота от `from` до `to` по воде, без начальной. `None` — воды рядом нет
+    /// или моря не соединяются.
+    pub fn sail(&self, from: [i64; 2], to: [i64; 2]) -> Option<Vec<[i64; 2]>> {
+        let open = |c: Cell| self.code(c) != BLOCKED;
+        let s = self.snap(Self::cell_of(from), &open)?;
+        let g = self.snap(Self::cell_of(to), &open)?;
+        let mut pts: Vec<[i64; 2]> = (self.astar(s, g, &open)?.iter())
+            .map(|&c| Self::center(c))
+            .collect();
+        pts[0] = from;
+        if pts.len() > 1 {
+            pts.pop();
+        }
+        pts.push(to);
+        let mut out = self.straighten(&pts, &open);
+        out.remove(0);
+        Some(out)
+    }
+
+    /// Длина пути по воде, мировые px.
+    pub fn sail_px(&self, from: [i64; 2], to: [i64; 2]) -> Option<i64> {
+        let open = |c: Cell| self.code(c) != BLOCKED;
+        let s = self.snap(Self::cell_of(from), &open)?;
+        let g = self.snap(Self::cell_of(to), &open)?;
+        let way = self.astar(s, g, &open)?;
+        let mpx = |w: &[Cell]| dist_mpx(Self::center(w[0]), Self::center(w[1]));
+        Some(way.windows(2).map(mpx).sum::<i64>() / MPX)
+    }
+
     fn astar(&self, s: Cell, g: Cell, open: &dyn Fn(Cell) -> bool) -> Option<Vec<Cell>> {
         let (si, gi) = (self.idx(s)?, self.idx(g)?);
         let n = self.side as i64;
@@ -156,16 +217,7 @@ impl NavGrid {
                 break;
             }
             let c = cell(i);
-            for (dx, dy) in [
-                (1, 0),
-                (-1, 0),
-                (0, 1),
-                (0, -1),
-                (1, 1),
-                (1, -1),
-                (-1, 1),
-                (-1, -1),
-            ] {
+            for (dx, dy) in AROUND {
                 let q = (c.0 + dx, c.1 + dy);
                 if !open(q) {
                     continue;
@@ -334,5 +386,51 @@ mod tests {
         let g = grid(&["111", "11#", "11#"]);
         let p = g.path(at(0, 0), 1, at(2, 2), 1, false, &|_| true).unwrap();
         assert_eq!(p.last().unwrap().pt, at(1, 2));
+    }
+
+    /// Море (Q32): `.` — вода, `#` — суша, `~` — вода у берега.
+    fn water(rows: &[&str]) -> NavGrid {
+        let cells = || rows.iter().flat_map(|r| r.chars());
+        NavGrid {
+            side: rows.len(),
+            prov: cells()
+                .map(|c| if c == '#' { BLOCKED } else { NO_PROVINCE })
+                .collect(),
+            river: cells().map(|c| c == '~').collect(),
+        }
+    }
+
+    #[test]
+    fn ship_sails_round_the_cape() {
+        let g = water(&["..#..", "..#..", "..#..", ".....", "....."]);
+        let p = g.sail(at(0, 0), at(4, 0)).unwrap();
+        assert_eq!(p.last(), Some(&at(4, 0)));
+        assert!(p.len() > 1);
+        let mut a = at(0, 0);
+        for &b in &p {
+            for q in NavGrid::samples(a, b) {
+                assert_ne!(g.code(NavGrid::cell_of(q)), BLOCKED, "{p:?}");
+            }
+            a = b;
+        }
+        // 3 вниз, 4 вбок, 3 вверх: диагональ не режет угол мыса
+        assert_eq!(g.sail_px(at(0, 0), at(1, 0)), Some(64));
+        assert_eq!(g.sail_px(at(0, 0), at(0, 0)), Some(0));
+        let d = g.sail_px(at(0, 0), at(4, 0)).unwrap();
+        assert!((8 * 64..10 * 64).contains(&d), "{d}");
+    }
+
+    #[test]
+    fn separate_seas_have_no_way() {
+        let g = water(&[".#.", ".#.", ".#."]);
+        assert!(g.sail(at(0, 0), at(2, 0)).is_none());
+        assert_eq!(g.sail_px(at(0, 0), at(2, 0)), None);
+    }
+
+    #[test]
+    fn open_water_is_one_straight_leg() {
+        let g = water(&["....", "....", "....", "...."]);
+        let to = [at(3, 2)[0] + 777, at(3, 2)[1]];
+        assert_eq!(g.sail(at(0, 0), to).unwrap(), [to]);
     }
 }

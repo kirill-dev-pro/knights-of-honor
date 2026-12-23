@@ -4,6 +4,7 @@
 use crate::data::politmap::ProvinceId;
 
 use super::ai::{AiDifficulty, ai_build};
+use super::army_map::REL_SEA;
 use super::army_world::RecruitInto;
 use super::court::{hire_cost, wage_for};
 use super::diplomacy::{DiplTables, Gift, PeaceTerms, Personality, Proposal, Trait};
@@ -376,7 +377,8 @@ impl SimWorld {
     // война и мир
     // -----------------------------------------------------------------------------------------
 
-    /// Лучшая чужая провинция у наших границ для войны (`AI_WAR_GOAL`): по [`SimWorld::realm_value`];
+    /// Лучшая чужая провинция у наших границ для войны (`AI_WAR_GOAL`): по [`SimWorld::realm_value`], за
+    /// коротким морем (Q32) — в долю [`SimWorld::realm_attraction`];
     /// хозяин — не союзник, не родня, не вассал/сюзерен, без «долгого мира»; честный (Честь ≥ 50) не рвёт
     /// пакт.
     pub fn ai_war_target(&self, t: &SimTables, k: usize) -> Option<(ProvinceId, usize, i64)> {
@@ -385,7 +387,12 @@ impl SimWorld {
         let mut seen = Vec::new();
         let mut best: Option<(i64, ProvinceId, usize)> = None;
         for &mine in &self.kingdoms[k].provinces {
-            for q in self.ai_adjacent(mine) {
+            let map = self.army_map();
+            let seas = map.seas.get(mine as usize).into_iter().flatten();
+            let by_sea = seas
+                .map(|l| l.to)
+                .filter(|&q| map.relation(mine, q) == REL_SEA);
+            for q in self.ai_adjacent(mine).into_iter().chain(by_sea) {
                 if seen.contains(&q) {
                     continue;
                 }
@@ -404,7 +411,10 @@ impl SimWorld {
                 {
                     continue;
                 }
-                let v = self.realm_value(t, k, q).total();
+                let mut v = self.realm_value(t, k, q).total();
+                if map.link(mine, q).is_none() && !map.is_empty() {
+                    v = v * self.realm_attraction(k, b, q) / 100;
+                }
                 if best.is_none_or(|(bv, bp, _)| v > bv || (v == bv && q < bp)) {
                     best = Some((v, q, b));
                 }

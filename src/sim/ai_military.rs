@@ -22,7 +22,7 @@ use super::army::{
     ARMY_SQUADS, Army, ArmyId, ArmyState, BattleId, BattleKind, MPX, Order, Side, Squad, Target,
     UnitId,
 };
-use super::army_map::{LinkKind, dist_mpx};
+use super::army_map::{REL_LAND, REL_LAND2, REL_SEA, REL_SEA_FAR, REL_SEA2, dist_mpx};
 use super::army_world::RecruitInto;
 use super::court::Task;
 use super::rng::SimRng;
@@ -78,15 +78,16 @@ impl SimWorld {
         }
         self.ai_raise_armies(t, k, now);
         let ids: Vec<ArmyId> = self.armies.of_kingdom(k).map(|a| a.id).collect();
-        self.ai.kingdoms[k]
-            .missions
-            .retain(|(a, _)| ids.contains(a));
+        let kd = &mut self.ai.kingdoms[k];
+        kd.missions.retain(|(a, _)| ids.contains(a));
+        kd.trips.retain(|(a, _)| ids.contains(a));
         for id in ids {
             // бегущая армия приказов не слушает, пока не добежит (Q32)
             if (self.armies.get(id)).is_none_or(|a| a.in_battle().is_some() || a.is_fleeing()) {
                 continue;
             }
             self.ai_assign_mission(t, d, k, id, rng);
+            self.ai_continue_trip(t, k, id);
             if let Some(act) = self.ai_marshal_choice(t, d, k, id, now, rng) {
                 self.ai_do(t, d, k, id, act, now);
             }
@@ -169,13 +170,6 @@ impl SimWorld {
             .map(|(_, p)| p)
     }
 
-    /// Число переходов по суше от `from` до `to` (проходимость — для державы `k`).
-    fn ai_hops(&self, k: usize, from: ProvinceId, to: ProvinceId) -> Option<usize> {
-        let map = self.army_map();
-        let pass = |p: ProvinceId| self.passable(Some(k), p);
-        map.land_path(from, to, &pass).map(|v| v.len())
-    }
-
     /// Армий всех ИИ во вторжении против игрока.
     pub fn ai_invasions_vs_player(&self) -> usize {
         let Some(p) = self.player else { return 0 };
@@ -187,34 +181,24 @@ impl SimWorld {
             .count()
     }
 
-    /// Как провинция `p` граничит с державой `k` (`x:66ee40`, матрица `x:66b4e0`/`66b710`; ИЛИ по всем
-    /// провинциям державы): 1 — по суше, 2 — морем, 4 — через одну по суше, 8 — через одну морем.
+    /// Как провинция `p` граничит с державой `k` (`x:66ee40`): ИЛИ [`ArmyMap::relation`] по всем её провинциям.
+    ///
+    /// [`ArmyMap::relation`]: super::army_map::ArmyMap::relation
     fn realm_relation(&self, k: usize, p: ProvinceId) -> u8 {
         let map = self.army_map();
-        let links = |p: ProvinceId| map.links.get(p as usize).into_iter().flatten();
-        let bit = |kind: LinkKind| if kind == LinkKind::Sea { 2u8 } else { 1 };
-        let ours = |q: ProvinceId| self.province(q).and_then(|x| x.owner) == Some(k);
-        let mut r = 0;
-        for a in links(p) {
-            if ours(a.to) {
-                r |= bit(a.kind);
-            }
-            for b in links(a.to) {
-                if ours(b.to) {
-                    r |= if bit(a.kind) & bit(b.kind) & 1 != 0 {
-                        4
-                    } else {
-                        8
-                    };
-                }
-            }
-        }
-        r
+        (self.kingdoms[k].provinces.iter()).fold(0, |r, &q| r | map.relation(p, q))
+    }
+
+    /// Дотягивается ли держава `k` до `e` (`x:7047e0`): хоть одна пара провинций граничит по суше или морем,
+    /// напрямую или через одну.
+    fn war_reach(&self, k: usize, e: usize) -> bool {
+        (self.kingdoms[e].provinces.iter()).any(|&p| self.realm_relation(k, p) != 0)
     }
 
     /// Насколько держава `k` хочет провинцию `p` врага `e` (`x:7048c0`), 0…100: есть с врагом общая
     /// сухопутная граница — только приграничные (100), заморские соседние (30); нет — заморские соседние
-    /// (10, а если и через одну по суше — 100) и через одну (10). Меньше 2 — замок не штурмуют и не
+    /// (10, а если и через одну по суше — 100) и через одну (10); ни того, ни другого — через одну морем, а
+    /// за неимением и таких — дальние заморские (100). Меньше 2 — замок не штурмуют и не
     /// осаждают: завоеватель берёт провинции по кромке, а не вглубь.
     pub fn realm_attraction(&self, k: usize, e: usize, p: ProvinceId) -> i64 {
         let whole = self.kingdoms[e]
@@ -223,27 +207,29 @@ impl SimWorld {
             .fold(0, |r, &q| r | self.realm_relation(k, q));
         let r = self.realm_relation(k, p);
         let has = |b: u8| r & b != 0;
-        if whole & 1 != 0 {
+        if whole & REL_LAND != 0 {
             match () {
-                _ if has(1) => 100,
-                _ if has(2) => 30,
-                _ => has(4) as i64,
+                _ if has(REL_LAND) => 100,
+                _ if has(REL_SEA) => 30,
+                _ => has(REL_LAND2) as i64,
             }
-        } else if whole & 6 != 0 {
+        } else if whole & (REL_SEA | REL_LAND2) != 0 {
             match () {
-                _ if has(2) => 10 + 90 * has(4) as i64,
-                _ if has(4) => 10,
-                _ => has(8) as i64,
+                _ if has(REL_SEA) => 10 + 90 * has(REL_LAND2) as i64,
+                _ if has(REL_LAND2) => 10,
+                _ => has(REL_SEA2) as i64,
             }
+        } else if whole & REL_SEA2 != 0 {
+            100 * has(REL_SEA2) as i64
         } else {
-            100 * has(8) as i64
+            100 * has(REL_SEA_FAR) as i64
         }
     }
 
     /// Цель вторжения для армии (`x:706e80`): случайная с весом провинция врага. Армия уже на земле врага —
-    /// из соседних провинций той же державы, иначе из всех достижимых по суше, вес `ценность ×
-    /// притягательность / (1 + переходы)` ([`Self::realm_attraction`]); цель войны × 3, где уже дерётся третий — вдвое меньше. Враг — только сосед
-    /// (`x:7047e0`), на каждого — не больше [`AI_INVADERS_PER_ENEMY`] армий; против игрока — ещё и предел
+    /// из соседних (и заморских) провинций той же державы, иначе из всех достижимых по суше и морю (Q32), вес
+    /// `ценность × притягательность / (1 + цена дороги)` ([`Self::realm_attraction`]); цель войны × 3, где уже
+    /// дерётся третий — вдвое меньше. Враг — только тот, до кого дотягиваемся ([`Self::war_reach`]), на каждого — не больше [`AI_INVADERS_PER_ENEMY`] армий; против игрока — ещё и предел
     /// `invade_levels` на всех ИИ.
     pub fn ai_invasion_target(
         &self,
@@ -254,7 +240,6 @@ impl SimWorld {
         rng: &mut SimRng,
     ) -> Option<(usize, ProvinceId)> {
         let a = self.armies.get(army)?;
-        let near = self.neighbours(k);
         let missions = &self.ai.kingdoms.get(k)?.missions;
         let sent = |e: usize| {
             missions
@@ -266,7 +251,7 @@ impl SimWorld {
         };
         let mut enemies = self.enemies_of(k);
         enemies.retain(|&e| {
-            near.contains(&e)
+            self.war_reach(k, e)
                 && sent(e) < AI_INVADERS_PER_ENEMY
                 && (Some(e) != self.player
                     || self.ai_invasions_vs_player()
@@ -274,7 +259,14 @@ impl SimWorld {
         });
         let goal = self.ai.kingdoms[k].war_goal;
         let here = self.province(a.province).and_then(|p| p.owner);
-        let around = self.ai_adjacent(a.province);
+        let here = here.filter(|_| !a.at_sea);
+        let mut around = self.ai_adjacent(a.province);
+        let seas = self.army_map().seas.get(a.province as usize);
+        around.extend(seas.into_iter().flatten().map(|l| l.to));
+        if enemies.is_empty() {
+            return None;
+        }
+        let routes = self.ai_army_routes(t, k, army)?;
         let mut opts: Vec<(u64, (usize, ProvinceId))> = Vec::new();
         // сперва — соседние провинции державы, на чьей земле стоим, потом — любые
         for step in [true, false] {
@@ -283,7 +275,7 @@ impl SimWorld {
                     if step && !(here == Some(e) && (p == a.province || around.contains(&p))) {
                         continue;
                     }
-                    let Some(hops) = self.ai_hops(k, a.province, p) else {
+                    let Some(hops) = routes.cost(p) else {
                         continue;
                     };
                     let want = self.realm_attraction(k, e, p);
@@ -449,11 +441,13 @@ impl SimWorld {
         let Some(a) = self.armies.get(id) else {
             return opts;
         };
-        if a.at_sea || a.in_battle().is_some() {
+        if a.in_battle().is_some() {
             return opts;
         }
+        // на корабле — только бой, дорога и уход от врага: лагеря, набора, грабежа и осад нет (`x:55a110`)
+        let ashore = !a.at_sea;
         let here = a.province;
-        let own_here = self.province(here).and_then(|p| p.owner) == Some(k);
+        let own_here = ashore && self.province(here).and_then(|p| p.owner) == Some(k);
         let power = army_power(t, a).max(1);
         let max_food = t.army.c.max_food.max(1);
         let food_pct = a.food() * 100 / max_food;
@@ -463,13 +457,16 @@ impl SimWorld {
         let squads = a.squads.len();
         let level = Self::ai_order_level(a, now);
         let invading = matches!(mission, Mission::Invade { .. });
-        let abroad = self.hostile_province(Some(k), None, here);
+        let abroad = ashore && self.hostile_province(Some(k), None, here);
         let friend = |o: Option<usize>| o.is_some_and(|o| o == k || self.allied(k, o));
 
         // подкрепление боёв в этой провинции
         let r = d.reinforce_radius * MPX;
         for b in self.armies.battles.values() {
-            if b.province != here || dist_mpx(b.pos, a.pos) > r {
+            if b.province != here
+                || (b.kind == BattleKind::Sea) == ashore
+                || dist_mpx(b.pos, a.pos) > r
+            {
                 continue;
             }
             let side = if friend(b.attacker_kingdom) {
@@ -555,10 +552,12 @@ impl SimWorld {
         }
 
         // враги рядом (`x:7083c0`: 300 px; армия обороны — по всей своей провинции)
-        let guards = matches!(mission, Mission::Defend(p) | Mission::Rebels(p) if p == here);
+        let guards =
+            ashore && matches!(mission, Mission::Defend(p) | Mission::Rebels(p) if p == here);
         let mut strongest = 0;
         for b in self.armies.armies.values() {
-            if level > 3 || b.id == id || b.at_sea || b.in_battle().is_some() || b.in_town {
+            if level > 3 || b.id == id || b.at_sea == ashore || b.in_battle().is_some() || b.in_town
+            {
                 continue;
             }
             // бегущего игрока не догнать, от кого недавно ушли — не ищем боя (`x:705140`, Q32)
@@ -629,6 +628,7 @@ impl SimWorld {
         // лагерь и укрепиться: не голодной армии хотя бы из двух отрядов; на ходу — только на земле врага
         // и через раз
         if level <= 1
+            && ashore
             && !low
             && !a.in_town
             && squads > 1
@@ -684,7 +684,7 @@ impl SimWorld {
 
         // миссия: оборона, бунтовщики, домой
         match mission {
-            Mission::Defend(p) | Mission::Rebels(p) if p != here => {
+            Mission::Defend(p) | Mission::Rebels(p) if p != here || !ashore => {
                 opts.push((d.primary_target_weight, MarshalAct::GoTo(p)));
             }
             Mission::Recruit | Mission::Recall if !own_here => {
@@ -697,7 +697,7 @@ impl SimWorld {
                     opts.push((w, MarshalAct::GoTo(home)));
                 }
             }
-            Mission::Invade { target, .. } if target != here => {
+            Mission::Invade { target, .. } if target != here || !ashore => {
                 opts.push((d.enter_realm_weight, MarshalAct::GoTo(target)));
             }
             _ => {}
@@ -800,11 +800,9 @@ impl SimWorld {
             .filter_map(|&p| map.camp_of(p).map(|c| (dist_mpx(a.pos, c), p)))
             .collect();
         provs.sort_unstable();
-        provs
-            .into_iter()
-            .take(4)
-            .map(|(_, p)| p)
-            .find(|&p| p != a.province && !self.ai_recruit_picks(t, d, k, id, p, 1).is_empty())
+        provs.into_iter().take(4).map(|(_, p)| p).find(|&p| {
+            (a.at_sea || p != a.province) && !self.ai_recruit_picks(t, d, k, id, p, 1).is_empty()
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -817,11 +815,17 @@ impl SimWorld {
         act: MarshalAct,
         now: u64,
     ) {
+        let trip = self.ai_trip(k, id);
+        // всё, кроме дороги, поездку прерывает
+        if !matches!(act, MarshalAct::Retreat(_) | MarshalAct::GoTo(_)) {
+            self.ai_set_trip(k, id, None);
+        }
         let Some(a) = self.armies.get(id) else { return };
         let target = a.target;
         let marching = a.is_marching();
         let same = |x: Target| marching && target == Some(x);
         let own = |p: ProvinceId| self.province(p).and_then(|x| x.owner) == Some(k);
+        let ashore = !a.at_sea;
         let res = match act {
             MarshalAct::Reinforce(b, side) => {
                 self.ai.stats.reinforcements += 1;
@@ -859,7 +863,8 @@ impl SimWorld {
             }
             MarshalAct::Retreat(p) | MarshalAct::GoTo(p) => {
                 if same(Target::Province(p))
-                    || (!marching && a.province == p && (a.in_town || !own(p)))
+                    || marching && trip == Some(p)
+                    || (!marching && ashore && a.province == p && (a.in_town || !own(p)))
                 {
                     return;
                 }
@@ -867,7 +872,7 @@ impl SimWorld {
                 if a.food() * 100 / t.army.c.max_food.max(1) < d.army_low_food_treshold {
                     self.ai.stats.food_trips += 1;
                 }
-                self.order_army(t, id, Order::March, Some(Target::Province(p)))
+                self.ai_go(t, k, id, p)
             }
             MarshalAct::Recruit => {
                 let here = a.province;

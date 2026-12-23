@@ -16,9 +16,13 @@ use super::rng::{SimRng, Stream};
 use super::tables::{Advantage, BuildingId, Faith, GoodId, Profession, SimTables};
 use super::town::POP_SCALE;
 use super::world::{SimEvent, SimWorld};
+use super::zones::ZoneKind;
 use crate::data::politmap::ProvinceId;
 use crate::data::world::WorldData;
 use std::sync::Arc;
+
+/// Не дальше этого от причала, мировые px, — уже на нём (Q32).
+const QUAY_PX: i64 = 100;
 
 /// Почему действие с армией не выполнено.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +155,8 @@ impl SimWorld {
     // -----------------------------------------------------------------------------------------
 
     /// Поставить граф карты (Bevy-слой; после загрузки сохранения — снова).
-    pub fn set_army_map(&mut self, map: ArmyMap) {
+    pub fn set_army_map(&mut self, mut map: ArmyMap) {
+        map.finish();
         self.army_map = MapRef(Arc::new(map));
         // армиям без позиции — точку стоянки
         let map = self.army_map.0.clone();
@@ -943,7 +948,7 @@ impl SimWorld {
     }
 
     /// Поход к цели: путь по суше (скалы, море — в обход; для ИИ чужая земля — только на войне);
-    /// на море — напрямую к побережью.
+    /// на море — по воде к рейду или вражескому кораблю (Q32).
     pub fn march(&mut self, _t: &SimTables, army: ArmyId, target: Target) -> Result<(), ArmyError> {
         let a = self.army_ready(army)?;
         let (owner, rebel) = (a.owner, a.rebel);
@@ -960,6 +965,7 @@ impl SimWorld {
                 }
                 (b.province, Some(b.pos))
             }
+            Target::Quay(p) => (p, map.quay_of(p)),
             Target::Camp(c) => {
                 let c = self.armies.camp(c).ok_or(ArmyError::NoArmy)?;
                 (c.province, Some(c.pos))
@@ -990,13 +996,20 @@ impl SimWorld {
                 Target::Army(_) => end_pt,
                 _ => map.berth_of(dest).unwrap_or(end_pt),
             };
-            vec![Hop {
-                to: dest,
-                pt,
-                link: LinkKind::Sea,
-            }]
+            let way = match &map.water {
+                Some(w) => w.sail(a.pos, pt).ok_or(ArmyError::NoPath)?,
+                None => vec![pt],
+            };
+            let last = way.len() - 1;
+            (way.into_iter().enumerate())
+                .map(|(i, pt)| Hop {
+                    to: if i == last { dest } else { a.province },
+                    pt,
+                    link: LinkKind::Sea,
+                })
+                .collect()
         } else {
-            self.land_hops(a, dest, end_pt, matches!(target, Target::Point(..)))?
+            self.land_hops(a, dest, end_pt, matches!(target, Target::Point(..) | Target::Quay(_)))?
         };
         let a = self.armies.armies.get_mut(&army).unwrap();
         a.path = hops;
@@ -1093,7 +1106,21 @@ impl SimWorld {
         Ok(())
     }
 
-    /// На корабль (O): у своего города с портом или на свой корабль (Admiral).
+    /// Есть ли в провинции где сесть на корабль армии державы `k` (подсказка `army_board_d`: «в любой
+    /// гавани или прибрежной деревне»): обжитая прибрежная деревня — чья угодно (`x:55e900`), порт — в своём
+    /// городе.
+    pub fn has_harbour(&self, t: &SimTables, k: Option<usize>, p: ProvinceId) -> bool {
+        self.army_map().is_coastal(p)
+            && self.province(p).is_some_and(|x| {
+                (x.zones.iter()).any(|z| z.kind == ZoneKind::Harbor && !z.is_ruined())
+                    || k.is_some()
+                        && x.owner == k
+                        && PORTS.iter().any(|b| x.town.has_id(t, b))
+            })
+    }
+
+    /// На корабль (O): где есть пристань ([`Self::has_harbour`]) или на свой корабль (Admiral). Армия идёт к
+    /// причалу провинции и садится там (`a_board.s`, Q32).
     pub fn board_ship(&mut self, t: &SimTables, army: ArmyId) -> Result<(), ArmyError> {
         let a = self.army_ready(army)?;
         if a.at_sea {
@@ -1105,24 +1132,46 @@ impl SimWorld {
         if !self.army_map().is_coastal(a.province) {
             return Err(ArmyError::NotCoastal);
         }
-        let port = self.province(a.province).is_some_and(|p| {
-            p.owner.is_some() && p.owner == a.owner && PORTS.iter().any(|b| p.town.has_id(t, b))
-        });
-        if !port && !a.has_ship {
+        if !a.has_ship && !self.has_harbour(t, a.owner, a.province) {
             return Err(ArmyError::NeedPort);
         }
-        // корабль встаёт на рейде (Q30)
+        let (p, pos) = (a.province, a.pos);
+        let quay = self.army_map().quay.get(p as usize).copied().flatten();
+        if quay.is_some_and(|q| dist_mpx(q, pos) > QUAY_PX * MPX) {
+            return self.march(t, army, Target::Quay(p));
+        }
+        self.embark(army);
+        Ok(())
+    }
+
+    /// Корабль стоит на рейде своей провинции.
+    pub(super) fn at_berth(&self, army: ArmyId) -> bool {
+        self.armies.get(army).is_some_and(|a| {
+            let berth = self.army_map().berth_of(a.province);
+            a.at_sea && berth.is_none_or(|b| dist_mpx(b, a.pos) <= 2 * QUAY_PX * MPX)
+        })
+    }
+
+    /// Армия на корабле: он встаёт на рейде провинции (Q30).
+    fn embark(&mut self, army: ArmyId) {
+        let Some(a) = self.armies.get(army) else {
+            return;
+        };
         let berth = self.army_map().berth_of(a.province);
         let a = self.armies.armies.get_mut(&army).unwrap();
         a.pos = berth.unwrap_or(a.pos);
         a.at_sea = true;
         a.in_town = false;
         a.state = ArmyState::Idle;
+        a.target = None;
+        if a.owner.is_some() && a.owner != self.player {
+            self.ai.stats.boardings += 1;
+        }
         self.events.push(ev(ArmyEvent::Embarked { army }));
-        Ok(())
     }
 
-    /// Высадка (N) в прибрежной провинции, где стоит корабль.
+    /// Высадка (N): с рейда — на причал провинции, посреди пути — на ближайший берег (Q32), а в открытом море
+    /// негде.
     pub fn land_army(&mut self, army: ArmyId) -> Result<(), ArmyError> {
         let a = self.army_ready(army)?;
         if !a.at_sea {
@@ -1131,10 +1180,17 @@ impl SimWorld {
         if a.is_marching() {
             return Err(ArmyError::Busy);
         }
-        let p = a.province;
-        let camp = self.army_map().camp_of(p);
+        let map = self.army_map();
+        let (mut p, mut to) = (a.province, map.quay_of(a.province));
+        if let Some(nav) = &map.nav
+            && !self.at_berth(army)
+        {
+            let (q, pt) = nav.nearest_land(a.pos).ok_or(ArmyError::NotCoastal)?;
+            (p, to) = (q.unwrap_or(p), Some(pt));
+        }
         let a = self.armies.armies.get_mut(&army).unwrap();
-        a.pos = camp.unwrap_or(a.pos);
+        a.pos = to.unwrap_or(a.pos);
+        a.province = p;
         a.at_sea = false;
         a.state = ArmyState::Idle;
         self.events
@@ -1896,6 +1952,16 @@ impl SimWorld {
                 let d = defenders_at(self, p, false);
                 if let Ok(b) = self.request_battle(t, BattleKind::Plunder, p, vec![id], d) {
                     self.armies.battles.get_mut(&b).unwrap().zone = Some(z);
+                }
+            }
+            Target::Quay(p) => {
+                if let Some(a) = self.armies.armies.get_mut(&id) {
+                    a.target = None;
+                }
+                // деревню могли разорить, пока шли
+                let ship = self.armies.get(id).is_some_and(|a| a.has_ship);
+                if ship || self.has_harbour(t, owner, p) {
+                    self.embark(id);
                 }
             }
             // свой город — войти (`a_deploy.s`)

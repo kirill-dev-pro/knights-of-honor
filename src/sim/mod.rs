@@ -55,6 +55,7 @@ pub mod ai_battle;
 pub mod ai_econ;
 pub mod ai_eval;
 pub mod ai_military;
+pub mod ai_sea;
 pub mod army;
 pub mod army_map;
 pub mod army_nav;
@@ -113,6 +114,8 @@ pub use world::{ActionError, SimEvent, SimWorld};
 
 #[cfg(test)]
 mod ai_battle_tests;
+#[cfg(test)]
+mod ai_sea_tests;
 #[cfg(test)]
 mod ai_tests;
 #[cfg(test)]

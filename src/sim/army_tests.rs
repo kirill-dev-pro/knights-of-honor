@@ -778,6 +778,10 @@ fn fortify_needs_tactics_ship_needs_admiral_or_port() {
         w.order_army(t, a, Order::BuildShip, None),
         Err(ArmyError::NeedAdmiral)
     );
+    // ни прибрежной деревни, ни порта
+    w.provinces[cap as usize - 1]
+        .zones
+        .retain(|z| z.kind != super::zones::ZoneKind::Harbor);
     w.provinces[cap as usize - 1].town.built.retain(|&b| {
         !["docks", "harbour", "admiralty"]
             .iter()

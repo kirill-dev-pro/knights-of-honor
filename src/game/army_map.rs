@@ -10,6 +10,7 @@
 //!     (тайлы 17…52; thin 1…16 — броды) — переход `River`, враг на том берегу даёт бой на переправе;
 //! * сетка путей (`ArmyMap::nav`, клетка 64 px): вода (≥ половины клетки) скалы и пики (`obj_wmount*`) непроходимы, большие
 //!   реки — переправа, остальное — провинция клетки; по ней армия идёт к любой точке карты;
+//! * море (Q32): такая же сетка для кораблей (`ArmyMap::water`) и морские соседки провинций (`ArmyMap::seas`);
 //! * побережье — провинция, у которой есть клетка `wshores` (клетка 64 px) в пределах соседних 16-px
 //!   клеток суши;
 //! * местность провинции (для типа боя) — по текстурам и деревьям в квадрате 41 × 41 клетки у замка.
@@ -111,6 +112,23 @@ pub fn build(data: &GameData, pm: &Politmap, grids: &WorldGrids, defs: &StratDef
             }
         }
     }
+    let px: Vec<_> = castles
+        .iter()
+        .map(|c| c.map(|v| [v.x as i64, v.y as i64]))
+        .collect();
+    add_sea(&mut map, grids, &px);
+    for (p, castle) in castles.iter().enumerate() {
+        if let Some(c) = castle {
+            map.terrain[p] = terrain_at(grids, &rock, *c);
+        }
+    }
+    map.nav = Some(nav_grid(grids, &rock, &peaks(defs)));
+    map.find_quays();
+    map
+}
+
+/// Побережья, рейды, сетка моря и морские соседки; `castles` — замки, мировые px.
+pub(crate) fn add_sea(map: &mut ArmyMap, grids: &WorldGrids, castles: &[Option<[i64; 2]>]) {
     // побережье: клетки берега (64 px) → провинции суши под ними и рядом
     let side = grids.shores.side;
     for sy in 0..side {
@@ -130,7 +148,7 @@ pub fn build(data: &GameData, pm: &Politmap, grids: &WorldGrids, defs: &StratDef
             }
         }
     }
-    for p in 0..n {
+    for p in 0..map.camp.len() {
         if map.coastal[p]
             && let Some(camp) = map.camp[p]
         {
@@ -138,24 +156,40 @@ pub fn build(data: &GameData, pm: &Politmap, grids: &WorldGrids, defs: &StratDef
                 .map(|c| c.map(|v| (v * CELL_PX as i64 + CELL_PX as i64 / 2) * MPX));
         }
     }
-    for (p, castle) in castles.iter().enumerate() {
-        if let Some(c) = castle {
-            map.terrain[p] = terrain_at(grids, &rock, *c);
+    map.water = Some(water_grid(grids));
+    // вода у берега каждой провинции
+    let mut shores = vec![Vec::new(); map.camp.len()];
+    let half = CELL_PX as i64 / 2;
+    for y in 0..CELLS as i64 {
+        for x in 0..CELLS as i64 {
+            if !grids.realms.is_sea(x, y) {
+                continue;
+            }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if let Some(p) = grids.realms.province(x + dx, y + dy)
+                    && let Some(s) = shores.get_mut(p as usize)
+                {
+                    s.push([x, y].map(|v| v * CELL_PX as i64 + half));
+                }
+            }
         }
     }
-    map.nav = Some(nav_grid(grids, &rock, &peaks(defs)));
-    map
+    map.link_seas(castles, &shores);
 }
 
 /// Рейд провинции: ближайшая к стоянке клетка моря, вокруг которой на [`BERTH_CLEAR`] клеток — вода (Q30).
 fn berth(grids: &WorldGrids, camp: [i64; 2]) -> Option<[i64; 2]> {
     let clear = |x: i64, y: i64| {
         let k = BERTH_CLEAR;
-        (-k..=k).step_by(k as usize).all(|dy| {
-            (-k..=k)
-                .step_by(k as usize)
-                .all(|dx| grids.realms.is_sea(x + dx, y + dy))
-        })
+        // за краем мира — тоже «море», но кораблям там не место
+        let inside = k..CELLS as i64 - k;
+        inside.contains(&x)
+            && inside.contains(&y)
+            && (-k..=k).step_by(k as usize).all(|dy| {
+                (-k..=k)
+                    .step_by(k as usize)
+                    .all(|dx| grids.realms.is_sea(x + dx, y + dy))
+            })
     };
     let mut best: Option<(i64, [i64; 2])> = None;
     for r in 0..BERTH_REACH {
@@ -173,6 +207,13 @@ fn berth(grids: &WorldGrids, camp: [i64; 2]) -> Option<[i64; 2]> {
         }
     }
     best.map(|(_, at)| at)
+}
+
+/// Сетка путей для тестов ядра: скалы и пики — из `strat.json`.
+#[cfg(test)]
+pub(crate) fn test_nav(grids: &WorldGrids, strat: &[u8]) -> NavGrid {
+    let defs = StratDefs::from_json(strat).unwrap();
+    nav_grid(grids, &rock_textures(&defs), &peaks(&defs))
 }
 
 /// Сетка путей: клетка 64 px = 4 × 4 клетки провинций, клетка `wrivers` той же стороны.
@@ -228,6 +269,28 @@ fn nav_grid(grids: &WorldGrids, rock: &[u8], peaks: &[Vec2]) -> NavGrid {
         }
     }
     NavGrid { side, prov, river }
+}
+
+/// Сетка моря (Q32): вода — клетка, где моря не меньше половины; где есть и суша — «река» (дороже,
+/// срезать по ней нельзя).
+pub fn water_grid(grids: &WorldGrids) -> NavGrid {
+    let k = NAV_PX as usize / CELL_PX as usize;
+    let side = CELLS / k;
+    let sea: Vec<usize> = (0..side * side)
+        .map(|i| {
+            let (x, y) = (i % side * k, i / side * k);
+            (0..k * k)
+                .filter(|j| grids.realms.is_sea((x + j % k) as i64, (y + j / k) as i64))
+                .count()
+        })
+        .collect();
+    NavGrid {
+        side,
+        prov: (sea.iter())
+            .map(|&s| if s * 2 >= k * k { NO_PROVINCE } else { BLOCKED })
+            .collect(),
+        river: sea.iter().map(|&s| s < k * k).collect(),
+    }
 }
 
 /// Тип перехода по отрезку между замками.
@@ -310,12 +373,13 @@ pub fn install_army_map(
             let count =
                 |k: LinkKind| map.links.iter().flatten().filter(|l| l.kind == k).count() / 2;
             info!(
-                "армии: граф карты — {} переходов, рек {}, гор {}, побережий {} (рейдов {}), {:.0} мс",
+                "армии: граф карты — {} переходов, рек {}, гор {}, побережий {} (рейдов {}), морских соседств {}, {:.0} мс",
                 map.links.iter().map(Vec::len).sum::<usize>() / 2,
                 count(LinkKind::River),
                 count(LinkKind::Mountain),
                 map.coastal.iter().filter(|&&c| c).count(),
                 map.berth.iter().flatten().count(),
+                map.seas.iter().map(Vec::len).sum::<usize>() / 2,
                 started.elapsed().as_secs_f64() * 1000.0
             );
             commands.insert_resource(ArmyMapRes(map));
@@ -415,5 +479,62 @@ mod tests {
         println!("пар {all}, без пути {}: {lost:?}", lost.len());
         assert!(all > 300, "{all}");
         assert!(lost.is_empty(), "{lost:?}");
+    }
+
+    /// Настоящая карта: от рейда к рейду корабли идут по воде, а не напрямик через полуострова.
+    #[test]
+    fn ships_keep_to_the_water() {
+        let read = |rel: &str| {
+            std::fs::read(format!("{}/web/assets/{rel}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        };
+        let files: Vec<Vec<u8>> = crate::data::worldmap::WORLD_FILES
+            .iter()
+            .map(|f| read(&format!("maps/world/{f}.dt")))
+            .collect();
+        let grids = WorldGrids::from_files(std::array::from_fn(|i| files[i].as_slice())).unwrap();
+        let provs: serde_json::Value =
+            serde_json::from_slice(&read("data/provinces.json")).unwrap();
+        let water = water_grid(&grids);
+        let c = CELL_PX as i64;
+        let ports: Vec<[i64; 2]> = (provs["provinces"].as_array().unwrap().iter())
+            .filter_map(|p| {
+                let camp = [0, 1].map(|i| p["castle_pt"][i].as_i64().unwrap() + 11 * i as i64);
+                Some(berth(&grids, camp)?.map(|v| (v * c + c / 2) * MPX))
+            })
+            .collect();
+        let (mut ways, mut all, mut dry, mut worst, mut straight) = (0, 0u64, 0u64, 0, 0);
+        for (i, a) in ports.iter().enumerate() {
+            // каждая десятая пара: все одиннадцать тысяч — полминуты
+            for b in ports[i + 1..].iter().skip(i % 10).step_by(10) {
+                let Some(way) = water.sail(*a, *b) else {
+                    continue;
+                };
+                ways += 1;
+                straight += (way.len() == 1) as u32;
+                let mut from = *a;
+                let mut run = 0;
+                for to in way {
+                    let n = crate::sim::army_map::dist_mpx(from, to) / (8 * MPX) + 1;
+                    for s in 0..=n {
+                        let p = [0, 1].map(|i| from[i] + (to[i] - from[i]) * s / n);
+                        all += 1;
+                        if grids.realms.is_sea(p[0] / MPX / c, p[1] / MPX / c) {
+                            run = 0;
+                        } else {
+                            dry += 1;
+                            run += 1;
+                            worst = worst.max(run);
+                        }
+                    }
+                    from = to;
+                }
+            }
+        }
+        println!(
+            "путей {ways}, напрямик {straight}, посуху {dry} из {all}, подряд до {worst} × 8 px"
+        );
+        assert!(ways > 900, "{ways}");
+        assert!(dry * 1000 < all, "посуху {dry} из {all}");
+        assert!(worst * 8 <= 64, "по суше подряд {} px", worst * 8);
     }
 }

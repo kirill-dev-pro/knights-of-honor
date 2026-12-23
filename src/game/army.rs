@@ -141,7 +141,7 @@ pub fn err_text(e: &ArmyError) -> String {
         ArmyError::NoPassage => "Чужая земля: проход только на войне.".into(),
         ArmyError::NeedTactics => "Укрепиться: нужен навык «Тактика».".into(),
         ArmyError::NeedAdmiral => "Строить корабли: нужен навык «Адмирал».".into(),
-        ArmyError::NeedPort => "Сесть на корабль: нужны пристань или свой корабль.".into(),
+        ArmyError::NeedPort => "Сесть на корабль: нужны гавань, прибрежная деревня или свой корабль.".into(),
         ArmyError::NotCoastal => "Провинция не у моря.".into(),
         ArmyError::AtSea => "Армия в море.".into(),
         ArmyError::NotAtSea => "Армия не в море.".into(),

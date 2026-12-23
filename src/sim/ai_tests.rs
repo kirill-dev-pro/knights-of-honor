@@ -14,8 +14,9 @@ use super::world::SimWorld;
 use super::{SimConfig, diplomacy::RumorKind};
 use crate::data::politmap::PoliticalMap;
 use crate::data::world::Period;
+use crate::data::worldmap::WorldGrids;
 
-fn kt() -> Arc<KnightTables> {
+pub(super) fn kt() -> Arc<KnightTables> {
     static K: OnceLock<Arc<KnightTables>> = OnceLock::new();
     K.get_or_init(|| {
         let b: Vec<Vec<u8>> = KnightSources::FILES
@@ -35,8 +36,8 @@ fn kt() -> Arc<KnightTables> {
     .clone()
 }
 
-/// Соседство по политкарте `realms.bmp` (провинции 1…), стоянки у замков — как `army_tests::real_map`.
-fn real_map() -> (ArmyMap, Vec<Vec<u16>>) {
+/// Соседство по политкарте `realms.bmp` (провинции 1…), стоянки у замков — как `army_tests::real_map`, и море.
+pub(super) fn real_map() -> (ArmyMap, Vec<Vec<u16>>) {
     static M: OnceLock<(ArmyMap, Vec<Vec<u16>>)> = OnceLock::new();
     M.get_or_init(|| {
         let pm = PoliticalMap::from_bmp(&read("web/assets/maps/realms.bmp")).expect("realms.bmp");
@@ -49,14 +50,25 @@ fn real_map() -> (ArmyMap, Vec<Vec<u16>>) {
                 p.castle_pt[1] as i64 * 16 + 8 + 178,
             ]);
         }
-        let map = ArmyMap::from_points(&adj, &camp);
+        let mut map = ArmyMap::from_points(&adj, &camp);
+        // море — как в игре (Q32)
+        let files: Vec<Vec<u8>> = crate::data::worldmap::WORLD_FILES
+            .iter()
+            .map(|f| read(&format!("web/assets/maps/world/{f}.dt")))
+            .collect();
+        let grids = WorldGrids::from_files(std::array::from_fn(|i| files[i].as_slice())).unwrap();
+        let castles: Vec<_> = camp.iter().map(|c| c.map(|[x, y]| [x, y - 178])).collect();
+        crate::game::army_map::add_sea(&mut map, &grids, &castles);
+        let strat = read("web/assets/data/strat.json");
+        map.nav = Some(crate::game::army_map::test_nav(&grids, &strat));
+        map.find_quays();
+
         // смежность Q11: индекс = id − 1
-        let dip: Vec<Vec<u16>> = (1..=wd().provinces.len())
-            .map(|p| {
-                adj.get(p)
-                    .map(|v| v.iter().map(|&q| q as u16).collect())
-                    .unwrap_or_default()
-            })
+        let dip: Vec<Vec<u16>> = pm
+            .diplomacy_adjacency(&adj, crate::game::diplomacy::SEA_NEIGHBOUR_PX)
+            .into_iter()
+            .take(wd().provinces.len())
+            .map(|v| v.iter().map(|&q| q as u16).collect())
             .collect();
         (map, dip)
     })
@@ -64,7 +76,7 @@ fn real_map() -> (ArmyMap, Vec<Vec<u16>>) {
 }
 
 /// Мир эпохи с картой, таблицами двора и смежностью — как в игре.
-fn live(period: Period, seed: u64, difficulty: Difficulty) -> SimWorld {
+pub(super) fn live(period: Period, seed: u64, difficulty: Difficulty) -> SimWorld {
     let cfg = SimConfig {
         difficulty,
         ..SimConfig::default()
@@ -78,7 +90,7 @@ fn live(period: Period, seed: u64, difficulty: Difficulty) -> SimWorld {
     w
 }
 
-fn run_min(w: &mut SimWorld, min: u64) {
+pub(super) fn run_min(w: &mut SimWorld, min: u64) {
     let tt = t();
     let n = min * 60_000 / w.clock.tick_ms;
     w.run_ticks(tt, n);
@@ -617,8 +629,11 @@ fn world_pace() {
             per.push(n);
             wars.push(w.ai.stats.wars - war);
         }
-        let gone = w.ai.stats.retreats;
-        eprintln!("семя {seed}: захватов/мятежей по 10′ {per:?}, войн {wars:?}, ушли из боя {gone}");
+        let s = &w.ai.stats;
+        eprintln!(
+            "семя {seed}: захватов/мятежей по 10′ {per:?}, войн {wars:?}, ушли из боя {}, посадок {}, высадок {}",
+            s.retreats, s.boardings, s.landings
+        );
     }
 }
 

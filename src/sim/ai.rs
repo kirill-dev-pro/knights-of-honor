@@ -348,6 +348,9 @@ pub struct AiKingdom {
     pub next_mil_ms: u64,
     /// Миссии армий державы.
     pub missions: Vec<(ArmyId, Mission)>,
+    /// Поездки армий с морем: куда едут ([`SimWorld::ai_trip`], Q32).
+    #[serde(default)]
+    pub trips: Vec<(ArmyId, ProvinceId)>,
     /// Враги, против которых уже звали союзников (по разу на войну).
     pub called: Vec<usize>,
     /// Провинция-цель войны (ради неё объявлена).
@@ -378,6 +381,9 @@ pub struct AiStats {
     pub food_trips: u64,
     /// Армии, которых ИИ увёл из проигранного боя (Q32).
     pub retreats: u64,
+    /// Посадок на корабль и высадок (Q32).
+    pub boardings: u64,
+    pub landings: u64,
 }
 
 /// Одна запись журнала ходов (последние [`AI_LOG_CAP`]; флаг отладки «AI tick»).
