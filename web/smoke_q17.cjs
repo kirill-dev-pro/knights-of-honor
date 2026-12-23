@@ -8,6 +8,9 @@
 // (F10): провинция фиолетовая со штриховкой цветом нового хозяина. Взятая провинция — своя: щелчок по её земле
 // выбирает её, Shift+J пишет живого владельца (кадр 09b).
 //
+// Отладочная осада закрыта для подмоги ИИ (`Combat::sealed`, Q33): иначе армия, бредущая мимо, входит в бой молча
+// (130 защитников на панели — 541 в исходе), и штурм проваливается через раз.
+//
 //   python3 web/serve.py 8117 web/dist
 //   URL=http://127.0.0.1:8117/ node web/smoke_q17.cjs docs/smoke/q17
 const { chromium } = require(process.env.PWCORE || 'playwright-core');
@@ -201,6 +204,9 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   // другому (бывало: Германия аннексирует Шампань) — проверка владельца ловила чужое событие
   await key('KeyP', 200);
   const own = logs.slice(s1).find((l) => l.includes(done));
+  // отладочная осада закрыта для подмоги ИИ (Q33): 130 защитников панели — столько же и в исходе
+  const help = logs.slice(s0).find((l) => l.includes(`бой Q33: ${bid}, чужая подмога`));
+  if (help) throw new Error(`в закрытый бой пришла подмога: ${help}`);
   if (!own.includes('Победа')) throw new Error(`свой штурм не удался: ${own}`);
   await key('NumpadMultiply', 200);
   await page.waitForTimeout(900);

@@ -2,7 +2,8 @@
 //! и шаг гонки, атрит башен и отрядов с Siegecraft, стены / ворота / пролом, лестницы, башни по машинам,
 //! вылазки, ИИ осады (Q21, мятежники Q18), взятие города и «взятие власти», сохранение.
 
-use super::army::{ArmyId, BattleId, BattleKind, RebelTag, Side, Squad};
+use super::ai_military::MarshalAct;
+use super::army::{ArmyId, ArmyState, BattleId, BattleKind, RebelTag, Side, Squad};
 use super::army_tests::{add_squads, war_line};
 use super::army_world::ArmyError;
 use super::battle::{FState, Src};
@@ -761,6 +762,28 @@ fn sieges_survive_save_and_old_saves_load() {
     v["world"].as_object_mut().unwrap().remove("sieges");
     let old = SaveGame::from_json(&v.to_string()).unwrap();
     assert!(old.world.sieges.works.is_empty() && old.world.sieges.rules.attrition);
+}
+
+/// Отладочный бой закрыт для подмоги ИИ (Q33), обычный — нет.
+#[test]
+fn debug_siege_is_sealed_from_ai_reinforcements() {
+    let t = t();
+    let (mut w, _, fr, _, paris, a, b) = war_line();
+    let bid = w.debug_siege(t, a).unwrap();
+    let bt = &w.armies.battles[&bid];
+    assert_eq!((bt.province, bt.defenders.len()), (paris, 0));
+    let pos = bt.pos;
+    let x = w.armies.armies.get_mut(&b).unwrap();
+    (x.province, x.pos, x.state) = (paris, pos, ArmyState::Idle);
+    let d = w.ai_difficulty(t).clone();
+    let joins = |w: &SimWorld| {
+        let mut rng = SimRng::stream(1, Stream::Ai, 0);
+        (w.ai_marshal_options(t, &d, fr, b, 0, &mut rng).iter())
+            .any(|x| x.1 == MarshalAct::Reinforce(bid, Side::Defender))
+    };
+    assert!(!joins(&w), "в отладочную осаду подмога не идёт");
+    w.combat.sealed.clear();
+    assert!(joins(&w), "в обычную — идёт");
 }
 
 #[test]

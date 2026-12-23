@@ -771,7 +771,8 @@ impl SimWorld {
 
     /// Отладочная осада: армия `army` получает отряды и машины (лестницы, таран, катапульта,
     /// требюше), ближайший чужой город — частокол, каменную стену, угловые башни и гарнизон (≥ 4 отрядов); война
-    /// объявляется, армия встаёт у замка, живой бой включён — бой «Осада» открыт.
+    /// объявляется, армия встаёт у замка, живой бой включён — бой «Осада» открыт. Бой закрыт для подмоги ИИ
+    /// ([`Combat::sealed`](super::battle::Combat::sealed), Q33): сценарий меряет штурм, а не то, кто проходил мимо.
     pub fn debug_siege(&mut self, t: &SimTables, army: ArmyId) -> Result<BattleId, String> {
         let a = self.armies.get(army).ok_or("нет армии")?;
         let k = a.owner.ok_or("армия без державы")?;
@@ -852,7 +853,10 @@ impl SimWorld {
         a.province = p;
         a.pos = [camp[0] - 40 * super::army::MPX, camp[1]];
         self.combat.rules.live = true;
-        self.request_battle(t, BattleKind::Siege, p, vec![army], Vec::new())
-            .map_err(|e| format!("{e:?}"))
+        let bid = self
+            .request_battle(t, BattleKind::Siege, p, vec![army], Vec::new())
+            .map_err(|e| format!("{e:?}"))?;
+        self.combat.sealed.insert(bid);
+        Ok(bid)
     }
 }

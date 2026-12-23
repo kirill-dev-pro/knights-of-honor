@@ -17,6 +17,7 @@
 use crate::data::politmap::ProvinceId;
 
 use super::ai::{AiDifficulty, Mission};
+use super::ai_battle::pair_hash;
 use super::ai_eval::army_power;
 use super::army::{
     ARMY_SQUADS, Army, ArmyId, ArmyState, BattleId, BattleKind, MPX, Order, Side, Squad, Target,
@@ -465,6 +466,7 @@ impl SimWorld {
         let r = d.reinforce_radius * MPX;
         for b in self.armies.battles.values() {
             if b.province != here
+                || self.combat.sealed.contains(&b.id)
                 || (b.kind == BattleKind::Sea) == ashore
                 || dist_mpx(b.pos, a.pos) > r
             {
@@ -706,7 +708,25 @@ impl SimWorld {
         opts
     }
 
-    /// Выбор маршала: случайный вариант с вероятностью по весу (`x:701ea0`); нечего — приказ остаётся.
+    /// Код нынешнего приказа (`+0xcc`, ставит `x:5699c0`, разбирает `x:56af00`): 1 — поход, 2 — на армию,
+    /// 0x1c — в город, 0x21 — грабёж, 0x2e — осада, 0x33 — штурм, 0x36 — посадка; стоит или в лагере — 0.
+    fn order_code(&self, a: &Army) -> u32 {
+        if !a.is_marching() {
+            return 0;
+        }
+        match a.target {
+            Some(Target::Province(p)) if self.province(p).and_then(|x| x.owner) == a.owner => 0x1c,
+            Some(Target::Army(_)) => 2,
+            Some(Target::Zone(..)) => 0x21,
+            Some(Target::Siege(_)) => 0x2e,
+            Some(Target::Town(_)) => 0x33,
+            Some(Target::Quay(_)) => 0x36,
+            _ => 1,
+        }
+    }
+
+    /// Выбор маршала: вариант с вероятностью по весу (`x:701ea0`), бросок — хеш армии и кода её приказа
+    /// (`x:412a00`): пока приказ и веса те же, ответ не меняется. Нечего — приказ остаётся.
     pub fn ai_marshal_choice(
         &self,
         t: &SimTables,
@@ -721,7 +741,15 @@ impl SimWorld {
             .into_iter()
             .map(|(w, x)| (w.max(0) as u64, x))
             .collect();
-        pick(rng, &opts)
+        let total: u64 = opts.iter().map(|x| x.0).sum();
+        let mut roll = pair_hash(id, self.order_code(self.armies.get(id)?)) as u64 % total.max(1);
+        opts.into_iter()
+            .find(|&(w, _)| {
+                let hit = roll < w;
+                roll = roll.saturating_sub(w);
+                hit
+            })
+            .map(|x| x.1)
     }
 
     /// До `n` лучших по силе за золото отрядов, которые армия может нанять в `p` сейчас (резерв казны:

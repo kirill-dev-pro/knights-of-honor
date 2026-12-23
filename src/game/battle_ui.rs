@@ -692,7 +692,16 @@ fn follow_battles(
                     }
                 }
             }
-            for (_, n) in f.notes.iter().skip(read.unwrap_or(0)) {
+            for (at, n) in f.notes.iter().skip(read.unwrap_or(0)) {
+                // подмога меняет расклад молча: без строки её видно лишь по «воинов N» в исходе (Q33)
+                if let Note::Reinforced { side: s, army } = n {
+                    let x = w.armies.get(*army);
+                    info!(
+                        "бой Q33: {bid}, {} подмога на {at}-й с — армия {army}, бойцов {}",
+                        if *s == side { "наша" } else { "чужая" },
+                        x.map_or(0, |x| x.men())
+                    );
+                }
                 if let Note::MarshalFell {
                     side: s,
                     army: _,
