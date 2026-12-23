@@ -1136,8 +1136,8 @@ impl SimWorld {
             })
     }
 
-    /// На корабль (O): где есть пристань ([`Self::has_harbour`]) или на свой корабль (Admiral). Армия идёт к
-    /// причалу провинции и садится там (`a_board.s`, Q32).
+    /// На корабль (O): где есть пристань ([`Self::has_harbour`]). Армия идёт к причалу провинции и садится там
+    /// (`a_board.s`, Q32); корабль Адмирала — [`Self::build_ship`].
     pub fn board_ship(&mut self, t: &SimTables, army: ArmyId) -> Result<(), ArmyError> {
         let a = self.army_ready(army)?;
         if a.at_sea {

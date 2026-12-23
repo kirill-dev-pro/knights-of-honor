@@ -134,7 +134,7 @@ fn uneven(w: &mut SimWorld, t: &SimTables, own: ArmyId, foe: ArmyId) {
 }
 
 /// Король державы `k` с армией у провинции `p`.
-fn king_army(
+pub(super) fn king_army(
     w: &mut SimWorld,
     t: &SimTables,
     kt: &KnightTables,

@@ -40,6 +40,7 @@ pub mod religion;
 pub mod screen;
 pub mod q32_debug;
 pub mod q34_debug;
+pub mod q36_debug;
 pub mod ship;
 pub mod siege_ui;
 pub mod sim;
@@ -188,7 +189,7 @@ impl Plugin for KohPlugin {
                     strat::update_strat_layer,
                     strat::animate_frames,
                     strat::drift_clouds,
-                    (ship::debug_sea_battle, q32_debug::debug_q32, q34_debug::debug_q34, army::sync_armies, army::draw_path).chain(),
+                    (ship::debug_sea_battle, q32_debug::debug_q32, q34_debug::debug_q34, q36_debug::debug_q36, army::sync_armies, army::draw_path).chain(),
                 )
                     .after(map::hover_province),
             );

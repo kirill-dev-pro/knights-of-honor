@@ -102,6 +102,15 @@ pub fn kind_ru(k: BattleKind) -> &'static str {
     }
 }
 
+/// Заголовок идущего боя: бой с осаждающими у стен — «Снятие осады» (`battle_titles.txt [break siege]`).
+pub fn title_ru(w: &SimWorld, b: &crate::sim::army::Battle) -> &'static str {
+    if w.siege_sally(b.id) {
+        "Снятие осады"
+    } else {
+        kind_ru(b.kind)
+    }
+}
+
 fn fate_ru(f: Fate, king: bool) -> &'static str {
     match (f, king) {
         (Fate::Survives, _) => "уцелел",
@@ -954,7 +963,7 @@ fn rebuild_panel(
     }
     let secs = w.battle_secs(b.id);
     p.text(
-        format!("{} — {}", kind_ru(b.kind), province_name(&data, b.province)),
+        format!("{} — {}", title_ru(w, b), province_name(&data, b.province)),
         "mon_cor_18",
         GOLD,
         12,

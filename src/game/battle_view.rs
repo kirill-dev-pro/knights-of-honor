@@ -984,7 +984,7 @@ fn rebuild_lead(
             .province(b.province)
             .map_or_else(|| "?".into(), |x| x.name.ru.clone());
         (
-            super::battle_ui::kind_ru(b.kind).to_owned(),
+            super::battle_ui::title_ru(&world.0, b).to_owned(),
             format!("{prov} · свиток боя"),
         )
     } else {
@@ -2122,7 +2122,7 @@ fn scene_hud(
     p.fill(EDGE, 359, 5, 306, 1);
     p.fill(EDGE, 359, 57, 306, 1);
     p.text(
-        super::battle_ui::kind_ru(b.kind).to_owned(),
+        super::battle_ui::title_ru(w, b).to_owned(),
         "old_eng_18",
         GOLD,
         360,
