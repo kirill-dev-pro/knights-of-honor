@@ -246,7 +246,6 @@ struct Snap {
     lost: u32,
     wrecked: usize,
     sallies: u32,
-    sally: bool,
 }
 
 fn snap(w: &SiegeWorks) -> Snap {
@@ -256,7 +255,6 @@ fn snap(w: &SiegeWorks) -> Snap {
         lost: (w.lost[0] + w.lost[1]) / 10,
         wrecked: w.engines.iter().filter(|e| e.hp <= 0).count(),
         sallies: w.sallies,
-        sally: w.sally.is_some(),
     }
 }
 
@@ -311,8 +309,6 @@ fn siege_watch(
         }
         if now.sallies > was.sallies {
             say("вылазка гарнизона".into());
-        } else if was.sally && !now.sally {
-            say("вылазку отбили — осада продолжается".into());
         }
     }
     seen.retain(|b, _| w.sieges.works.contains_key(b));
@@ -328,8 +324,13 @@ fn siege_watch(
             {
                 let authority = w.province(t.province).map_or(0, |p| p.mood.loyalists_ms);
                 let s = format!(
-                    "город {} взят — взятие власти {}",
+                    "город {} взят{} — взятие власти {}",
                     province_name(&data, t.province),
+                    if t.by_sally {
+                        ": вылазка разбита"
+                    } else {
+                        ""
+                    },
                     mm_ss(authority)
                 );
                 info!("осада Q17: {s}");

@@ -104,11 +104,11 @@ pub fn kind_ru(k: BattleKind) -> &'static str {
 
 /// Заголовок идущего боя: бой с осаждающими у стен — «Снятие осады» (`battle_titles.txt [break siege]`).
 pub fn title_ru(w: &SimWorld, b: &crate::sim::army::Battle) -> &'static str {
-    if w.siege_sally(b.id) {
-        "Снятие осады"
-    } else {
-        kind_ru(b.kind)
-    }
+    title_of(b.kind, w.siege_sally(b.id))
+}
+
+fn title_of(k: BattleKind, sally: bool) -> &'static str {
+    if sally { "Снятие осады" } else { kind_ru(k) }
 }
 
 fn fate_ru(f: Fate, king: bool) -> &'static str {
@@ -166,7 +166,7 @@ pub fn report_lines(
     };
     let mut head = vec![format!(
         "{}. Длился {} с. Победил: {}.",
-        kind_ru(r.kind),
+        title_of(r.kind, r.sally),
         r.secs,
         kingdom_name(r.sides[win_i].kingdom, r.sides[win_i].rebels)
     )];
@@ -762,7 +762,7 @@ fn follow_battles(
                     "Поражение"
                 },
                 province_name(&data, r.province),
-                kind_ru(r.kind)
+                title_of(r.kind, r.sally)
             );
             info!(
                 "бой Q15: исход {} — {text}; воинов {}→{} против {}→{}, {} с",
@@ -1554,6 +1554,7 @@ mod tests {
             happiness: -2,
             conquered: true,
             plundered: false,
+            sally: false,
         };
         r.sides[0].xp = 3000;
         r.sides[0].promoted = 1;

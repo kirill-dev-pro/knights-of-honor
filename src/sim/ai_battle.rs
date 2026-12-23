@@ -315,9 +315,6 @@ impl SimWorld {
         if self.armies.time_ms < at {
             return true;
         }
-        if loser == Side::Defender && self.siege_sally_back(bid) {
-            return true;
-        }
         let siege = (self.armies.battles.get(&bid)).is_some_and(|b| b.siege.is_some());
         if siege {
             let _ = self.finish_battle(t, bid, other(loser), &[]);

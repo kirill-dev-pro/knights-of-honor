@@ -500,39 +500,38 @@ fn assault_through_breach_takes_town_and_starts_authority() {
 // вылазка
 // ---------------------------------------------------------------------------------------------
 
+/// Проигранная вылазка — это взятый замок (`x:57b2f0`): в осаду бой не возвращается.
 #[test]
-fn repulsed_sally_returns_to_the_siege() {
+fn lost_sally_costs_the_town() {
     let t = t();
-    let (mut w, _, paris, a) = siege_setup(&["palisade"], &["militia"]);
+    let (mut w, k, paris, a) = siege_setup(&["palisade"], &["militia"]);
     add_squads(&mut w, a, &["swordsman"; 6]);
     let id = w
         .request_battle(t, BattleKind::Siege, paris, vec![a], vec![])
         .unwrap();
     run(&mut w, t, 12_000);
-    let supply = w.armies.battles[&id].siege.as_ref().unwrap().supply;
     w.sally_siege(t, id).unwrap();
     assert_eq!(w.armies.battles[&id].kind, BattleKind::TownAssault);
     assert!(w.siege_sally(id));
     assert_eq!(w.sally_siege(t, id), Err(ArmyError::NothingToDo));
-    for _ in 0..600 {
-        w.advance(t, 100);
-        if w.armies
-            .battles
-            .get(&id)
-            .is_some_and(|b| b.kind == BattleKind::Siege)
-        {
-            break;
+    until_closed(&mut w, t, id);
+    let r = w.combat.reports.last().unwrap();
+    assert_eq!((r.winner, r.conquered), (Side::Attacker, true));
+    assert!(r.sally);
+    assert_eq!(w.provinces[paris as usize - 1].owner, Some(k));
+    let x = w.sieges.taken.last().unwrap();
+    assert_eq!((x.province, x.by_siege, x.by_sally), (paris, false, true));
+    assert!(!w.sieges.works.contains_key(&id));
+}
+
+fn until_closed(w: &mut SimWorld, t: &SimTables, id: BattleId) {
+    for _ in 0..1500 {
+        if !w.armies.battles.contains_key(&id) {
+            return;
         }
+        w.advance(t, 100);
     }
-    let b = &w.armies.battles[&id];
-    assert_eq!(b.kind, BattleKind::Siege, "осада вернулась");
-    assert_eq!(b.siege.as_ref().unwrap().supply, supply);
-    assert!(!w.siege_sally(id));
-    assert!(
-        siege_events(&mut w)
-            .iter()
-            .any(|e| matches!(e, SiegeEvent::SallyRepulsed { .. }))
-    );
+    panic!("бой {id} не кончился");
 }
 
 #[test]
@@ -548,12 +547,7 @@ fn winning_sally_lifts_the_siege() {
         .request_battle(t, BattleKind::Siege, paris, vec![a], vec![])
         .unwrap();
     w.sally_siege(t, id).unwrap();
-    for _ in 0..1500 {
-        if !w.armies.battles.contains_key(&id) {
-            break;
-        }
-        w.advance(t, 100);
-    }
+    until_closed(&mut w, t, id);
     let r = w.combat.reports.last().unwrap();
     assert_eq!(r.winner, Side::Defender);
     assert!(!r.conquered);
@@ -903,9 +897,56 @@ fn relief_turns_the_siege_into_a_battle_with_the_garrison() {
     let f = &w.combat.fights[&bid];
     assert!(f.army(b).is_some());
     assert!(
-        f.fighters.iter().any(|x| matches!(x.src, Src::Garrison(..))),
+        f.fighters
+            .iter()
+            .any(|x| matches!(x.src, Src::Garrison(..))),
         "гарнизон дерётся вместе с выручкой"
     );
+}
+
+/// Выручка проиграла: осаждающие остались нападающими, и город их (`x:57e850` сторон не меняет).
+#[test]
+fn lost_relief_costs_the_town() {
+    let t = t();
+    let (mut w, k, _, bid, a, b) = relief_setup(60);
+    add_squads(&mut w, a, &["feudal knight"; 4]);
+    w.armies.armies.get_mut(&b).unwrap().squads.truncate(1);
+    w.battle_reinforce(t, bid, b).unwrap();
+    for _ in 0..600 {
+        if w.siege_sally(bid) {
+            break;
+        }
+        w.advance(t, 100);
+    }
+    assert!(w.siege_sally(bid));
+    let paris = w.armies.battles[&bid].province;
+    until_closed(&mut w, t, bid);
+    assert_eq!(w.combat.reports.last().unwrap().winner, Side::Attacker);
+    assert_eq!(w.provinces[paris as usize - 1].owner, Some(k));
+    assert!(w.sieges.taken.last().unwrap().by_sally);
+}
+
+/// Все армии выручки отступили, гарнизона в поле нет: город тоже взят.
+#[test]
+fn relief_that_leaves_an_empty_town_loses_it() {
+    let t = t();
+    let (mut w, k, _, bid, _, b) = relief_setup(60);
+    let paris = w.armies.battles[&bid].province;
+    w.battle_reinforce(t, bid, b).unwrap();
+    for _ in 0..600 {
+        if w.siege_sally(bid) {
+            break;
+        }
+        w.advance(t, 100);
+    }
+    assert!(w.siege_sally(bid));
+    w.armies.garrisons[paris as usize - 1].squads.clear();
+    if let Some(f) = w.combat.fights.get_mut(&bid) {
+        f.fighters.retain(|x| !matches!(x.src, Src::Garrison(..)));
+    }
+    w.stand_to_leave(bid, b);
+    until_closed(&mut w, t, bid);
+    assert_eq!(w.provinces[paris as usize - 1].owner, Some(k));
 }
 
 #[test]
@@ -942,9 +983,7 @@ fn marshals_help_only_where_their_realm_is_involved() {
     assert!(joins(&w, fr));
     let sc = kingdom(&w, "Scotland");
     w.declare_war(t, sc, k);
-    w.diplomacy
-        .relations
-        .set_pact(sc, fr, Some(Pact::Alliance));
+    w.diplomacy.relations.set_pact(sc, fr, Some(Pact::Alliance));
     w.armies.armies.get_mut(&b).unwrap().owner = Some(sc);
     assert_eq!(w.side_to_help(bid, b), Some(Side::Defender));
     assert!(!joins(&w, sc));

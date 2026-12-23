@@ -704,6 +704,8 @@ fn world_pace() {
         w.player = w.kingdoms.iter().position(|k| k.key == "England");
         let owners = |w: &SimWorld| w.provinces.iter().map(|p| p.owner).collect::<Vec<_>>();
         let (mut last, mut per, mut wars) = (owners(&w), vec![], vec![]);
+        // взятые города отдельно от отданных по миру (Q35)
+        let (mut taken, mut sallies, mut seen) = (0, 0, 0);
         for _ in 0..8 {
             let (mut n, war) = ([0; 2], w.ai.stats.wars);
             for _ in 0..10 {
@@ -715,6 +717,11 @@ fn world_pace() {
                     }
                 }
                 last = now;
+                for x in w.sieges.taken.iter().filter(|x| x.at_ms > seen) {
+                    taken += 1;
+                    sallies += x.by_sally as u32;
+                }
+                seen = w.sieges.taken.last().map_or(seen, |x| x.at_ms);
             }
             per.push(n);
             wars.push(w.ai.stats.wars - war);
@@ -725,7 +732,7 @@ fn world_pace() {
         };
         let s = &w.ai.stats;
         eprintln!(
-            "семя {seed}: захватов/мятежей по 10′ {per:?}, войн {wars:?}, ушли из боя {}, посадок {}, высадок {}, Франция {}, Германия {}",
+            "семя {seed}: захватов/мятежей по 10′ {per:?}, из них взято {taken}, разбив вылазку {sallies}, войн {wars:?}, ушли из боя {}, посадок {}, высадок {}, Франция {}, Германия {}",
             s.retreats,
             s.boardings,
             s.landings,

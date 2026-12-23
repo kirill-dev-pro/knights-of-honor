@@ -1083,6 +1083,9 @@ pub struct BattleReport {
     pub happiness: i64,
     pub conquered: bool,
     pub plundered: bool,
+    /// Осаждённые дрались у стен: вылазка или выручка («Снятие осады», Q36).
+    #[serde(default)]
+    pub sally: bool,
 }
 
 /// Армия на пути к бою, пока мир стоит: `at_ms` — когда дойдёт, по времени боя.

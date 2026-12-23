@@ -582,7 +582,7 @@ impl SimWorld {
     // -----------------------------------------------------------------------------------------
 
     /// Вылазка защитника (руководство с. 38): бой у стен — «Town Assault», стены не защищают, башни
-    /// стреляют. Победа защитника снимает осаду; отбитая вылазка возвращает гонку запасов.
+    /// стреляют. Победа защитника снимает осаду, победа осаждающих отдаёт им город (`x:57b2f0`).
     pub fn sally_siege(&mut self, t: &SimTables, bid: BattleId) -> Result<(), ArmyError> {
         let (province, defenders) = {
             let b = self.armies.battles.get(&bid).ok_or(ArmyError::NoBattle)?;
@@ -624,28 +624,6 @@ impl SimWorld {
             province,
         });
         Ok(())
-    }
-
-    /// Вылазку отбили (у защитника в строю никого): гарнизон за стенами, осада идёт дальше с прежним
-    /// запасом. Зовёт раунд Q15 вместо победы атакующего.
-    pub(crate) fn siege_sally_back(&mut self, bid: BattleId) -> bool {
-        let Some(saved) = self.sieges.works.get_mut(&bid).and_then(|w| w.sally.take()) else {
-            return false;
-        };
-        self.settle_hold(bid);
-        let Some(b) = self.armies.battles.get_mut(&bid) else {
-            return false;
-        };
-        b.kind = BattleKind::Siege;
-        b.siege = Some(saved);
-        b.town_guard = 0;
-        let province = b.province;
-        self.combat.fights.remove(&bid);
-        self.siege_event(SiegeEvent::SallyRepulsed {
-            battle: bid,
-            province,
-        });
-        true
     }
 
     // -----------------------------------------------------------------------------------------
@@ -735,7 +713,7 @@ impl SimWorld {
     /// Бой у города закрыт (`finish_battle`): работы сняты; если город сменил хозяина — «взятие
     /// власти» (фиолетовый город, `loyalists_ms`, Q12/Q18) и запись для таблички и полит-карты.
     pub(crate) fn siege_closed(&mut self, b: &Battle, winner: Side) {
-        self.sieges.works.remove(&b.id);
+        let works = self.sieges.works.remove(&b.id);
         if !matches!(b.kind, BattleKind::Siege | BattleKind::TownAssault)
             || winner != Side::Attacker
         {
@@ -754,6 +732,7 @@ impl SimWorld {
             province: b.province,
             kingdom: o,
             by_siege,
+            by_sally: works.is_some_and(|w| w.sally.is_some()),
             at_ms: self.armies.time_ms,
         });
         if self.sieges.taken.len() > TAKEN_CAP {

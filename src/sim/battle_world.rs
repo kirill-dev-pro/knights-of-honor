@@ -1070,10 +1070,6 @@ impl SimWorld {
         };
         if let Some(w) = winner {
             self.write_back(&b, &f);
-            // Q17: вылазку отбили — гарнизон за стенами, осада идёт дальше
-            if w == Side::Attacker && self.siege_sally_back(bid) {
-                return;
-            }
             self.combat.fights.insert(bid, f);
             self.fight_finish(t, bid, w);
             return;
@@ -1778,6 +1774,7 @@ impl SimWorld {
             _ => 0,
         };
         // Q14: судьбы, грабёж, взятие, счастье, отход, роспуск пустых
+        let sally = self.siege_sally(bid);
         let _ = self.finish_battle(t, bid, winner, &fates);
         let conquered = matches!(b.kind, BattleKind::TownAssault | BattleKind::Siege)
             && winner == Side::Attacker
@@ -1795,6 +1792,7 @@ impl SimWorld {
             happiness,
             conquered,
             plundered: b.kind == BattleKind::Plunder && winner == Side::Attacker,
+            sally,
         });
         if self.combat.reports.len() > REPORTS_CAP {
             let extra = self.combat.reports.len() - REPORTS_CAP;

@@ -243,7 +243,8 @@ pub struct SiegeWorks {
     /// HP атрита построек всего (отчёт).
     pub tower_hp: i64,
     pub engines: Vec<EngineHp>,
-    /// Вылазка идёт: сохранённая гонка осады (вернётся, если вылазку отбили).
+    /// Вылазка идёт: гонка осады на её начало. Назад в осаду бой не вернётся: проигранная вылазка стоит города
+    /// (`x:57b2f0`).
     pub sally: Option<SiegeState>,
     pub sallies: u32,
     /// Раунд штурма, когда стена проломлена / ворота выбиты (для боевого вида и отчёта).
@@ -291,6 +292,9 @@ pub struct Taken {
     pub province: ProvinceId,
     pub kingdom: usize,
     pub by_siege: bool,
+    /// Осаждённые проиграли вылазку или бой с подошедшей выручкой.
+    #[serde(default)]
+    pub by_sally: bool,
     pub at_ms: u64,
 }
 
@@ -333,11 +337,6 @@ pub enum SiegeEvent {
         unit: UnitId,
     },
     SallyStarted {
-        battle: BattleId,
-        province: ProvinceId,
-    },
-    /// Вылазку отбили — гарнизон вернулся за стены, осада идёт дальше.
-    SallyRepulsed {
         battle: BattleId,
         province: ProvinceId,
     },

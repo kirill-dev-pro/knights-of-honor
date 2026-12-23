@@ -281,10 +281,6 @@ impl SimWorld {
         }
         if let Some((w, at)) = rt.ended {
             if rt_now >= at {
-                // Q17: отбитая вылазка — гарнизон за стенами, осада идёт дальше
-                if w == Side::Attacker && self.siege_sally_back(bid) {
-                    return true;
-                }
                 self.combat.fights.insert(bid, f);
                 self.fight_finish(t, bid, w);
                 return true;

@@ -283,6 +283,7 @@ fn report(
         happiness: 0,
         conquered: false,
         plundered: false,
+        sally: false,
     }
 }
 
