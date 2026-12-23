@@ -966,7 +966,8 @@ fn rebuild_lead(
 // ---------------------------------------------------------------------------------------------
 
 /// Shift+G: мятежники у своей армии и бой сразу в боевом виде (как Shift+B для панели Q15);
-/// с Alt — на переправе, с Ctrl — у лагеря мятежников.
+/// с Alt — на переправе, с Ctrl — у лагеря мятежников. Shift+' — самый большой бой в поле: по 18 отрядов
+/// (две полные армии) на сторону, замер кадров.
 #[allow(clippy::too_many_arguments)]
 fn debug_scene(
     keys: Res<ButtonInput<KeyCode>>,
@@ -976,7 +977,8 @@ fn debug_scene(
     mut open: ResMut<OpenWindows>,
 ) {
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if !(shift && keys.just_pressed(KeyCode::KeyG)) {
+    let big = keys.just_pressed(KeyCode::Quote);
+    if !(shift && (big || keys.just_pressed(KeyCode::KeyG))) {
         return;
     }
     let (Some(tables), Some(mut world)) = (tables, world) else {
@@ -1023,6 +1025,22 @@ fn debug_scene(
             "бой Q16: отладка — королю выдано отрядов {}",
             x.squads.len()
         );
+    }
+    if big {
+        for a in [id, r] {
+            let Some(x) = w.armies.armies.get_mut(&a) else {
+                continue;
+            };
+            let mut more = ["swordsman", "archer", "spearman", "cavalry"]
+                .iter()
+                .filter_map(|u| tables.army.unit(u))
+                .cycle();
+            while x.squads.len() < 2 * crate::sim::army::ARMY_SQUADS {
+                let Some(u) = more.next() else { break };
+                x.squads
+                    .push(crate::sim::army::Squad::full(&tables.army, u));
+            }
+        }
     }
     w.combat.rules.live = true;
     let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);

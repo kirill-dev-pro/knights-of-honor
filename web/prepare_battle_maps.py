@@ -276,7 +276,7 @@ def series(g):
 
 def wall_atlas(rings):
     """Куски стены всех видов, какие есть на картах, в наборах w (частокол), s (камень), b (вал), as / ab — арабские.
-    json: sets[набор]["вид_сторона"] = steps [[порог %, спрайт]…], caps, door [закрыта, выбита], deck [x, y, высота]."""
+    json: sets[набор]["вид_сторона"] = steps [[порог %, спрайт]…], caps, door [закрыта, выбита]."""
     houses = {}
     base = os.path.join(FULL, 'Defs', 'Structures', 'Castle')
     for d in (base, os.path.join(base, 'arab')):
@@ -315,9 +315,6 @@ def wall_atlas(rings):
                     d['caps'] = sprite(side_def['caps'])
                 if 'gate_image' in lv:
                     d['door'] = [sprite(lv['gate_image']), sprite(lv['gate_destr_image'])]
-                x, y = [int(v) for v in h.get('unit_offset', '0,0').split(',')]
-                lift = int(h.get('unit_height', 0)) or int(h.get('shoot_height', 0))
-                d['deck'] = [x, y, lift]
                 res['%d_%d' % (kind, side)] = d
     atlas, pos = pack(items, ATLAS_W)
     atlas.save(out('battle/castle.png'), optimize=True)

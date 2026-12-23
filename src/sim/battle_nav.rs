@@ -92,7 +92,7 @@ impl Piece {
     }
 
     /// Вдоль стены: сдвиг к соседнему куску, px.
-    fn along(&self) -> P {
+    pub fn along(&self) -> P {
         match self.side {
             1 | 16 => P::px(PIECE, 0),
             4 | 64 => P::px(0, PIECE),

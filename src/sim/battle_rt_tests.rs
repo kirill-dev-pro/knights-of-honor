@@ -1044,6 +1044,198 @@ fn castle_rings_open_only_where_they_should() {
     }
 }
 
+/// Поле штурма: целая стена `castle_arab_1` с лестницами у неё или без.
+fn castle_field(openings: Vec<Opening>) -> RtBattle {
+    let mut rt = RtBattle::new(10240);
+    rt.map = "castle_arab_1".into();
+    rt.diamond = true;
+    rt.wall = Some(wall_of(&rt.map, openings));
+    rt.defends = Some(Side::Defender);
+    rt.nav_sync();
+    rt
+}
+
+fn opening(n: usize, half: i64, kind: OpeningKind) -> Opening {
+    let c = castle("castle_arab_1").unwrap();
+    Opening {
+        pos: c.pieces[n].pos,
+        out: c.pieces[n].out(),
+        half: half * PX,
+        kind,
+    }
+}
+
+/// По стене ходят верхом и сходят внутрь города лестницей; обрушенный кусок губит стоящих на нём (VM).
+#[test]
+fn garrison_walks_the_wall_and_dies_with_it() {
+    let bt = &t().battle;
+    let mut rt = castle_field(vec![]);
+    let c = castle(&rt.map).unwrap();
+    let from = c.front[0];
+    let a = c.pieces[from].pos;
+    let to = c.front.iter().map(|&n| c.pieces[n].pos);
+    let b = to
+        .filter(|p| (400 * PX..700 * PX).contains(&p.dist(a)))
+        .min_by_key(|p| p.dist(a))
+        .expect("кусок стены поодаль");
+    let i = squad(&mut rt, Side::Defender, "archer", 20, a.x / PX, a.y / PX);
+    rt.set_post(bt, i, a, c.pieces[from].out());
+    assert!(rt.squads[i].up && rt.men_of(i).all(|m| rt.men[m].up));
+    rt.order_move(bt, i, b, None, false);
+    run(&mut rt, 900, |r| {
+        let nav = r.ground().unwrap();
+        let on = |m: usize| r.men[m].up && nav.deck(r.men[m].pos);
+        assert!(r.men_of(i).all(on), "с настила не сходят");
+        r.tick > 1 && r.squads[i].order == Order::None
+    });
+    assert!(rt.squads[i].pos.dist(b) < 100 * PX, "дошли поверху");
+    // в город
+    let inside = a - c.pieces[from].out().along(500 * PX);
+    let who = Pass::Town;
+    let inside = rt
+        .ground()
+        .unwrap()
+        .near((inside, false), who, 0, Some(true));
+    rt.order_move(bt, i, inside.unwrap(), None, false);
+    run(&mut rt, 1500, |r| {
+        r.tick > 1 && r.squads[i].order == Order::None
+    });
+    assert!(
+        !rt.squads[i].up && rt.men_of(i).all(|m| !rt.men[m].up),
+        "сошли"
+    );
+    assert_eq!(rt.squads[i].alive, 20);
+    // второй отряд — на куске, который рушат
+    let k = squad(&mut rt, Side::Defender, "archer", 20, a.x / PX, a.y / PX);
+    rt.set_post(bt, k, a, c.pieces[from].out());
+    rt.wall = Some(wall_of(
+        &rt.map,
+        vec![opening(from, 72, OpeningKind::Breach)],
+    ));
+    run(&mut rt, 3, |_| false);
+    assert!(rt.squads[k].alive < 20, "стена рухнула — на ней гибнут");
+    assert_eq!(rt.squads[i].alive, 20, "внизу целы");
+}
+
+/// Пехота обороны встаёт на стену и держит верх лестниц; осаждающие лезут по лестницам, конница — нет
+/// (`x:6abc60`, `x:6a7e80`).
+#[test]
+fn ladders_draw_both_sides() {
+    let c = castle("castle_arab_1").unwrap();
+    let spots = ladder_spots("castle_arab_1", c);
+    let up = spots.iter().map(|&n| opening(n, 12, OpeningKind::Ladder));
+    let mut rt = castle_field(up.collect());
+    let at = c.pieces[spots[0]].pos;
+    let out = c.pieces[spots[0]].out();
+    let foot = at + out.along(1200 * PX);
+    let mut mk = |side, unit: &str, p: P| {
+        let i = squad(&mut rt, side, unit, 30, p.x / PX, p.y / PX);
+        rt.squads[i].player = false;
+        i
+    };
+    let climb = mk(Side::Attacker, "swordsman", foot);
+    let horse = mk(Side::Attacker, "cavalry", foot + out.along(300 * PX));
+    let hold = mk(Side::Defender, "swordsman", at - out.along(500 * PX));
+    let (mut on_top, mut held) = (false, false);
+    run(&mut rt, 1200, |r| {
+        let nav = r.ground().unwrap();
+        on_top |= r.men_of(climb).any(|m| r.men[m].up);
+        held |= r.squads[hold].up;
+        let rides = |m: usize| r.men[m].up || nav.inside(r.men[m].pos);
+        assert!(!r.men_of(horse).any(rides), "конница по лестнице не лезет");
+        on_top && held
+    });
+    assert!(on_top, "штурмующие на стене");
+    assert!(held, "оборона поднялась к лестницам");
+}
+
+/// Вылазка (`x:6a9bd0`): целую стену ИИ города покидает только с перевесом больше 24 %.
+#[test]
+fn garrison_sallies_only_with_an_edge() {
+    for (squads, goes) in [(1, false), (3, true)] {
+        let mut rt = castle_field(vec![]);
+        let c = castle(&rt.map).unwrap();
+        let gate = c.gate_piece();
+        let (at, out) = (gate.pos, gate.out());
+        let p = at + out.along(900 * PX);
+        squad(&mut rt, Side::Attacker, "swordsman", 30, p.x / PX, p.y / PX);
+        let q = at - out.along(400 * PX);
+        let ours: Vec<usize> = (0..squads)
+            .map(|k| ai_squad(&mut rt, "swordsman", 30, q.x / PX, q.y / PX + k * 80, false))
+            .collect();
+        run(&mut rt, 600, |r| {
+            let nav = r.ground().unwrap();
+            ours.iter()
+                .any(|&i| !r.squads[i].up && !nav.inside(r.squads[i].pos))
+        });
+        let nav = rt.ground().unwrap();
+        let left = ours
+            .iter()
+            .any(|&i| !rt.squads[i].up && !nav.inside(rt.squads[i].pos));
+        assert_eq!((rt.sally, left), (goes, goes), "отрядов {squads}");
+    }
+}
+
+/// Идущие рядом свои расходятся: перескок отряда вбок и вперёд вместе с бойцами (`x:694280`).
+#[test]
+fn friends_on_the_march_step_aside() {
+    let bt = &t().battle;
+    let mut rt = RtBattle::new(10240);
+    let a = squad(&mut rt, Side::Attacker, "swordsman", 30, 2000, 5000);
+    let b = squad(&mut rt, Side::Attacker, "swordsman", 30, 2010, 5010);
+    for i in [a, b] {
+        rt.order_move(bt, i, P::px(6000, 5000), None, false);
+    }
+    run(&mut rt, 200, |_| false);
+    let d = rt.squads[a].pos.dist(rt.squads[b].pos);
+    assert!(d >= 90 * PX, "расстояние {} px", d / PX);
+    for i in [a, b] {
+        let s = &rt.squads[i];
+        let far = |m: usize| rt.men[m].pos.dist(s.slot_pos(rt.men[m].slot as usize));
+        assert!(rt.men_of(i).all(|m| far(m) < 120 * PX), "бойцы — с отрядом");
+    }
+}
+
+/// Великая держава (`x:574030`, `x:5722f0`): враг ИИ из первой пятёрки бьёт слабее — × 100 / (100 + %),
+/// остальные и держава игрока прибавки не имеют.
+#[test]
+fn great_nations_are_harder_to_hurt() {
+    let t = t();
+    let (mut w, id, a, b) = led_field();
+    let (us, foe) = (
+        w.armies.get(a).unwrap().kingdom().unwrap(),
+        w.armies.get(b).unwrap().kingdom().unwrap(),
+    );
+    let pct = |w: &SimWorld, side: Side| {
+        let rt = w.rt_battle(id).unwrap();
+        rt.squads
+            .iter()
+            .find(|s| s.side == side)
+            .unwrap()
+            .ctx
+            .kind_pct
+    };
+    let bonus = w.ai_difficulty(t).great_nation_defence_bonus;
+    assert!(bonus > 0);
+    for rank in [1, 9] {
+        let r = &mut w.diplomacy.power.ratings;
+        r.resize(40, 0);
+        for (k, v) in r.iter_mut().enumerate() {
+            *v = 1000 - k as i64;
+        }
+        r[foe] = if rank == 1 { 9000 } else { 0 };
+        r[us] = 8000;
+        w.advance(t, 1100);
+        let want = if rank == 1 {
+            10_000 / (100 + bonus) - 100
+        } else {
+            0
+        };
+        assert_eq!(pct(&w, Side::Attacker), want, "место {rank}");
+        assert_eq!(pct(&w, Side::Defender), 0, "игроку прибавки нет");
+    }
+}
+
 /// Дом на прямой обходят: ни одного бойца на занятой клетке, отряд дошёл.
 #[test]
 fn squads_walk_around_houses() {
@@ -1092,6 +1284,15 @@ fn rafts_carry_the_crossing() {
     rt.nav_sync();
     let a = squad(&mut rt, Side::Attacker, "swordsman", 30, 4000, 6400);
     assert!(rt.in_water(rt.squads[a].pos));
+    // расстановка: плот под отрядом сразу и переезжает с ним
+    rt.place(bt, a, P::px(4000, 6350), None);
+    assert_eq!((rt.rafts.len(), rt.rafts[0].squad), (1, Some(a as u16)));
+    rt.place(bt, a, P::px(4000, 6400), None);
+    assert_eq!((rt.rafts.len(), rt.rafts[0].pos), (1, rt.squads[a].pos));
+    assert!(
+        rt.men_of(a)
+            .all(|m| { rt.men[m].pos.dist(rt.rafts[0].pos) < 90 * PX })
+    );
     rt.order_move(bt, a, P::px(4000, 4300), None, false);
     run(&mut rt, 10, |_| false);
     assert_eq!(rt.rafts.len(), 1);

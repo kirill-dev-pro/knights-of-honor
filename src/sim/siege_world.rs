@@ -836,6 +836,10 @@ impl SimWorld {
                 a.squads.push(super::army::Squad::full(at, u));
             }
         }
+        // бывалые: смоук проверяет взятый город, а к осаждённым подходит подмога
+        for s in &mut a.squads {
+            s.xp = t.battle.xp.cap();
+        }
         a.engines.clear();
         for id in ["ladderman", "battering ram", "catapult", "trebuchet"] {
             if let Some(u) = at.unit(id) {

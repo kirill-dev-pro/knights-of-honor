@@ -436,6 +436,10 @@ impl SimWorld {
                 .collect();
             Self::rt_place(t, b, f, &mut rt, side, &new, from > 0);
         }
+        if from < rt.squads.len() {
+            // кого поставили на воду — те уже на плотах (`x:69da20` → `x:69b3e0`)
+            rt.ferry(bt);
+        }
         f.rt = Some(rt);
     }
 

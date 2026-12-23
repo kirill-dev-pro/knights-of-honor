@@ -10,14 +10,16 @@
 const { chromium } = require(process.env.PWCORE || 'playwright-core');
 
 const out = process.argv[2] || '.';
-const only = process.argv[3]; // field | siege | river | camp | tents; без него — все
+const only = process.argv[3]; // field | siege | river | camp | tents | fps (только по имени); без него — все
 
 async function run(scenario) {
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
-    args: [`--use-angle=${process.env.ANGLE || 'swiftshader'}`, '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    args: [`--use-angle=${process.env.ANGLE || 'swiftshader'}`, '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist',
+      // замер: кадры без ожидания развёртки
+      ...(process.env.UNCAP ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : [])],
   });
-  const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: Number(process.env.DSF || 1) });
   const logs = [];
   page.on('console', (m) => logs.push(m.type() + ': ' + m.text()));
   page.on('pageerror', (e) => logs.push('pageerror: ' + e.message));
@@ -99,18 +101,34 @@ async function run(scenario) {
     await waitLog('бой Q28: карта', b0, 60);
     await page.waitForTimeout(3000);
     await shot(`${scenario}_01_deploy`);
+    if (scenario === 'river') {
+      // камера стоит у своих: отряды на плотах до боя и в пути
+      await key('Space', 700);
+      await waitLog('бой Q16: бой начат', b0, 20);
+      await key('KeyA', 300);
+      await click(909, 703, 400, 'right');
+      await page.waitForTimeout(5000);
+      await shot('river_01_rafts');
+    }
     await click(909, 703, 1200);
     await shot(`${scenario}_02_middle`);
     await click(909 + 40, 703, 1200);
     await shot(`${scenario}_03_enemy`);
-    await key('Space', 700);
-    await waitLog('бой Q16: бой начат', b0, 20);
-    await key('KeyA', 300);
-    await click(909 + 40, 703, 400, 'right');
+    if (scenario !== 'river') {
+      await key('Space', 700);
+      await waitLog('бой Q16: бой начат', b0, 20);
+      await key('KeyA', 300);
+      await click(909 + 40, 703, 400, 'right');
+    }
     await click(909, 703, 400);
     await key('NumpadMultiply', 200);
     for (let i = 0; i < 6 && !has('бой Q15: исход', b0); i++) {
       await page.waitForTimeout(2500);
+      if (scenario === 'river') {
+        // второй щелчок по значку — камера к отряду: плот в пути, высадка, схватка на берегу
+        await click(420, 703, 150);
+        await click(420, 703, 400);
+      }
       await shot(`${scenario}_04_${i}`);
     }
   } else if (scenario === 'tents') {
@@ -149,6 +167,44 @@ async function run(scenario) {
     if (!sent()) throw new Error('приказ пополнить стрелы не принят:\n' + logs.slice(-12).join('\n'));
     await page.waitForTimeout(6000);
     await shot('tents_04_back');
+  } else if (scenario === 'fps') {
+    // Shift+' — по 18 отрядов на сторону: время кадра в расстановке, на ходу и в схватке
+    const b0 = logs.length;
+    await shiftKey("'", 'бой Q28: поле', b0);
+    await waitLog('бой Q28: карта', b0, 60);
+    await page.waitForTimeout(3000);
+    const frames = async (name) => {
+      const r = await page.evaluate(
+        () =>
+          new Promise((done) => {
+            const d = [];
+            let last = performance.now();
+            const t0 = last;
+            const step = () => {
+              const now = performance.now();
+              d.push(now - last);
+              last = now;
+              if (now - t0 < 6000) requestAnimationFrame(step);
+              else done(d.sort((a, b) => a - b));
+            };
+            requestAnimationFrame(step);
+          }),
+      );
+      const q = (p) => r[Math.min(r.length - 1, Math.floor(r.length * p))].toFixed(1);
+      const mean = r.reduce((a, b) => a + b, 0) / r.length;
+      console.log(`кадр ${name}: средний ${mean.toFixed(1)} мс (${(1000 / mean).toFixed(0)} к/с), медиана ${q(0.5)}, 95 % ${q(0.95)}, худший ${q(1)}`);
+      await shot(`fps_${name}`);
+    };
+    await frames('deploy');
+    await key('Space', 700);
+    await waitLog('бой Q16: бой начат', b0, 20);
+    await key('KeyA', 300);
+    await click(909 + 30, 703, 400, 'right');
+    await click(909, 703, 400);
+    await frames('march');
+    for (let i = 0; i < 240 && !has('бой Q28: контакт', b0); i++) await page.waitForTimeout(500);
+    await page.waitForTimeout(8000);
+    await frames('melee');
   } else if (scenario === 'field') {
     // 1. Shift+G — бой в боевом виде: поле по карте-шаблону, расстановка
     const b0 = logs.length;
@@ -253,6 +309,14 @@ async function run(scenario) {
     for (let i = 4; i < 10 && !has('бой Q15: исход', s1); i++) {
       await page.waitForTimeout(3000);
       await shot(`13_siege_${i}`);
+      if (i > 4) continue;
+      // отряды подошли — лазанье на обычной скорости
+      await key('NumpadMultiply', 200);
+      for (let k = 0; k < 3; k++) {
+        await page.waitForTimeout(4000);
+        await shot(`14_ladder_${k}`);
+      }
+      await key('NumpadMultiply', 200);
     }
   }
   if (process.env.SMOKE_LOGS) console.log(logs.join('\n'));
@@ -264,6 +328,7 @@ async function run(scenario) {
 }
 
 (async () => {
+  if (only === 'fps') await run(only);
   for (const s of ['field', 'siege', 'river', 'camp', 'tents']) if (!only || only === s) await run(s);
 })().catch((e) => {
   console.error(e);
