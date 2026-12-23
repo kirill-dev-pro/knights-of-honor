@@ -2,20 +2,27 @@
 //! (набор / оборона / вторжение / отзыв / бунтовщики), затем каждый маршал взвешивает действия по
 //! `difficulty.in2 [marshal decision weights]` и делает лучшее через приказы Q14.
 //!
-//! Веса (шапка `difficulty.in2`): подкрепление боя по оценке исхода (5 точек), грабёж (голодным — ферма
-//! дороже), присоединиться к грабежу, лагерь, укрепиться, атака армии по соотношению сил (≤ 50 % — 0,
-//! 50…100 % — 0…вес, ≥ 100 % — вес × соотношение), бунтовщики, уклониться от сильного врага (не
-//! вторжению), набор (на месте — `recruit_weight_deployed`, иначе за пустое место), за едой (от 0 у порога
-//! `army_low_food_treshold` до `buy_food_weight` у пустого обоза), войти в соседнюю провинцию,
-//! главная цель миссии, осада/штурм замка (× сила армии / сила замка, глубже во вражескую землю — меньше),
-//! пустой замок, последний замок игрока × `conquer_last_realm` %.
+//! Маршал — по exe (`x:708a90`, Q29): приказ держится, пока выполним; каждый ход из вариантов, которые
+//! могут его перебить ([`SimWorld::ai_order_level`]), один выбирается **случайно с весом** (`x:701ea0`), а не
+//! самый тяжёлый. Поэтому армия вторжения подолгу стоит лагерем (`camp_weight` 100 против
+//! `enter_realm_weight` 10) — отсюда темп войн оригинала (~провинция за 4–5 минут на завоевателя).
+//!
+//! Веса (шапка `difficulty.in2`): подкрепление боя по оценке исхода (5 точек), грабёж ближайшей зоны
+//! (голодным — ферма дороже), лагерь, укрепиться, атака армии по соотношению сил (≤ 50 % — 0, 50…100 % —
+//! 0…вес, ≥ 100 % — вес × соотношение), бунтовщики, уклониться от сильного врага (не вторжению), набор
+//! (на месте — `recruit_weight_deployed`, иначе за пустое место), за едой, войти в соседнюю провинцию,
+//! замок **провинции, где стоит армия** (сила армии / (3 за стены + гарнизон)), пустой замок, последний замок
+//! игрока (в `conquer_last_realm` % ходов не трогают). Со стенами — осада, без стен — штурм (`x:5620a0`).
 
 use crate::data::politmap::ProvinceId;
 
 use super::ai::{AiDifficulty, Mission};
 use super::ai_eval::army_power;
-use super::army::{ARMY_SQUADS, ArmyId, ArmyState, BattleId, BattleKind, MPX, Order, Side, Target};
-use super::army_map::dist_mpx;
+use super::army::{
+    ARMY_SQUADS, Army, ArmyId, ArmyState, BattleId, BattleKind, MPX, Order, Side, Squad, Target,
+    UnitId,
+};
+use super::army_map::{LinkKind, dist_mpx};
 use super::army_world::RecruitInto;
 use super::court::Task;
 use super::rng::SimRng;
@@ -23,9 +30,12 @@ use super::tables::{Profession, SimTables};
 use super::world::SimWorld;
 use super::zones::ZoneKind;
 
-/// `AI_ASSAULT`: штурм, если армия сильнее замка на столько %; иначе — осада (с `AI_SIEGE` %).
-pub const AI_ASSAULT_RATIO: i64 = 120;
-pub const AI_SIEGE_RATIO: i64 = 50;
+/// `AI_INVADERS`: армий вторжения на одну вражескую державу (`x:70ffd0`: 4 прохода по врагам).
+pub const AI_INVADERS_PER_ENEMY: usize = 4;
+/// `AI_CAMP`: лагерь держат столько мс, потом решают заново (`x:705390`).
+pub const AI_CAMP_MS: u64 = 60_000;
+/// `AI_FIGHT_RADIUS`: на вражескую армию идут с этого расстояния, мировые px (`x:7083c0`: 300).
+pub const AI_FIGHT_RADIUS: i64 = 300;
 /// `AI_RECRUITS`: отрядов за ход на армию.
 pub const AI_RECRUITS_PER_TURN: usize = 2;
 /// `AI_DEFENDERS`: армий на одну угрожаемую провинцию.
@@ -33,9 +43,6 @@ pub const AI_DEFENDERS_PER_PROVINCE: usize = 2;
 /// `AI_PEACE_ARMY`: в мирное время армия набирается до `min_invade_army_squads` и держит в казне
 /// резерв + столько.
 pub const AI_PEACE_ARMY_RESERVE: i64 = 1500;
-/// `AI_SIEGE_FOOD`: осаду начинают с обозом не меньше этого %.
-pub const AI_SIEGE_FOOD_PCT: i64 = 50;
-
 /// Действие маршала.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarshalAct {
@@ -49,6 +56,12 @@ pub enum MarshalAct {
     GoTo(ProvinceId),
     Camp,
     Fortify,
+}
+
+/// Случайный вариант с вероятностью по весу; все веса 0 — ничего.
+fn pick<T: Copy>(rng: &mut SimRng, opts: &[(u64, T)]) -> Option<T> {
+    let w: Vec<u64> = opts.iter().map(|x| x.0).collect();
+    (w.iter().sum::<u64>() > 0).then(|| opts[rng.weighted(&w)].1)
 }
 
 impl SimWorld {
@@ -72,9 +85,9 @@ impl SimWorld {
             if self.armies.get(id).is_none_or(|a| a.in_battle().is_some()) {
                 continue;
             }
-            self.ai_assign_mission(t, d, k, id);
-            if let Some(act) = self.ai_marshal_choice(t, d, k, id) {
-                self.ai_do(t, d, k, id, act, now, rng);
+            self.ai_assign_mission(t, d, k, id, rng);
+            if let Some(act) = self.ai_marshal_choice(t, d, k, id, now, rng) {
+                self.ai_do(t, d, k, id, act, now);
             }
         }
     }
@@ -173,53 +186,139 @@ impl SimWorld {
             .count()
     }
 
-    /// Цель вторжения для армии: вражеская провинция, достижимая по суше, с наибольшей
-    /// `ценность / (1 + переходы)`; пустой замок × 2, цель войны × 3, последний замок игрока ×
-    /// `conquer_last_realm` %. Против игрока — пока армий вторжения меньше предела `invade_levels`.
+    /// Как провинция `p` граничит с державой `k` (`x:66ee40`, матрица `x:66b4e0`/`66b710`; ИЛИ по всем
+    /// провинциям державы): 1 — по суше, 2 — морем, 4 — через одну по суше, 8 — через одну морем.
+    fn realm_relation(&self, k: usize, p: ProvinceId) -> u8 {
+        let map = self.army_map();
+        let links = |p: ProvinceId| map.links.get(p as usize).into_iter().flatten();
+        let bit = |kind: LinkKind| if kind == LinkKind::Sea { 2u8 } else { 1 };
+        let ours = |q: ProvinceId| self.province(q).and_then(|x| x.owner) == Some(k);
+        let mut r = 0;
+        for a in links(p) {
+            if ours(a.to) {
+                r |= bit(a.kind);
+            }
+            for b in links(a.to) {
+                if ours(b.to) {
+                    r |= if bit(a.kind) & bit(b.kind) & 1 != 0 {
+                        4
+                    } else {
+                        8
+                    };
+                }
+            }
+        }
+        r
+    }
+
+    /// Насколько держава `k` хочет провинцию `p` врага `e` (`x:7048c0`), 0…100: есть с врагом общая
+    /// сухопутная граница — только приграничные (100), заморские соседние (30); нет — заморские соседние
+    /// (10, а если и через одну по суше — 100) и через одну (10). Меньше 2 — замок не штурмуют и не
+    /// осаждают: завоеватель берёт провинции по кромке, а не вглубь.
+    pub fn realm_attraction(&self, k: usize, e: usize, p: ProvinceId) -> i64 {
+        let whole = self.kingdoms[e]
+            .provinces
+            .iter()
+            .fold(0, |r, &q| r | self.realm_relation(k, q));
+        let r = self.realm_relation(k, p);
+        let has = |b: u8| r & b != 0;
+        if whole & 1 != 0 {
+            match () {
+                _ if has(1) => 100,
+                _ if has(2) => 30,
+                _ => has(4) as i64,
+            }
+        } else if whole & 6 != 0 {
+            match () {
+                _ if has(2) => 10 + 90 * has(4) as i64,
+                _ if has(4) => 10,
+                _ => has(8) as i64,
+            }
+        } else {
+            100 * has(8) as i64
+        }
+    }
+
+    /// Цель вторжения для армии (`x:706e80`): случайная с весом провинция врага. Армия уже на земле врага —
+    /// из соседних провинций той же державы, иначе из всех достижимых по суше, вес `ценность ×
+    /// притягательность / (1 + переходы)` ([`Self::realm_attraction`]); цель войны × 3, где уже дерётся третий — вдвое меньше. Враг — только сосед
+    /// (`x:7047e0`), на каждого — не больше [`AI_INVADERS_PER_ENEMY`] армий; против игрока — ещё и предел
+    /// `invade_levels` на всех ИИ.
     pub fn ai_invasion_target(
         &self,
         t: &SimTables,
         d: &AiDifficulty,
         k: usize,
         army: ArmyId,
+        rng: &mut SimRng,
     ) -> Option<(usize, ProvinceId)> {
         let a = self.armies.get(army)?;
-        let enemies = self.enemies_of(k);
-        let player_ok = self.player.is_none_or(|p| {
-            !enemies.contains(&p)
-                || self.ai_invasions_vs_player() < d.invade_cap(self.kingdoms[p].provinces.len())
+        let near = self.neighbours(k);
+        let missions = &self.ai.kingdoms.get(k)?.missions;
+        let sent = |e: usize| {
+            missions
+                .iter()
+                .filter(|(x, m)| {
+                    *x != army && matches!(m, Mission::Invade { enemy, .. } if *enemy == e)
+                })
+                .count()
+        };
+        let mut enemies = self.enemies_of(k);
+        enemies.retain(|&e| {
+            near.contains(&e)
+                && sent(e) < AI_INVADERS_PER_ENEMY
+                && (Some(e) != self.player
+                    || self.ai_invasions_vs_player()
+                        < d.invade_cap(self.kingdoms[e].provinces.len()))
         });
-        let goal = self.ai.kingdoms.get(k).and_then(|x| x.war_goal);
-        let mut best: Option<(i64, usize, ProvinceId)> = None;
-        for &e in &enemies {
-            if Some(e) == self.player && !player_ok {
-                continue;
+        let goal = self.ai.kingdoms[k].war_goal;
+        let here = self.province(a.province).and_then(|p| p.owner);
+        let around = self.ai_adjacent(a.province);
+        let mut opts: Vec<(u64, (usize, ProvinceId))> = Vec::new();
+        // сперва — соседние провинции державы, на чьей земле стоим, потом — любые
+        for step in [true, false] {
+            for &e in &enemies {
+                for &p in &self.kingdoms[e].provinces {
+                    if step && !(here == Some(e) && (p == a.province || around.contains(&p))) {
+                        continue;
+                    }
+                    let Some(hops) = self.ai_hops(k, a.province, p) else {
+                        continue;
+                    };
+                    let want = self.realm_attraction(k, e, p);
+                    if want < 2 {
+                        continue;
+                    }
+                    let mut v = self.realm_value(t, k, p).total().max(1) * want / (1 + hops as i64);
+                    if goal == Some(p) {
+                        v *= 3;
+                    }
+                    if self.armies.battles.values().any(|b| {
+                        b.province == p
+                            && b.attacker_kingdom != Some(k)
+                            && b.defender_kingdom != Some(k)
+                    }) {
+                        v /= 2;
+                    }
+                    opts.push((v.max(1) as u64, (e, p)));
+                }
             }
-            let last = Some(e) == self.player && self.kingdoms[e].provinces.len() == 1;
-            for &p in &self.kingdoms[e].provinces {
-                let Some(hops) = self.ai_hops(k, a.province, p) else {
-                    continue;
-                };
-                let mut v = self.realm_value(t, k, p).total().max(1) / (1 + hops as i64);
-                if self.castle_empty(p) {
-                    v *= 2;
-                }
-                if goal == Some(p) {
-                    v *= 3;
-                }
-                if last {
-                    v = v * d.conquer_last_realm / 100;
-                }
-                if best.is_none_or(|(bv, _, bp)| v > bv || (v == bv && p < bp)) {
-                    best = Some((v, e, p));
-                }
+            if !opts.is_empty() {
+                break;
             }
         }
-        best.map(|(_, e, p)| (e, p))
+        pick(rng, &opts)
     }
 
     /// Пересмотр миссии армии.
-    fn ai_assign_mission(&mut self, t: &SimTables, d: &AiDifficulty, k: usize, id: ArmyId) {
+    fn ai_assign_mission(
+        &mut self,
+        t: &SimTables,
+        d: &AiDifficulty,
+        k: usize,
+        id: ArmyId,
+        rng: &mut SimRng,
+    ) {
         let Some(a) = self.armies.get(id) else { return };
         let squads = a.squads.len();
         let cur = self.ai.mission(k, id).unwrap_or(Mission::Recruit);
@@ -278,20 +377,72 @@ impl SimWorld {
         }
         if matches!(next, Mission::Recruit | Mission::Recall)
             && squads >= d.min_invade_army_squads
-            && let Some((enemy, target)) = self.ai_invasion_target(t, d, k, id)
+            && let Some((enemy, target)) = self.ai_invasion_target(t, d, k, id, rng)
         {
             next = Mission::Invade { enemy, target };
         }
         self.ai.set_mission(k, id, next);
     }
 
-    /// Варианты маршала с весами; лучший (при равенстве — первый).
+    /// Чем можно перебить нынешний приказ армии (`x:704a30`): 0 — любым вариантом, 1 (поход в провинцию) —
+    /// лагерем и дальше, 2 (лагерь) — замком, грабежом, боем, 3 (грабёж, осада) — боем, 4 (атака армии) —
+    /// только подкреплением. Лагерь через [`AI_CAMP_MS`] — снова 0. Штурм в exe — 0 (там выбор по хешу
+    /// армии и приказа не меняется сам собой), у нас — 3.
+    fn ai_order_level(a: &Army, now: u64) -> u8 {
+        match a.state {
+            ArmyState::Camping { since_ms } | ArmyState::Fortified { since_ms } => {
+                if now < since_ms + AI_CAMP_MS { 2 } else { 0 }
+            }
+            _ if a.is_marching() => match a.target {
+                Some(Target::Zone(..) | Target::Siege(_) | Target::Town(_)) => 3,
+                Some(Target::Army(_)) => 4,
+                Some(Target::Camp(_)) => 2,
+                _ => 1,
+            },
+            _ => 0,
+        }
+    }
+
+    /// Сила армии для веса замка (`x:55a390`): отряд — (ступень + 2) × (бойцы + 1) / полный состав, гвардия
+    /// маршала — вполовину; машины не в счёт.
+    fn ai_strength(t: &SimTables, squads: &[Squad], guard: Option<(UnitId, u32)>) -> i64 {
+        let one = |unit: UnitId, level: i64, men: u32| -> i64 {
+            (level + 2) * (men as i64 + 1) / (t.army.def(unit).size.max(1) as i64)
+        };
+        let line: i64 = squads
+            .iter()
+            .filter(|s| s.men > 0 && !t.army.def(s.unit).siege)
+            .map(|s| 2 * one(s.unit, t.battle.xp.level(s.xp) as i64, s.men))
+            .sum();
+        let head = guard.map_or(0, |(u, men)| one(u, 0, men));
+        (line + head) / 2
+    }
+
+    /// Оборона замка для веса осады / штурма: 3 за стены + сила гарнизона и армий в городе (`x:708a90`).
+    fn ai_castle_defence(&self, t: &SimTables, p: ProvinceId) -> i64 {
+        let owner = self.province(p).and_then(|x| x.owner);
+        let g = self
+            .armies
+            .garrison(p)
+            .map_or(0, |g| Self::ai_strength(t, &g.squads, None));
+        let inside: i64 = self
+            .armies
+            .in_province(p)
+            .filter(|a| a.in_town && a.owner == owner)
+            .map(|a| Self::ai_strength(t, &a.squads, Some((t.army.guard, a.guard))))
+            .sum();
+        3 * self.has_walls(t, p) as i64 + g + inside
+    }
+
+    /// Варианты маршала с весами — только те, что могут перебить нынешний приказ.
     pub fn ai_marshal_options(
         &self,
         t: &SimTables,
         d: &AiDifficulty,
         k: usize,
         id: ArmyId,
+        now: u64,
+        rng: &mut SimRng,
     ) -> Vec<(i64, MarshalAct)> {
         let mut opts: Vec<(i64, MarshalAct)> = Vec::new();
         let Some(a) = self.armies.get(id) else {
@@ -309,6 +460,9 @@ impl SimWorld {
         let low = food_pct < thr;
         let mission = self.ai.mission(k, id).unwrap_or(Mission::Recruit);
         let squads = a.squads.len();
+        let level = Self::ai_order_level(a, now);
+        let invading = matches!(mission, Mission::Invade { .. });
+        let abroad = self.hostile_province(Some(k), None, here);
         let friend = |o: Option<usize>| o.is_some_and(|o| o == k || self.allied(k, o));
 
         // подкрепление боёв в этой провинции
@@ -360,20 +514,29 @@ impl SimWorld {
             opts.push((w, MarshalAct::Reinforce(b.id, side)));
         }
 
-        // грабёж зон врага здесь
-        if self.hostile_province(Some(k), None, here)
+        // грабёж одной целой зоны врага здесь (в exe — ближайшей, `x:705520`; у нас зоны без своих точек:
+        // голодным — ферма, иначе первая)
+        if level <= 2
+            && abroad
+            && (invading || low)
             && let Some(p) = self.province(here)
         {
-            for (zi, z) in p.zones.iter().enumerate() {
-                let busy = self
-                    .armies
-                    .battles
-                    .values()
-                    .any(|b| b.province == here && b.zone == Some(zi as u16));
-                if busy || z.is_ruined() {
-                    continue;
-                }
-                let w = if low && z.kind == ZoneKind::Farm {
+            let near = p
+                .zones
+                .iter()
+                .enumerate()
+                .filter(|(zi, z)| {
+                    !z.is_ruined()
+                        && !self
+                            .armies
+                            .battles
+                            .values()
+                            .any(|b| b.province == here && b.zone == Some(*zi as u16))
+                })
+                .map(|(zi, z)| (!(low && z.kind == ZoneKind::Farm), zi, z.kind))
+                .min_by_key(|&(other, zi, _)| (other, zi));
+            if let Some((_, zi, kind)) = near {
+                let w = if low && kind == ZoneKind::Farm {
                     d.plunder_weight_hungry
                 } else {
                     d.plunder_weight
@@ -382,88 +545,89 @@ impl SimWorld {
             }
         }
 
-        // враги здесь и по соседству
-        let near: Vec<ProvinceId> = std::iter::once(here)
-            .chain(self.ai_adjacent(here))
-            .collect();
-        let mut strongest_here = 0;
+        // враги рядом (`x:7083c0`: 300 px; армия обороны — по всей своей провинции)
+        let guards = matches!(mission, Mission::Defend(p) | Mission::Rebels(p) if p == here);
+        let mut strongest = 0;
         for b in self.armies.armies.values() {
-            if b.id == id || b.at_sea || b.in_battle().is_some() || !near.contains(&b.province) {
+            if level > 3 || b.id == id || b.at_sea || b.in_battle().is_some() || b.in_town {
                 continue;
             }
-            if b.in_town || !self.hostile(a, b) {
+            let close = dist_mpx(b.pos, a.pos) <= AI_FIGHT_RADIUS * MPX;
+            if !(close || guards && b.province == here) || !self.hostile(a, b) {
                 continue;
             }
             let bp = army_power(t, b).max(1);
-            if b.province == here {
-                strongest_here = strongest_here.max(bp);
-            }
+            strongest = strongest.max(bp);
             let ratio = power * 100 / bp;
+            // армия набора лезет в бой только при полуторном перевесе
+            if matches!(mission, Mission::Recruit | Mission::Recall) && ratio < 150 {
+                continue;
+            }
             let base = if b.owner.is_none() {
                 d.fight_rebel_weight
             } else {
                 d.fight_enemy_weight
             };
-            let mut w = AiDifficulty::fight_weight(base, ratio);
-            if b.province != here {
-                w /= 2;
-            }
-            opts.push((w, MarshalAct::Fight(b.id)));
+            opts.push((
+                AiDifficulty::fight_weight(base, ratio),
+                MarshalAct::Fight(b.id),
+            ));
         }
         // уклониться от сильного (не вторжению)
-        if strongest_here > 0
-            && power * 100 / strongest_here <= 50
-            && !matches!(mission, Mission::Invade { .. })
+        if strongest > 0
+            && power * 100 / strongest <= 50
+            && !invading
             && let Some(home) = self.ai_nearest_own(k, a.pos, Some(here))
         {
             opts.push((d.avoid_enemy_weight, MarshalAct::Retreat(home)));
         }
 
-        // замки: здесь и цель вторжения
-        let mut castles: Vec<ProvinceId> = Vec::new();
-        if self.hostile_province(Some(k), None, here) {
-            castles.push(here);
-        }
-        if let Mission::Invade { target, .. } = mission
-            && !castles.contains(&target)
-        {
-            castles.push(target);
-        }
-        for p in castles {
-            if !self.hostile_province(Some(k), None, p) {
-                continue;
-            }
-            let empty = self.castle_empty(p);
-            let cs = self.castle_power(t, p).max(1);
-            let ratio = power * 100 / cs;
-            if !empty && ratio < AI_SIEGE_RATIO {
-                continue;
-            }
-            let mut w = if empty {
+        // замок провинции, где стоим; со стенами — осада, без — штурм
+        if level <= 2 && abroad && invading {
+            let def = self.ai_castle_defence(t, here);
+            let mut w = if def == 0 {
                 d.empty_castle_weight
             } else {
-                d.attack_castle_weight * ratio.min(300) / 100
+                Self::ai_strength(t, &a.squads, Some((t.army.guard, a.guard)))
+                    * d.attack_castle_weight
+                    / def
             };
-            if p != here {
-                let depth = self.ai_hops(k, here, p).unwrap_or(9) as i64;
-                w /= 1 + depth;
+            let owner = self.province(here).and_then(|x| x.owner);
+            if def > 0 && owner.is_some_and(|e| self.realm_attraction(k, e, here) < 2) {
+                w = 0;
             }
-            let owner = self.province(p).and_then(|x| x.owner);
             if owner.is_some()
                 && owner == self.player
                 && self.kingdoms[owner.unwrap()].provinces.len() == 1
+                && rng.chance_pct(d.conquer_last_realm)
             {
-                w = w * d.conquer_last_realm / 100;
+                w = 0;
             }
-            if matches!(mission, Mission::Invade { target, .. } if target == p) {
-                w = w.max(d.primary_target_weight);
+            opts.push((
+                w,
+                if self.has_walls(t, here) {
+                    MarshalAct::Siege(here)
+                } else {
+                    MarshalAct::Assault(here)
+                },
+            ));
+        }
+
+        // лагерь и укрепиться: не голодной армии хотя бы из двух отрядов; на ходу — только на земле врага
+        // и через раз
+        if level <= 1
+            && !low
+            && !a.in_town
+            && squads > 1
+            && (!a.is_marching() || (invading && abroad && rng.chance_pct(50)))
+        {
+            opts.push((d.camp_weight, MarshalAct::Camp));
+            if a.bonus.can_fortify {
+                opts.push((d.fortify_weight, MarshalAct::Fortify));
             }
-            let assault = empty || ratio >= AI_ASSAULT_RATIO || !self.has_walls(t, p);
-            if assault {
-                opts.push((w, MarshalAct::Assault(p)));
-            } else if food_pct >= AI_SIEGE_FOOD_PCT {
-                opts.push((w, MarshalAct::Siege(p)));
-            }
+        }
+        if level > 0 {
+            return opts;
         }
 
         // набор
@@ -476,14 +640,22 @@ impl SimWorld {
             squads < ARMY_SQUADS
         };
         if want {
+            let w = if matches!(mission, Mission::Recruit | Mission::Recall) {
+                d.recruit_weight
+            } else {
+                d.recruit_weight_per_slot * (ARMY_SQUADS - squads) as i64
+            };
             if can_here {
-                opts.push((d.recruit_weight_deployed, MarshalAct::Recruit));
-            } else if let Some(p) = self.ai_recruit_site(t, d, k, id) {
-                let w = if matches!(mission, Mission::Recruit | Mission::Recall) {
-                    d.recruit_weight
+                // уже в городе — добирает почти наверняка
+                let w = if a.in_town {
+                    d.recruit_weight_deployed
                 } else {
-                    d.recruit_weight_per_slot * (ARMY_SQUADS - squads) as i64
+                    w
                 };
+                opts.push((w, MarshalAct::Recruit));
+            } else if (own_here || !invading)
+                && let Some(p) = self.ai_recruit_site(t, d, k, id)
+            {
                 opts.push((w, MarshalAct::GoTo(p)));
             }
         }
@@ -502,16 +674,9 @@ impl SimWorld {
             Mission::Defend(p) | Mission::Rebels(p) if p != here => {
                 opts.push((d.primary_target_weight, MarshalAct::GoTo(p)));
             }
-            Mission::Defend(_) | Mission::Rebels(_) => {
-                if a.bonus.can_fortify {
-                    opts.push((d.fortify_weight, MarshalAct::Fortify));
-                } else {
-                    opts.push((d.camp_weight, MarshalAct::Camp));
-                }
-            }
             Mission::Recruit | Mission::Recall if !own_here => {
                 if let Some(home) = self.ai_nearest_own(k, a.pos, None) {
-                    let w = if self.hostile_province(Some(k), None, here) {
+                    let w = if abroad {
                         d.enter_realm_weight_no_rec
                     } else {
                         d.enter_realm_weight_recruit
@@ -519,39 +684,30 @@ impl SimWorld {
                     opts.push((w, MarshalAct::GoTo(home)));
                 }
             }
-            Mission::Invade { target, .. } => {
-                // к цели, если до замка не дотянуться (сила мала) — хотя бы войти в соседнюю провинцию
-                if !opts
-                    .iter()
-                    .any(|(_, x)| matches!(x, MarshalAct::Assault(_) | MarshalAct::Siege(_)))
-                {
-                    opts.push((d.enter_realm_weight, MarshalAct::GoTo(target)));
-                }
+            Mission::Invade { target, .. } if target != here => {
+                opts.push((d.enter_realm_weight, MarshalAct::GoTo(target)));
             }
-            _ => {
-                if !a.is_marching() && !matches!(a.state, ArmyState::Camping { .. }) {
-                    opts.push((d.camp_weight / 10, MarshalAct::Camp));
-                }
-            }
+            _ => {}
         }
         opts
     }
 
+    /// Выбор маршала: случайный вариант с вероятностью по весу (`x:701ea0`); нечего — приказ остаётся.
     pub fn ai_marshal_choice(
         &self,
         t: &SimTables,
         d: &AiDifficulty,
         k: usize,
         id: ArmyId,
+        now: u64,
+        rng: &mut SimRng,
     ) -> Option<MarshalAct> {
-        let opts = self.ai_marshal_options(t, d, k, id);
-        let mut best: Option<(i64, MarshalAct)> = None;
-        for (w, act) in opts {
-            if w > 0 && best.is_none_or(|(bw, _)| w > bw) {
-                best = Some((w, act));
-            }
-        }
-        best.map(|(_, a)| a)
+        let opts: Vec<(u64, MarshalAct)> = self
+            .ai_marshal_options(t, d, k, id, now, rng)
+            .into_iter()
+            .map(|(w, x)| (w.max(0) as u64, x))
+            .collect();
+        pick(rng, &opts)
     }
 
     /// До `n` лучших по силе за золото отрядов, которые армия может нанять в `p` сейчас (резерв казны:
@@ -565,7 +721,7 @@ impl SimWorld {
         id: ArmyId,
         p: ProvinceId,
         n: usize,
-    ) -> Vec<super::army::UnitId> {
+    ) -> Vec<UnitId> {
         let Some(a) = self.armies.get(id) else {
             return Vec::new();
         };
@@ -582,7 +738,7 @@ impl SimWorld {
         let want_engine =
             a.squads.len() >= d.min_squads_for_siege_equipment && a.engines.is_empty();
         let at = &t.army;
-        let mut opts: Vec<(i64, super::army::UnitId, bool, i64)> = self
+        let mut opts: Vec<(i64, UnitId, bool, i64)> = self
             .recruit_options(t, k, p, RecruitInto::Army(id))
             .into_iter()
             .filter(|o| o.ok() && o.gold <= gold)
@@ -647,7 +803,6 @@ impl SimWorld {
         id: ArmyId,
         act: MarshalAct,
         now: u64,
-        _rng: &mut SimRng,
     ) {
         let Some(a) = self.armies.get(id) else { return };
         let target = a.target;
@@ -718,22 +873,8 @@ impl SimWorld {
                 }
                 Ok(())
             }
-            MarshalAct::Camp => {
-                if a.in_town
-                    || matches!(
-                    a.state,
-                    ArmyState::Camping { .. } | ArmyState::Fortified { .. }
-                ) {
-                    return;
-                }
-                self.camp_army(id, false)
-            }
-            MarshalAct::Fortify => {
-                if matches!(a.state, ArmyState::Fortified { .. }) {
-                    return;
-                }
-                self.camp_army(id, true)
-            }
+            MarshalAct::Camp => self.camp_army(id, false),
+            MarshalAct::Fortify => self.camp_army(id, true),
         };
         let _ = res;
     }

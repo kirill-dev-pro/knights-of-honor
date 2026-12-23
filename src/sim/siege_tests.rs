@@ -562,6 +562,46 @@ fn winning_sally_lifts_the_siege() {
 // ИИ осады (Q21, Q18)
 // ---------------------------------------------------------------------------------------------
 
+/// Две минуты проверок ИИ осады (раз в секунду), остальной мир стоит.
+fn ai_minutes(w: &mut SimWorld, t: &SimTables, id: BattleId) {
+    for _ in 0..120 {
+        w.armies.time_ms += 1000;
+        w.siege_ai(t, id);
+        if w.armies.battles[&id].kind != BattleKind::Siege || w.siege_sally(id) {
+            break;
+        }
+    }
+}
+
+/// Шансы exe (`x:57c280`): до 20-й секунды ИИ не решает; при оценке 31…: `оценка × 5` ‰ в секунду, при
+/// перевесе ≤ 30 % — никогда.
+#[test]
+fn ai_assault_waits_twenty_seconds_and_needs_an_edge() {
+    let t = t();
+    let (mut w, _, paris, a) = siege_setup(&["palisade"], &["swordsman"; 6]);
+    w.armies.armies.get_mut(&a).unwrap().squads.clear();
+    add_squads(&mut w, a, &["swordsman"; 6]);
+    w.player = None;
+    let id = w
+        .request_battle(t, BattleKind::Siege, paris, vec![a], vec![])
+        .unwrap();
+    let est = w.siege_estimate(t, id);
+    assert!((0..=30).contains(&est), "равные силы: {est}");
+    w.diplomacy.ai_paused = false;
+    ai_minutes(&mut w, t, id);
+    assert_eq!(w.armies.battles[&id].kind, BattleKind::Siege);
+    // гарнизон почти выбит — штурм, но не раньше 20-й секунды
+    for s in &mut w.armies.garrisons[paris as usize - 1].squads {
+        s.men = 1;
+    }
+    let from = w.armies.time_ms;
+    w.armies.battles.get_mut(&id).unwrap().started_ms = from;
+    w.sieges.works.get_mut(&id).unwrap().next_ai_ms = 0;
+    ai_minutes(&mut w, t, id);
+    assert_eq!(w.armies.battles[&id].kind, BattleKind::TownAssault);
+    assert!(w.armies.time_ms - from >= 20_000);
+}
+
 #[test]
 fn ai_besieger_assaults_with_engines_and_ai_defender_sallies() {
     let t = t();
@@ -580,7 +620,7 @@ fn ai_besieger_assaults_with_engines_and_ai_defender_sallies() {
     );
     w.player = None;
     w.diplomacy.ai_paused = false;
-    w.siege_ai(t, id);
+    ai_minutes(&mut w, t, id);
     assert_eq!(w.armies.battles[&id].kind, BattleKind::TownAssault);
     assert!(
         siege_events(&mut w)
@@ -597,7 +637,7 @@ fn ai_besieger_assaults_with_engines_and_ai_defender_sallies() {
     run(&mut w, t, 10_500);
     w.player = Some(k);
     w.diplomacy.ai_paused = false;
-    w.siege_ai(t, id);
+    ai_minutes(&mut w, t, id);
     assert_eq!(w.armies.battles[&id].kind, BattleKind::Siege);
     // защитник-ИИ сильнее вдвое — вылазка
     let (mut w, k, paris, a) = siege_setup(&["palisade"], &["feudal knight"; 6]);
@@ -608,7 +648,7 @@ fn ai_besieger_assaults_with_engines_and_ai_defender_sallies() {
     run(&mut w, t, 10_500);
     w.player = Some(k);
     w.diplomacy.ai_paused = false;
-    w.siege_ai(t, id);
+    ai_minutes(&mut w, t, id);
     assert!(w.siege_sally(id), "вылазка ИИ");
 }
 
@@ -633,7 +673,7 @@ fn famous_rebels_siege_runs_through_q17() {
     run(&mut w, t, 10_500);
     w.diplomacy.ai_paused = false;
     w.player = Some(k);
-    w.siege_ai(t, id);
+    ai_minutes(&mut w, t, id);
     assert_eq!(
         w.armies.battles[&id].kind,
         BattleKind::TownAssault,

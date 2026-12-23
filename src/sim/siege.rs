@@ -120,12 +120,15 @@ pub struct SiegeRules {
     pub building_towers: bool,
     /// `SIEGE_BOMBARD`: машины бьют стены и в осаде (до штурма). В exe шаг осады стен не трогает.
     pub bombard: bool,
-    /// `AI_SALLY`: ИИ-защитник делает вылазку, когда его сила ≥ этого % силы осаждающих.
-    pub sally_ratio_pct: i64,
-    /// `AI_SIEGE_ASSAULT`: ИИ-осаждающий штурмует с машинами или лестницами при перевесе ≥ %; пролом
-    /// или выбитые ворота — штурм при равенстве.
-    pub ai_assault_ratio_pct: i64,
-    /// `AI_SIEGE_CHECK`: как часто ИИ пересматривает осаду, мс.
+    /// `AI_SIEGE_AFTER`: ИИ решает о штурме и вылазке с этой мс осады (exe `x:57c280`: 20 000).
+    pub ai_after_ms: u64,
+    /// `AI_SALLY`: шанс вылазки ИИ-защитника за проверку, ‰ = перевес, % / это число (exe: / 2).
+    pub ai_sally_div: i64,
+    /// `AI_SIEGE_ASSAULT`: ИИ-осаждающий штурмует, когда перевес больше этого % (exe: 30)…
+    pub ai_assault_est: i64,
+    /// …с шансом за проверку, ‰ = перевес, % × это число (exe: × 5).
+    pub ai_assault_pm: i64,
+    /// `AI_SIEGE_CHECK`: как часто ИИ пересматривает осаду, мс (exe: раз в секунду).
     pub ai_check_ms: u64,
 }
 
@@ -147,9 +150,11 @@ impl Default for SiegeRules {
             tower_engine_mult: 10,
             building_towers: true,
             bombard: false,
-            sally_ratio_pct: 150,
-            ai_assault_ratio_pct: 120,
-            ai_check_ms: 5000,
+            ai_after_ms: 20_000,
+            ai_sally_div: 2,
+            ai_assault_est: 30,
+            ai_assault_pm: 5,
+            ai_check_ms: 1000,
         }
     }
 }

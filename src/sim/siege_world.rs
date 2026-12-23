@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::data::politmap::ProvinceId;
 
-use super::ai_eval::army_power;
+use super::ai_eval::{army_power, squad_power};
 use super::army::{
     ARMY_STEP_MS, ArmyId, Battle, BattleId, BattleKind, SIEGE_STEP_MS, Side, UnitId,
 };
@@ -27,9 +27,6 @@ enum Tgt {
     Army(ArmyId),
     Garrison,
 }
-
-/// Машины, что открывают стены (без баллист: «по постройкам −100 %», `bonuses.ini`).
-const WALL_BREAKERS: [&str; 4] = ["battering ram", "catapult", "trebuchet", "ladderman"];
 
 impl SimWorld {
     fn siege_event(&mut self, e: SiegeEvent) {
@@ -654,19 +651,21 @@ impl SimWorld {
     // ИИ осады (Q21, мятежники Q18)
     // -----------------------------------------------------------------------------------------
 
-    /// ИИ пересматривает осаду раз в `AI_SIEGE_CHECK`: осаждающий (ИИ или мятежники) штурмует при
-    /// проломе / выбитых воротах и равенстве сил или с машинами / лестницами и перевесом
-    /// `AI_SIEGE_ASSAULT`; защитник-ИИ выходит на вылазку при перевесе `AI_SALLY`. Игрока не трогает.
+    /// ИИ пересматривает осаду раз в `AI_SIEGE_CHECK` (exe `x:57c280`): через `ai_after_ms` от начала
+    /// осаждающий (ИИ или мятежники) при оценке исхода `est` > 30 штурмует с вероятностью `est × 5` ‰ за
+    /// проверку, защитник-ИИ при `est` < 0 выходит на вылазку с вероятностью `|est| / 2` ‰. Оценка
+    /// (`x:5768e0`): −1000…1000, перевес сил в %. Игрока не трогает.
     pub(crate) fn siege_ai(&mut self, t: &SimTables, bid: BattleId) {
         let now = self.armies.time_ms;
         // `ai_paused` останавливает все ходы ИИ (Q21)
         if self.diplomacy.ai_paused {
             return;
         }
+        let r = self.sieges.rules.clone();
         let Some(b) = self.armies.battles.get(&bid) else {
             return;
         };
-        if b.kind != BattleKind::Siege || now < b.started_ms + self.sieges.rules.delay_ms {
+        if b.kind != BattleKind::Siege || now < b.started_ms + r.ai_after_ms {
             return;
         }
         let Some(w) = self.sieges.works.get_mut(&bid) else {
@@ -675,42 +674,55 @@ impl SimWorld {
         if now < w.next_ai_ms {
             return;
         }
-        w.next_ai_ms = now + self.sieges.rules.ai_check_ms;
-        let open = w.open();
-        let r = self.sieges.rules.clone();
+        w.next_ai_ms = now + r.ai_check_ms;
+        let (kd, province) = (b.defender_kingdom, b.province);
         let att_ai = b
             .attackers
             .first()
             .and_then(|a| self.armies.get(*a))
             .is_some_and(|a| a.owner.is_none_or(|k| self.is_ai(k)));
-        let def_ai = b.defender_kingdom.is_some_and(|k| self.is_ai(k));
-        let att: i64 = b
-            .attackers
-            .iter()
-            .filter_map(|a| self.armies.get(*a))
-            .map(|a| army_power(t, a))
-            .sum();
-        let def = self.castle_power(t, b.province).max(
-            b.defenders
-                .iter()
+        let def_ai = kd.is_some_and(|k| self.is_ai(k));
+        let est = self.siege_estimate(t, bid);
+        let mut rng = SimRng::stream(self.seed, Stream::Sieges, (bid as u64) << 40 | now);
+        if def_ai && est < 0 {
+            if rng.chance_per_mille(-est / r.ai_sally_div) {
+                let _ = self.sally_siege(t, bid);
+            }
+        } else if att_ai
+            && est > r.ai_assault_est
+            && rng.chance_per_mille(est * r.ai_assault_pm)
+            && self.assault_siege(t, bid).is_ok()
+        {
+            self.siege_event(SiegeEvent::AiAssault {
+                battle: bid,
+                province,
+            });
+        }
+    }
+
+    /// Оценка исхода осады со стороны осаждающих, % перевеса: 0 — силы равны, 100 — вдвое сильнее,
+    /// −100 — вдвое слабее (`x:5768e0`); великие державы — со своей прибавкой обороны.
+    pub fn siege_estimate(&self, t: &SimTables, bid: BattleId) -> i64 {
+        let Some(b) = self.armies.battles.get(&bid) else {
+            return 0;
+        };
+        let armies = |ids: &[ArmyId]| -> i64 {
+            ids.iter()
                 .filter_map(|a| self.armies.get(*a))
                 .map(|a| army_power(t, a))
-                .sum(),
-        );
-        let tools = WALL_BREAKERS
-            .iter()
-            .any(|u| self.siege_engines_of(t, bid, u) > 0);
-        let province = b.province;
-        if att_ai && ((open && att >= def) || (tools && att * 100 >= def * r.ai_assault_ratio_pct))
-        {
-            if self.assault_siege(t, bid).is_ok() {
-                self.siege_event(SiegeEvent::AiAssault {
-                    battle: bid,
-                    province,
-                });
-            }
-        } else if def_ai && def > 0 && def * 100 >= att * r.sally_ratio_pct {
-            let _ = self.sally_siege(t, bid);
+                .sum()
+        };
+        let great = |k: Option<usize>| 100 + k.map_or(0, |k| self.great_nation_defence_bonus(t, k));
+        let garrison: i64 = self
+            .armies
+            .garrison(b.province)
+            .map_or(0, |g| g.squads.iter().map(|s| squad_power(t, s)).sum());
+        let att = armies(&b.attackers) * great(b.attacker_kingdom) / 100;
+        let def = (armies(&b.defenders) + garrison) * great(b.defender_kingdom) / 100;
+        if att >= def {
+            ((att * 100 / def.max(1)) - 100).min(1000)
+        } else {
+            (100 - def * 100 / att.max(1)).max(-1000)
         }
     }
 
@@ -808,7 +820,14 @@ impl SimWorld {
         // армия: пехота, лучники и машины штурма
         let a = self.armies.armies.get_mut(&army).unwrap();
         for id in [
-            "swordsman", "swordsman", "spearman", "archer", "swordsman", "swordsman", "archer", "spearman",
+            "swordsman",
+            "swordsman",
+            "spearman",
+            "archer",
+            "swordsman",
+            "swordsman",
+            "archer",
+            "spearman",
         ] {
             if a.squads.len() >= 8 {
                 break;

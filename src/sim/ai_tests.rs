@@ -566,40 +566,128 @@ fn high_campaign_smoke_numbers() {
     assert_eq!(w.ai.stats.armies, 0);
 }
 
-/// Замер для Q29: Франция игрока ничего не делает; кто с ней воюет и когда отбирает провинции.
-/// `cargo test --release passive_france -- --ignored --nocapture`.
+/// Замер для Q29: держава игрока ничего не делает — сколько провинций остаётся по десяткам минут.
+/// `cargo test --release passive_player -- --ignored --nocapture`.
 #[test]
 #[ignore]
-fn passive_france() {
-    for seed in 1..=4 {
-        let mut w = live(Period::High, seed, Difficulty::Normal);
-        let me = w.kingdoms.iter().position(|k| k.key == "France").unwrap();
-        w.player = Some(me);
-        let n0 = w.kingdoms[me].provinces.len();
-        let mut line = format!("семя {seed}: провинций {n0}");
-        for m in 1..=60 {
-            let before: Vec<_> = w.kingdoms[me].provinces.clone();
-            run_min(&mut w, 1);
-            for p in before {
-                let o = w.province(p).and_then(|x| x.owner);
-                if o != Some(me) {
-                    let by = o.map_or("мятеж".to_string(), |o| w.kingdoms[o].key.clone());
-                    line += &format!("; {m}′ {} → {by}", w.ai_pkey(p));
-                }
-            }
-            if m % 10 == 0 {
+fn passive_player() {
+    for key in ["France", "England"] {
+        for seed in 1..=10 {
+            let mut w = live(Period::High, seed, Difficulty::Normal);
+            let me = w.kingdoms.iter().position(|k| k.key == key).unwrap();
+            w.player = Some(me);
+            let mut line = format!("{key} {seed}: {}", w.kingdoms[me].provinces.len());
+            for _ in 0..8 {
+                run_min(&mut w, 10);
                 let foes: Vec<_> = w
                     .enemies_of(me)
                     .into_iter()
-                    .map(|e| w.kingdoms[e].key.clone())
+                    .map(|e| &w.kingdoms[e].key[..2])
                     .collect();
-                line += &format!(
-                    "\n   {m}′: {} пров., вторжений {}, враги {foes:?}",
-                    w.kingdoms[me].provinces.len(),
-                    w.ai_invasions_vs_player()
-                );
+                line += &format!(" {}{foes:?}", w.kingdoms[me].provinces.len());
+            }
+            eprintln!("{}", line.replace(['"', ' '], " ").replace("[]", ""));
+        }
+    }
+}
+
+/// Замер для Q29: захватов провинций во всём мире за 80 минут. Журнал оригинала (`docs/calibration/events/03`):
+/// первый захват на 7-й минуте.
+/// `cargo test --release world_pace -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn world_pace() {
+    for seed in 1..=4 {
+        let mut w = live(Period::High, seed, Difficulty::Normal);
+        w.player = w.kingdoms.iter().position(|k| k.key == "England");
+        let owners = |w: &SimWorld| w.provinces.iter().map(|p| p.owner).collect::<Vec<_>>();
+        let (mut last, mut per, mut wars) = (owners(&w), vec![], vec![]);
+        for _ in 0..8 {
+            let (mut n, war) = ([0; 2], w.ai.stats.wars);
+            for _ in 0..10 {
+                run_min(&mut w, 1);
+                let now = owners(&w);
+                for (a, b) in last.iter().zip(&now) {
+                    if a != b {
+                        n[b.is_none() as usize] += 1;
+                    }
+                }
+                last = now;
+            }
+            per.push(n);
+            wars.push(w.ai.stats.wars - war);
+        }
+        eprintln!("семя {seed}: захватов/мятежей по 10′ {per:?}, войн {wars:?}");
+    }
+}
+
+/// Завоёвывают по кромке (`x:7048c0`): при общей сухопутной границе вглубь врага (через одну) не лезут, а без
+/// границы — только через одну.
+#[test]
+fn conquest_goes_along_the_border() {
+    let w = live(Period::High, 1, Difficulty::Normal);
+    let map = w.army_map();
+    let mut inner = 0;
+    for k in 0..w.kingdoms.len() {
+        for e in w.neighbours(k) {
+            let land = |p: u8| {
+                map.links[p as usize].iter().any(|l| {
+                    l.kind != crate::sim::army_map::LinkKind::Sea
+                        && w.province(l.to).and_then(|x| x.owner) == Some(k)
+                })
+            };
+            let ps = &w.kingdoms[e].provinces;
+            if !ps.iter().any(|&p| land(p)) {
+                continue;
+            }
+            for &p in ps {
+                let a = w.realm_attraction(k, e, p);
+                if land(p) {
+                    assert_eq!(a, 100, "{} — {}", w.kingdoms[k].key, w.ai_pkey(p));
+                } else {
+                    assert!(a <= 30);
+                    inner += (a < 2) as u32;
+                }
             }
         }
-        eprintln!("{line}");
     }
+    assert!(inner > 20, "внутренних провинций: {inner}");
+}
+
+/// Не больше четырёх армий вторжения на врага (`x:70ffd0`), лагерь держится минуту (`x:705390`).
+#[test]
+fn four_armies_per_enemy_and_a_minute_in_camp() {
+    let mut w = live(Period::High, 3, Difficulty::Normal);
+    w.player = None;
+    let (mut camps, mut invading) = (0, 0);
+    let mut since = std::collections::BTreeMap::new();
+    for _ in 0..12 * 25 {
+        w.advance(t(), 5000);
+        for kd in &w.ai.kingdoms {
+            let mut per = std::collections::BTreeMap::new();
+            for (_, m) in &kd.missions {
+                if let Mission::Invade { enemy, .. } = m {
+                    *per.entry(*enemy).or_insert(0) += 1;
+                }
+            }
+            for n in per.values() {
+                assert!(*n <= super::ai_military::AI_INVADERS_PER_ENEMY);
+                invading = invading.max(*n);
+            }
+        }
+        let now = w.armies.time_ms;
+        for a in w.armies.armies.values() {
+            if let super::army::ArmyState::Camping { since_ms } = a.state {
+                since.insert(a.id, since_ms);
+            } else if let Some(s) = since.remove(&a.id)
+                && a.is_marching()
+                && let Some(super::army::Target::Province(_)) = a.target
+            {
+                // в провинцию по своей воле уходят только с лагеря, простоявшего минуту
+                assert!(now >= s + super::ai_military::AI_CAMP_MS, "{}", a.id);
+                camps += 1;
+            }
+        }
+    }
+    assert!(camps >= 3 && invading > 1, "{camps} {invading}");
 }
