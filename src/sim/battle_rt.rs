@@ -594,8 +594,6 @@ pub struct RtSquad {
     pub hold: bool,
     pub regroup: bool,
     pub surrender_ms: u64,
-    /// Когда быстрый отряд ИИ встал ждать пехоту (0 — ещё не ждал).
-    pub held_ms: u64,
     pub kills: u32,
     pub kill_xp: u32,
     /// Кто убил последнего бойца.
@@ -1096,7 +1094,6 @@ impl RtBattle {
             hold: false,
             regroup: false,
             surrender_ms: 0,
-            held_ms: 0,
             kills: 0,
             kill_xp: 0,
             last_by: None,
@@ -2559,6 +2556,7 @@ impl RtBattle {
     /// При повороте на 22,5° и больше центр отряда сразу переходит по новому пути к переднему из бойцов
     /// (`x:6a0780` → `69e1e0`): строй не пятится, чтобы развернуться. VM: рывок — полуширина строя (128 px у
     /// тридцати бойцов) × синус поворота. Поэтому пехота ИИ, обходя своих, идёт в полтора раза быстрее шага.
+    /// Раз в секунду (`x:6a09f0`) то же делает только отряд на плоту: +0x128 — строй плота (`x:69b3e0`).
     fn catch_front(&mut self, bt: &BattleTables, i: usize, way: P, now: u64) {
         let s = &self.squads[i];
         let d = way - s.pos;

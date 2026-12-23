@@ -573,13 +573,13 @@ impl RtBattle {
         })
     }
 
-    /// Через сколько отряд дойдёт до врага нынешним ходом, мс (`x:629070`); стоит — 0.
-    fn arrival(&self, bt: &BattleTables, i: usize, now: u64) -> i64 {
+    /// Через сколько отряд дойдёт до врага нынешним ходом, мс (`x:629070`); дошёл — 0.
+    fn arrival(&self, bt: &BattleTables, i: usize) -> i64 {
         let s = &self.squads[i];
         let Order::Attack { squad } = s.order else {
             return 0;
         };
-        if s.moved_ms == 0 || now.saturating_sub(s.moved_ms) > 1000 {
+        if s.status == Status::Fighting {
             return 0;
         }
         self.march_ms(bt, i, squad as usize)
@@ -607,7 +607,7 @@ impl RtBattle {
 
     /// «Hold ...» (`x:694bb0`, `694960`): быстрый отряд (бег ≥ 100) ждёт медленных, идущих на врага не дальше
     /// 1000 px от его цели, если пришёл бы раньше них: путь × 4/3 < их путь − 5 с (стрелки 10 с).
-    fn waits_for_slow(&self, bt: &BattleTables, i: usize, j: usize, now: u64) -> bool {
+    fn waits_for_slow(&self, bt: &BattleTables, i: usize, j: usize) -> bool {
         let u = bt.rt(self.squads[i].unit);
         let mine = self.march_ms(bt, i, j);
         if u.run < 100 || mine <= 15_000 {
@@ -629,7 +629,7 @@ impl RtBattle {
                 }
                 _ => false,
             })
-            .map(|k| self.arrival(bt, k, now))
+            .map(|k| self.arrival(bt, k))
             .min();
         let spare = if u.ranged { 10_000 } else { 5000 };
         first.is_some_and(|t| t >= spare && mine * 4 / 3 < t - spare)
@@ -642,12 +642,8 @@ impl RtBattle {
             true => self.gap(i, j),
             false => self.road(i, j),
         };
-        // ждёт один раз и недолго: стоящий отряд пути не имеет, и на следующем круге идёт (в VM — около 3 с)
-        if self.squads[i].held_ms == 0 && self.waits_for_slow(bt, i, j, now) {
-            self.squads[i].held_ms = now;
-        }
-        let held = self.squads[i].held_ms;
-        if held > 0 && now < held + 3000 {
+        // ждёт, пока пехота не подойдёт: в VM конница стоит до 42-й секунды боя (`field-idle-2`) и трогается вся разом
+        if self.waits_for_slow(bt, i, j) {
             if self.squads[i].order != Order::None {
                 self.order_halt(i);
             }

@@ -420,7 +420,7 @@ fn ai_squad(rt: &mut RtBattle, unit: &str, men: u32, x: i64, y: i64, guard: bool
     i
 }
 
-/// `x:694bb0` «Hold ...»: конница даёт пехоте уйти вперёд и трогается через три секунды; маршал остаётся
+/// `x:694bb0` «Hold ...»: конница стоит, пока пехота не подойдёт так близко, чтобы ударить вместе; маршал остаётся
 /// позади (`x:6a7e80`).
 #[test]
 fn ai_cavalry_holds_for_infantry_and_marshal_follows() {
@@ -434,11 +434,10 @@ fn ai_cavalry_holds_for_infantry_and_marshal_follows() {
     let x = |rt: &RtBattle, i: usize| rt.squads[i].pos.x / PX;
     run(&mut rt, 22, |_| false);
     let (h, f) = (x(&rt, horse), x(&rt, foot[0]));
-    assert!(rt.squads[horse].held_ms > 0);
-    run(&mut rt, 25, |_| false);
+    run(&mut rt, 400, |_| false);
     assert_eq!(x(&rt, horse), h, "конница стоит");
-    assert!(x(&rt, foot[0]) < f - 60, "пехота идёт");
-    run(&mut rt, 600, |_| false);
+    assert!(x(&rt, foot[0]) < f - 1000, "пехота идёт");
+    run(&mut rt, 500, |_| false);
     assert_eq!(
         rt.squads[horse].order,
         Order::Attack { squad: foe as u16 },
@@ -716,11 +715,11 @@ fn realtime_battle_is_deterministic_and_survives_save() {
     };
     let (mut w1, id) = start();
     let (mut w2, _) = start();
-    for _ in 0..600 {
+    for _ in 0..900 {
         w1.advance(t, 100);
     }
     // шаг кадра не важен
-    for _ in 0..120 {
+    for _ in 0..180 {
         w2.advance(t, 500);
     }
     assert!(
