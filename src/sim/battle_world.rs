@@ -77,7 +77,12 @@ impl SimWorld {
                 a.engines.retain(|s| s.men > 0);
             }
         }
+        self.combat.ai.retain(|id, _| alive.contains_key(id));
         let armies = &self.armies.armies;
+        self.combat.fled.retain(|id, list| {
+            list.retain(|x| now < x.0 + super::ai_battle::FLED_MS);
+            !list.is_empty() && armies.contains_key(id)
+        });
         self.combat.army_mods.retain(|id, mods| {
             mods.retain(|m| m.until_ms > now);
             !mods.is_empty() && armies.contains_key(id)
@@ -333,9 +338,9 @@ impl SimWorld {
         }
     }
 
-    /// «Отступить»: армия выходит из боя к своей земле. Враг успевает ударить раз без ответа
-    /// (`RETREAT_PURSUIT`), свои рядом теряют дух (`retreat_friend`), враги воодушевлены
-    /// (`retreat_enemy`). Если на стороне никого не осталось — бой проигран.
+    /// «Отступить»: армия выходит из боя (куда — `fall_back`). Свои рядом теряют дух (`retreat_friend`),
+    /// враги воодушевлены (`retreat_enemy`); вдогонку не бьют: удар получают только те, кто ещё дерётся
+    /// (`x:5766f0`, Q32). Если на стороне никого не осталось — бой проигран.
     pub fn battle_retreat(&mut self, t: &SimTables, army: ArmyId) -> Result<(), ArmyError> {
         let bid = self
             .armies
@@ -343,6 +348,7 @@ impl SimWorld {
             .ok_or(ArmyError::NoArmy)?
             .in_battle()
             .ok_or(ArmyError::NoBattle)?;
+        self.note_fled(bid, army);
         if !self.combat.rules.live || !self.combat.fights.contains_key(&bid) {
             return self.retreat(t, army);
         }
@@ -357,21 +363,6 @@ impl SimWorld {
             return self.retreat(t, army);
         };
         let now = self.armies.time_ms;
-        if b.kind == BattleKind::Sea && self.combat.rules.retreat_pursuit {
-            // Q30: вдогонку — один такт морской формулы
-            let salt = 0x7f_0000 | f.round as u64;
-            self.sea_strikes(t, &b, &mut f, salt, Some(army));
-        } else if self.combat.rules.retreat_pursuit {
-            let strikes: Vec<Strike> = self
-                .plan_strikes(t, &b, &f)
-                .into_iter()
-                .filter(|s| f.fighters[s.at].src.army() == Some(army))
-                .collect();
-            {
-                let salt = 0x7f_0000 | f.round as u64;
-                self.resolve_strikes(t, &b, &mut f, &strikes, salt)
-            };
-        }
         for x in &mut f.fighters {
             if x.src.army() == Some(army) && x.state == FState::Fighting {
                 x.state = FState::Left;
@@ -1026,7 +1017,7 @@ impl SimWorld {
         // 3. удары (на море — своя формула и такт, Q30: `battle_sea`)
         let salt = f.round as u64;
         let (fallen, round_ms) = if b.kind == BattleKind::Sea {
-            (self.sea_strikes(t, &b, &mut f, salt, None), SEA_ROUND_MS)
+            (self.sea_strikes(t, &b, &mut f, salt), SEA_ROUND_MS)
         } else {
             let strikes = self.plan_strikes(t, &b, &f);
             let fallen = self.resolve_strikes(t, &b, &mut f, &strikes, salt);

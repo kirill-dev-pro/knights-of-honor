@@ -345,7 +345,7 @@ fn marshal_falls_when_guard_destroyed() {
 }
 
 #[test]
-fn retreat_costs_a_pursuit_round_and_loses_the_battle() {
+fn retreat_is_not_pursued_and_loses_the_battle() {
     let t = t();
     let (mut w, _, _, _, paris, a, b) = live_war();
     add_squads(&mut w, a, &["swordsman"; 4]);
@@ -363,7 +363,8 @@ fn retreat_costs_a_pursuit_round_and_loses_the_battle() {
     assert_eq!(r.winner, Side::Defender);
     let army = w.armies.get(a).expect("армия ушла");
     assert!(army.in_battle().is_none());
-    assert!(army.men() < before, "преследование: удар без ответа");
+    assert_eq!(army.men(), before, "вдогонку не бьют");
+    assert!(army.is_fleeing());
     // не в бою — `NoBattle`
     assert_eq!(w.battle_retreat(t, a), Err(ArmyError::NoBattle));
 }

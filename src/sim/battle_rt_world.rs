@@ -256,7 +256,6 @@ impl SimWorld {
         let mut left = Vec::new();
         if tick.is_multiple_of(10) {
             f.round += 1;
-            self.rt_ai_leaves(t, &b, &mut f);
             left = Self::rt_left(&f);
         }
         f.next_ms = self.armies.time_ms + TICK_MS;
@@ -793,56 +792,6 @@ impl SimWorld {
         }
     }
 
-    /// ИИ уводит безнадёжную армию (`x:57c280`): перевес врага хуже −49 после первых схваток; часть армий
-    /// (бросок) не уходит никогда, обороняющийся вне чистого поля — тоже.
-    fn rt_ai_leaves(&self, t: &SimTables, b: &Battle, f: &mut Fight) {
-        let rt = f.rt.as_ref().unwrap();
-        if rt.squads.iter().all(|s| s.contact_ms == 0) || !rt.tick.is_multiple_of(50) {
-            return;
-        }
-        let force = |side: Side| -> i64 {
-            rt.squads
-                .iter()
-                .filter(|s| s.side == side && s.status.active() && !s.engine && !s.tower)
-                .map(|s| {
-                    let d = t.army.def(s.unit);
-                    s.alive as i64 * (d.ctk_melee.max(d.ctk_ranged) + 20)
-                })
-                .sum()
-        };
-        let forces = [force(Side::Attacker), force(Side::Defender)];
-        let mut go = Vec::new();
-        for a in &f.armies {
-            let own = a.kingdom.is_some() && a.kingdom == self.player;
-            if own || a.fallen {
-                continue;
-            }
-            if a.side == Side::Defender
-                && !matches!(b.kind, BattleKind::OpenField | BattleKind::Plunder)
-            {
-                continue;
-            }
-            let (mine, theirs) = (
-                forces[side_index(a.side)],
-                forces[side_index(other(a.side))],
-            );
-            if mine + theirs == 0 || (mine - theirs) * 100 / (mine + theirs) >= -49 {
-                continue;
-            }
-            let mut rng = SimRng::stream(
-                self.seed,
-                Stream::BattleRt,
-                (b.id as u64) << 32 | 0xe000_0000 | a.army as u64,
-            );
-            if rng.chance_pct(80) {
-                go.push(a.army);
-            }
-        }
-        for a in go {
-            self.rt_leave(t, f, a);
-        }
-    }
-
     /// Армия уходит с поля: её отряды бегут к своему краю, свои теряют дух, враг воодушевлён.
     fn rt_leave(&self, t: &SimTables, f: &mut Fight, army: ArmyId) {
         let Some(side) = f.army(army).map(|a| a.side) else {
@@ -860,8 +809,8 @@ impl SimWorld {
             return;
         }
         for (kind, s) in [
-            (MoraleKind::FleeFriend, side),
-            (MoraleKind::FleeEnemy, other(side)),
+            (MoraleKind::RetreatFriend, side),
+            (MoraleKind::RetreatEnemy, other(side)),
         ] {
             let e = t.battle.ev(kind);
             f.mods.push(TimedMod {

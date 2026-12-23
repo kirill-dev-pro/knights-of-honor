@@ -140,6 +140,11 @@ fn ev(e: ArmyEvent) -> SimEvent {
     SimEvent::Army(e)
 }
 
+/// Бегство после боя (`x:56bc70`, Q32), мировые px: до своего города, от врага не дальше, на сколько отбегают.
+pub const HOME_REACH: i64 = 500;
+pub const FLEE_SIGHT: i64 = 75;
+pub const FLEE_DIST: i64 = 300;
+
 impl SimWorld {
     // -----------------------------------------------------------------------------------------
     // граф, гарнизоны, бонусы
@@ -293,6 +298,7 @@ impl SimWorld {
                 attack_pct: 0,
                 max_men,
                 in_town: false,
+                fleeing: false,
             },
         );
         id
@@ -996,6 +1002,7 @@ impl SimWorld {
         a.path = hops;
         a.target = Some(target);
         a.state = ArmyState::Marching;
+        a.fleeing = false;
         a.in_town = false;
         Ok(())
     }
@@ -1355,31 +1362,56 @@ impl SimWorld {
         Ok(())
     }
 
-    /// Отход к ближайшей своей провинции (после поражения или отступления).
+    /// Куда уходит армия после поражения или отступления (`x:56bc70`): в свой город, если он в этой провинции
+    /// ближе [`HOME_REACH`] и место гостя свободно, иначе [`FLEE_DIST`] прочь от ближайшего врага. На море —
+    /// остаётся, где была.
     fn fall_back(&mut self, t: &SimTables, army: ArmyId) {
         let Some(a) = self.armies.get(army) else {
             return;
         };
-        let Some(k) = a.owner else { return };
         if a.at_sea {
             return;
         }
-        let from = a.province;
-        if self.province(from).and_then(|p| p.owner) == Some(k) {
+        let (from, start) = (a.pos, a.province);
+        let map = self.army_map.0.clone();
+        let home = a.owner.is_some()
+            && self.province(start).and_then(|p| p.owner) == a.owner
+            && self.town_visitor(start).is_none()
+            && (map.camp_of(start)).is_some_and(|c| dist_mpx(c, from) < HOME_REACH * MPX);
+        if home && self.march(t, army, Target::Province(start)).is_ok() {
+            self.armies.armies.get_mut(&army).unwrap().fleeing = true;
             return;
         }
-        let map = self.army_map.0.clone();
-        let mut best: Option<(usize, ProvinceId)> = None;
-        for &p in &self.kingdoms[k].provinces {
-            if let Some(route) = map.land_path(from, p, &|q| self.may_enter(Some(k), q))
-                && best.is_none_or(|(n, _)| route.len() < n)
-            {
-                best = Some((route.len(), p));
-            }
-        }
-        if let Some((_, p)) = best {
-            let _ = self.march(t, army, Target::Province(p));
-        }
+        let a = self.armies.get(army).unwrap();
+        let foe = (self.armies.armies.values())
+            .filter(|b| b.id != army && !b.at_sea && !b.in_town && self.hostile(a, b))
+            .map(|b| (dist_mpx(b.pos, from), b.pos))
+            .filter(|x| x.0 <= FLEE_SIGHT * MPX)
+            .min();
+        // от врага, а если его не видно — назад по своему следу
+        let away = match foe {
+            Some((d, p)) if d > 0 => [from[0] - p[0], from[1] - p[1]],
+            _ if dist_mpx(a.heading, [0, 0]) > 0 => [-a.heading[0], -a.heading[1]],
+            _ => [0, MPX],
+        };
+        let len = dist_mpx(away, [0, 0]).max(1);
+        let to = [0, 1].map(|i| from[i] + away[i] * (FLEE_DIST * MPX) / len);
+        let hops = match &map.nav {
+            Some(nav) => (nav.nearest_land(to))
+                .and_then(|(p, to)| nav.path(from, start, to, p.unwrap_or(start), false, &|_| true)),
+            None => Some(vec![Hop {
+                to: start,
+                pt: to,
+                link: LinkKind::Land,
+            }]),
+        };
+        let Some(hops) = hops else { return };
+        let a = self.armies.armies.get_mut(&army).unwrap();
+        a.path = hops;
+        a.target = None;
+        a.state = ArmyState::Marching;
+        a.in_town = false;
+        a.fleeing = true;
     }
 
     /// Шаг осады защитника (exe-notes §13): `SiegeSpeed` / 2 = 25; наместник 5★ → × 100 / 200;
@@ -1772,8 +1804,10 @@ impl SimWorld {
         }
         let done = a.path.is_empty();
         let target = a.target;
+        let fleeing = a.fleeing;
         if done {
             a.state = ArmyState::Idle;
+            a.fleeing = false;
         }
         for &(p, link, news) in &arrived {
             if news {
@@ -1782,8 +1816,8 @@ impl SimWorld {
                     province: p,
                 }));
             }
-            // враг там, куда пришли: бой (на переправе — River Cross)
-            if self.engage_at(t, id, p, link) {
+            // враг там, куда пришли: бой (на переправе — River Cross); бегущие боя не ищут
+            if !fleeing && self.engage_at(t, id, p, link) {
                 return;
             }
         }
@@ -1804,6 +1838,7 @@ impl SimWorld {
             .values()
             .filter(|b| b.id != id && b.province == p && b.in_battle().is_none() && !b.in_town)
             .filter(|b| b.at_sea == a.at_sea && self.hostile(a, b))
+            .filter(|b| !b.is_fleeing() || self.may_catch(a, b))
             .filter(|b| dist_mpx(a.pos, b.pos) <= r * 2)
             .map(|b| (b.id, b.state))
             .next();
@@ -1883,6 +1918,11 @@ impl SimWorld {
         }
     }
 
+    /// Напасть на бегущую армию можно только приказом «атаковать» её, на бегущую армию игрока — нельзя (Q32).
+    fn may_catch(&self, a: &Army, b: &Army) -> bool {
+        a.target == Some(Target::Army(b.id)) && (b.owner.is_none() || b.owner != self.player)
+    }
+
     /// Встречи в пути: враждебные армии ближе `MEET_RADIUS` — бой (в поле или морской).
     fn meetings(&mut self, t: &SimTables) {
         let r = self.armies.rules.meet_radius * MPX;
@@ -1905,13 +1945,21 @@ impl SimWorld {
                             && a.province != b.province
                             && x.path.first().is_some_and(|h| h.link == LinkKind::River)
                     };
-                    // атакует тот, кто идёт (оба идут — меньший id). На переправе (`x:57e850`): кого застали в реке,
-                    // тот и выходит из неё, кто бы ни напал, — у нас это атакующий
-                    let (att, def) = if over(b) && !over(a) || !a.is_marching() {
-                        (*b, *a)
-                    } else {
-                        (*a, *b)
-                    };
+                    // атакует тот, кто идёт (оба идут — меньший id), но не бегущий
+                    let (mut att, mut def) =
+                        if a.is_marching() && !a.is_fleeing() || b.is_fleeing() {
+                            (*a, *b)
+                        } else {
+                            (*b, *a)
+                        };
+                    // На переправе (`x:57e850`): кого застали в реке, тот и выходит из неё,
+                    // кто бы ни напал, — у нас это атакующий
+                    if over(att) && !over(def) {
+                        std::mem::swap(&mut att, &mut def);
+                    }
+                    if att.is_fleeing() || def.is_fleeing() && !self.may_catch(att, def) {
+                        continue;
+                    }
                     let crossing = over(att);
                     let kind = if a.at_sea {
                         BattleKind::Sea
@@ -2033,6 +2081,8 @@ impl SimWorld {
                     // Q15: голод гарнизона, отсчёт `SiegeEnd*`, сдача города
                     self.combat_siege_step(t, id);
                 }
+                // Q32: осаждающий ИИ уходит от безнадёжной осады
+                self.ai_retreats(t, id);
                 // Q17: ИИ осады — штурм с машинами / в пролом, вылазка защитника
                 self.siege_ai(t, id);
                 continue;
@@ -2040,6 +2090,7 @@ impl SimWorld {
             if live {
                 // Q15: живой бой вместо заглушки
                 self.combat_step(t, id);
+                self.ai_retreats(t, id);
             } else if let Some(after) = self.armies.rules.auto_resolve_ms
                 && now >= b.started_ms + after
             {

@@ -30,6 +30,7 @@
 //!   оригинала — бойцы, строй, столкновения, залпы, выносливость, отход и сдача, ИИ (`docs/BATTLE-RT.md`);
 //! * [`battle_sea`] — морской бой Q30: удары кораблей в авторасчёте (`docs/BATTLE-SEA.md`);
 //! * [`battle_nav`] — проходимость поля боя Q28: дома, кольцо стен города с проходами, поиск пути.
+//! * [`ai_battle`] — ИИ уводит проигрывающую армию из боя, на суше и на море (Q32, `docs/SIM-AI.md`);
 //! * [`ai`], [`ai_eval`], [`ai_econ`], [`ai_military`] — ИИ королевств Q21: оценка провинций, экономический и
 //!   военный ходы по `difficulty.in2`, найм, стройка по `ai_build.in2`, армии и вторжения, война и мир
 //!   (`docs/SIM-AI.md`);
@@ -50,6 +51,7 @@
 //!   статистика и очки `CScoreWnd`, срок автосохранения (`docs/ENDGAMES.md`).
 
 pub mod ai;
+pub mod ai_battle;
 pub mod ai_econ;
 pub mod ai_eval;
 pub mod ai_military;
@@ -109,6 +111,8 @@ pub use knights::{KnightSources, KnightTables};
 pub use tables::{SimSources, SimTables};
 pub use world::{ActionError, SimEvent, SimWorld};
 
+#[cfg(test)]
+mod ai_battle_tests;
 #[cfg(test)]
 mod ai_tests;
 #[cfg(test)]

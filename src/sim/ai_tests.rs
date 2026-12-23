@@ -617,7 +617,8 @@ fn world_pace() {
             per.push(n);
             wars.push(w.ai.stats.wars - war);
         }
-        eprintln!("семя {seed}: захватов/мятежей по 10′ {per:?}, войн {wars:?}");
+        let gone = w.ai.stats.retreats;
+        eprintln!("семя {seed}: захватов/мятежей по 10′ {per:?}, войн {wars:?}, ушли из боя {gone}");
     }
 }
 

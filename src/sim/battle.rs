@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
+use super::ai_battle::AiBattle;
 use super::army::{ArmyId, ArmyTables, BattleId, BattleKind, Fate, Side, UnitId};
 use super::battle_rt::{RtBattle, RtUnit, rt_unit};
 use super::court::KnightId;
@@ -613,8 +614,6 @@ pub struct CombatRules {
     /// `HILL_HEIGHT`: перепад высот стрелков (exe ±150) на холмах и в горах: защитник выше.
     pub hill_height: i64,
     pub mountain_height: i64,
-    /// `RETREAT_PURSUIT`: отступающая армия получает один раунд ударов без ответа.
-    pub retreat_pursuit: bool,
     /// `REINFORCE_RADIUS`: армия ближе этого (мировые px) может прийти подкреплением.
     pub reinforce_radius: i64,
     /// `HUNGER_STARVING`: у осаждённых в голод — худший край `hunger` (−6), иначе −4.
@@ -683,7 +682,6 @@ impl Default for CombatRules {
             wall_ranged_pct: 40,
             hill_height: 75,
             mountain_height: 150,
-            retreat_pursuit: true,
             reinforce_radius: 4000,
             starving_worst: true,
             marshal_xp: true,
@@ -1101,6 +1099,10 @@ pub struct Combat {
     pub pending_xp: Vec<(usize, KnightId, u32)>,
     /// Последние исходы (новые в конце).
     pub reports: Vec<BattleReport>,
+    /// Памятки ИИ по боям: потери сторон, кто проигрывает, кто решил уйти (Q32).
+    pub ai: BTreeMap<BattleId, AiBattle>,
+    /// От кого армии недавно ушли из боя: (когда, враг) — [`super::ai_battle::FLED_MS`].
+    pub fled: BTreeMap<ArmyId, Vec<(u64, ArmyId)>>,
     pub next_report: u64,
     /// Ответ на свиток боя по каждому бою игрока (свиток «Assault» / «I'll Lead»).
     #[serde(default)]

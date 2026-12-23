@@ -356,6 +356,7 @@ pub struct AiKingdom {
 
 /// Счётчики ходов (отладка, смоук, тесты).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AiStats {
     pub econ_turns: u64,
     pub mil_turns: u64,
@@ -375,6 +376,8 @@ pub struct AiStats {
     pub fights: u64,
     pub reinforcements: u64,
     pub food_trips: u64,
+    /// Армии, которых ИИ увёл из проигранного боя (Q32).
+    pub retreats: u64,
 }
 
 /// Одна запись журнала ходов (последние [`AI_LOG_CAP`]; флаг отладки «AI tick»).

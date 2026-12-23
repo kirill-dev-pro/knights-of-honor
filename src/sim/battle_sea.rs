@@ -14,7 +14,6 @@
 
 use super::army::{ArmyId, Battle, BattleKind, Side};
 use super::battle::{FState, Fight, Fighter, Note, Src, other, side_index};
-use super::knights_skills::{BattleContext, MarshalBonuses};
 use super::rng::{SimRng, Stream};
 use super::tables::SimTables;
 use super::world::SimWorld;
@@ -92,36 +91,7 @@ fn killed(damage: u64, men: u32, rng: &mut SimRng) -> u32 {
 }
 
 impl SimWorld {
-    /// Множитель стороны, % (`x:574030`): лучший живой маршал — Адмирал +25 / 50 / 100, Ночной охотник ночью,
-    /// Железный кулак против мятежников — и звёзды знаменитого мятежника. Поправки перемножаются.
-    pub fn sea_side_pct(&self, b: &Battle, f: &Fight, side: Side) -> i64 {
-        let best = |pick: fn(&MarshalBonuses, &BattleContext) -> i64| {
-            f.armies
-                .iter()
-                .filter(|a| a.side == side && a.marshal.is_some() && !a.fallen)
-                .map(|a| pick(&self.edge(a.army).bonuses(), &self.battle_ctx(b, f, a)))
-                .max()
-                .unwrap_or(0)
-        };
-        let fame = f
-            .armies
-            .iter()
-            .filter(|a| a.side == side)
-            .filter_map(|a| self.armies.get(a.army))
-            .map(|a| a.attack_pct)
-            .max()
-            .unwrap_or(0);
-        [
-            best(|m, _| m.sea_battle_pct),
-            best(|m, c| if c.night { m.night_attack_pct } else { 0 }),
-            best(|m, c| if c.vs_rebels { m.rebels_attack_pct } else { 0 }),
-            fame,
-        ]
-        .into_iter()
-        .fold(100, |pct, bonus| pct * (100 + bonus) / 100)
-    }
-
-    /// Такт морского боя: удары обеих сторон и потери разом. `only` — бьют лишь эту армию (она отступает).
+    /// Такт морского боя: удары обеих сторон и потери разом.
     /// Возвращает номера армий, чья гвардия перебита (маршал пал), как `resolve_strikes` суши.
     pub(crate) fn sea_strikes(
         &self,
@@ -129,7 +99,6 @@ impl SimWorld {
         b: &Battle,
         f: &mut Fight,
         salt: u64,
-        only: Option<ArmyId>,
     ) -> Vec<usize> {
         debug_assert_eq!(b.kind, BattleKind::Sea);
         if self.armies.time_ms < f.started_ms + SEA_GRACE_MS {
@@ -141,15 +110,14 @@ impl SimWorld {
             Stream::Battle,
             (f.battle as u64) << 24 ^ salt.wrapping_mul(0x9e37) ^ 0x5ea0,
         );
-        let pct = [Side::Attacker, Side::Defender].map(|s| {
-            self.sea_side_pct(b, f, s) * 100 / (100 + self.side_guard_pct(t, b, other(s)))
-        });
+        // Адмирал нападающего усиливает его удары, Адмирал защитника — ослабляет чужие (`x:574030`)
+        let mults = self.side_mults_in(t, b, &|a| f.army(a).is_some_and(|x| x.fallen));
+        let pct = [Side::Attacker, Side::Defender].map(|s| mults.pct(s));
         let target = |x: &Fighter| x.state == FState::Fighting && x.men > 0 && x.src.targetable();
         // отряды армий, которые ещё дерутся, в порядке списка (гвардия — первая)
         let crews: Vec<(ArmyId, Side, Vec<usize>)> = f
             .armies
             .iter()
-            .filter(|a| only.is_none_or(|o| o == a.army))
             .map(|a| {
                 let own = |x: &Fighter| x.src.army() == Some(a.army) && target(x);
                 let crew = (0..f.fighters.len()).filter(|&i| own(&f.fighters[i]));

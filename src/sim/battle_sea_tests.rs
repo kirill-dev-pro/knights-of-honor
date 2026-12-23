@@ -104,25 +104,32 @@ fn unit_kind_does_not_matter_at_sea() {
     assert!((ra - rd).abs() <= 45, "{ra} против {rd}");
 }
 
+/// Адмирал нападающего усиливает его удары, Адмирал защитника — делит на себя удары врага (`x:574030`).
 #[test]
-fn admiral_multiplies_side_damage() {
-    let (mut w, a, _, id) = sea_battle(&["swordsman"; 4], &["swordsman"; 4]);
+fn admiral_strikes_for_attacker_and_shields_defender() {
+    let (mut w, a, d, id) = sea_battle(&["swordsman"; 4], &["swordsman"; 4]);
+    set_power(&mut w, id, 0);
     w.advance(t(), 100);
-    let pct = |w: &SimWorld, s| w.sea_side_pct(&w.armies.battles[&id], &w.combat.fights[&id], s);
+    let pct = |w: &SimWorld, s| w.side_mults(t(), &w.armies.battles[&id]).pct(s);
     let base = Edge::default();
-    for (skill, want) in [(0, 100), (25, 125), (50, 150), (100, 200)] {
+    for (skill, hit, shield) in [(0, 100, 100), (25, 125, 80), (50, 150, 66), (100, 200, 50)] {
         let e = Edge {
             sea_battle_pct: skill,
             night_attack_pct: 50,
             tactics_pct: 40,
             ..base
         };
-        w.combat.edges.insert(a, e);
         // ночи нет, Тактика в море не считается
-        assert_eq!(pct(&w, Side::Attacker), want);
+        w.combat.edges = [(a, e)].into();
+        assert_eq!(pct(&w, Side::Attacker), hit);
+        assert_eq!(pct(&w, Side::Defender), 100);
+        w.combat.edges = [(d, e)].into();
+        assert_eq!(pct(&w, Side::Attacker), shield);
         assert_eq!(pct(&w, Side::Defender), 100);
     }
     // ночью поправки перемножаются
+    let e = w.combat.edges[&d];
+    w.combat.edges = [(a, e)].into();
     w.armies.battles.get_mut(&id).unwrap().night = true;
     assert_eq!(pct(&w, Side::Attacker), 300);
     // маршал пал — его навыков нет
@@ -145,12 +152,23 @@ fn set_power(w: &mut SimWorld, id: BattleId, own: i64) {
 fn great_nation_defends_at_sea() {
     let (mut w, _, _, id) = sea_battle(&["swordsman"; 4], &["swordsman"; 4]);
     let bonus = w.ai_difficulty(t()).great_nation_defence_bonus;
-    let guard = |w: &SimWorld, s| w.side_guard_pct(t(), &w.armies.battles[&id], s);
+    let guard = |w: &SimWorld, s| {
+        w.side_mults(t(), &w.armies.battles[&id]).guard[side_index(s)] - 100
+    };
     set_power(&mut w, id, 1_000);
     // игрок (нападает) великим не считается, ИИ на первом месте — да
     assert_eq!(w.armies.battles[&id].attacker_kingdom, w.player);
     assert_eq!(guard(&w, Side::Attacker), 0);
     assert_eq!(guard(&w, Side::Defender), bonus);
+    // надбавка складывается с Адмиралом защитника, а не перемножается (`x:5722f0`)
+    let admiral = Edge {
+        sea_battle_pct: 50,
+        ..Default::default()
+    };
+    let d = w.armies.battles[&id].defenders[0];
+    w.combat.edges = [(d, admiral)].into();
+    assert_eq!(guard(&w, Side::Defender), 50 + bonus);
+    w.combat.edges.clear();
     set_power(&mut w, id, 0);
     assert_eq!(guard(&w, Side::Defender), 0);
 }
@@ -277,17 +295,14 @@ fn retreat_at_sea_leaves_the_battle() {
     early.battle_retreat(t(), a).unwrap();
     assert!(!early.armies.battles.contains_key(&id));
     assert_eq!(early.armies.get(a).unwrap().men(), start);
-    // позже — один такт вдогонку
+    // и позже вдогонку не бьют: под ударом только те, кто ещё дерётся
     run_ms(&mut w, 8_000);
-    let before = w.armies.get(a).unwrap().men();
+    let (before, at) = (w.armies.get(a).unwrap().men(), w.armies.get(a).unwrap().pos);
+    assert!(before < start);
     w.battle_retreat(t(), a).unwrap();
     let x = w.armies.get(a).unwrap();
     assert!(x.at_sea && x.state == ArmyState::Idle);
-    assert!(
-        (1..=3).contains(&(before - x.men())),
-        "{before} → {}",
-        x.men()
-    );
+    assert_eq!((x.men(), x.pos), (before, at), "корабль остаётся, где был");
 }
 
 #[test]

@@ -82,7 +82,8 @@ impl SimWorld {
             .missions
             .retain(|(a, _)| ids.contains(a));
         for id in ids {
-            if self.armies.get(id).is_none_or(|a| a.in_battle().is_some()) {
+            // бегущая армия приказов не слушает, пока не добежит (Q32)
+            if (self.armies.get(id)).is_none_or(|a| a.in_battle().is_some() || a.is_fleeing()) {
                 continue;
             }
             self.ai_assign_mission(t, d, k, id, rng);
@@ -478,6 +479,14 @@ impl SimWorld {
             } else {
                 continue;
             };
+            // от кого недавно ушли, против тех не помогаем (`x:704fd0`, Q32)
+            let foes = match side {
+                Side::Attacker => &b.defenders,
+                Side::Defender => &b.attackers,
+            };
+            if foes.iter().any(|&x| self.fled_from(id, x)) {
+                continue;
+            }
             let sum = |ids: &[ArmyId]| -> i64 {
                 ids.iter()
                     .filter_map(|x| self.armies.get(*x))
@@ -550,6 +559,10 @@ impl SimWorld {
         let mut strongest = 0;
         for b in self.armies.armies.values() {
             if level > 3 || b.id == id || b.at_sea || b.in_battle().is_some() || b.in_town {
+                continue;
+            }
+            // бегущего игрока не догнать, от кого недавно ушли — не ищем боя (`x:705140`, Q32)
+            if b.is_fleeing() && b.owner == self.player || self.fled_from(id, b.id) {
                 continue;
             }
             let close = dist_mpx(b.pos, a.pos) <= AI_FIGHT_RADIUS * MPX;

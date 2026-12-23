@@ -82,6 +82,14 @@ impl NavGrid {
         })
     }
 
+    /// Ближайшая к точке проходимая земля: сама точка или центр клетки рядом, и чья она провинция.
+    pub fn nearest_land(&self, p: [i64; 2]) -> Option<(Option<ProvinceId>, [i64; 2])> {
+        let at = Self::cell_of(p);
+        let c = self.snap(at, &|c| self.code(c) != BLOCKED)?;
+        let p = if c == at { p } else { Self::center(c) };
+        Some((self.province_at(p), p))
+    }
+
     /// Путь по суше из `from` (провинция `start`) в `to`. `allowed(p)` — можно ли идти по провинции;
     /// начальная и ничья земля проходимы всегда. Последний отрезок кончается точно в `to`, если точка
     /// на проходимой клетке или это `exact` (стоянка у замка), иначе — на ближайшей проходимой.

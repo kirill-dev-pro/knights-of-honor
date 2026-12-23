@@ -662,6 +662,10 @@ pub struct Army {
     /// тратится, можно нанимать, пополнять отряды и меняться с гарнизоном.
     #[serde(default)]
     pub in_town: bool,
+    /// Бежит после проигранного боя (состояние 0x10 в exe, Q32): до конца пути боя не ищет, напасть на неё
+    /// можно только приказом, на армию игрока — нельзя.
+    #[serde(default)]
+    pub fleeing: bool,
 }
 
 impl Army {
@@ -680,6 +684,10 @@ impl Army {
 
     pub fn is_marching(&self) -> bool {
         matches!(self.state, ArmyState::Marching) && !self.path.is_empty()
+    }
+
+    pub fn is_fleeing(&self) -> bool {
+        self.fleeing && self.is_marching()
     }
 
     pub fn in_battle(&self) -> Option<BattleId> {
@@ -702,13 +710,28 @@ impl Army {
         if w == i64::MAX { 30 } else { w }
     }
 
-    /// Скорость на карте, мировые px/с: самый медленный × `MAP_SPEED` × (100 + Стратег) %; на море —
+    /// Скорость самого быстрого (гвардия, отряды) — так армия бежит (`x:56bc70`).
+    pub fn fastest_walk(&self, t: &ArmyTables) -> i64 {
+        let guard = (self.guard > 0 || self.marshal.is_some()).then_some(t.guard);
+        (self.squads.iter().map(|s| s.unit))
+            .chain(guard)
+            .map(|u| t.def(u).walk)
+            .max()
+            .unwrap_or(30)
+    }
+
+    /// Скорость на карте, мировые px/с: самый медленный (в бегстве — самый быстрый) × `MAP_SPEED` × (100 + Стратег) %; на море —
     /// `SEA_SPEED` × (100 + Адмирал) %.
     pub fn map_speed(&self, t: &ArmyTables, r: &ArmyRules) -> i64 {
         if self.at_sea {
             r.sea_speed * (100 + self.bonus.sea_speed_pct) / 100
         } else {
-            self.slowest_walk(t) * r.map_speed_pct / 100 * (100 + self.bonus.map_speed_pct) / 100
+            let walk = if self.fleeing {
+                self.fastest_walk(t)
+            } else {
+                self.slowest_walk(t)
+            };
+            walk * r.map_speed_pct / 100 * (100 + self.bonus.map_speed_pct) / 100
         }
     }
 }
