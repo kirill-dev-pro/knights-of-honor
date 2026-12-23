@@ -843,7 +843,7 @@ fn battle_input(
                 let mine = mine.or_else(|| {
                     w.armies
                         .of_kingdom(k)
-                        .find(|a| a.in_battle() == Some(bid))
+                        .find(|a| a.in_battle() == Some(bid) && !w.is_leaving(a.id))
                         .map(|a| a.id)
                 });
                 match mine.map(|a| w.battle_retreat(&tables, a)) {

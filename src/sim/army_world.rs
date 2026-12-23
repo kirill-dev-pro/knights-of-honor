@@ -254,7 +254,7 @@ impl SimWorld {
         Ok(id)
     }
 
-    fn spawn_army(
+    pub(super) fn spawn_army(
         &mut self,
         t: &SimTables,
         owner: Option<usize>,
@@ -1634,6 +1634,10 @@ impl SimWorld {
             Side::Attacker => (&b.attackers, &b.defenders),
             Side::Defender => (&b.defenders, &b.attackers),
         };
+        let gone: Vec<ArmyId> = (self.combat.leaving)
+            .extract_if(.., |x| x.1 == battle)
+            .map(|x| x.0)
+            .collect();
         let win_kingdom = match winner {
             Side::Attacker => b.attacker_kingdom,
             Side::Defender => b.defender_kingdom,
@@ -1727,12 +1731,12 @@ impl SimWorld {
             // Q18: разгромленный бунтовщик — запись учёта уходит, в провинции пауза 5 минут
             self.rebels_kill_army(t, id);
         }
-        for &id in lose_ids {
+        // уходят проигравшие и те, кто отступил раньше, чем свои победили
+        for &id in lose_ids.iter().chain(win_ids.iter().filter(|a| gone.contains(a))) {
             if self.armies.get(id).is_some() {
                 self.fall_back(t, id);
             }
         }
-        let _ = win_ids;
         // Q17: работы у стен сняты, взятый город — «взятие власти»
         self.siege_closed(&b, winner);
         self.events.push(ev(ArmyEvent::BattleEnded {
@@ -2142,7 +2146,14 @@ impl SimWorld {
             if b.siege.is_some() {
                 // подмога на подходе: к осаждающим — в осаду, к осаждённым — прорыв (Q36)
                 self.combat_joining(t, id);
-                let Some(b) = self.armies.battles.get(&id).filter(|b| b.siege.is_some()) else {
+                if (self.armies.battles.get(&id)).is_none_or(|b| b.siege.is_none()) {
+                    continue;
+                }
+                // осаждающие отступили и стоят последнюю секунду (Q36)
+                if live && self.step_closing(t, id) {
+                    continue;
+                }
+                let Some(b) = self.armies.battles.get(&id) else {
                     continue;
                 };
                 // осаждающий без еды уходит

@@ -357,6 +357,10 @@ fn retreat_is_not_pursued_and_loses_the_battle() {
     }
     let before = w.armies.get(a).unwrap().men();
     w.battle_retreat(t, a).unwrap();
+    // стоит, пока бой не закроется (Q36)
+    for _ in 0..11 {
+        w.advance(t, 100);
+    }
     // атакующий был один — бой проигран, армия цела и отходит
     assert!(!w.armies.battles.contains_key(&id));
     let r = w.combat.reports.last().unwrap().clone();

@@ -72,6 +72,7 @@ impl SimWorld {
             .joining
             .retain(|&(_, b, _)| alive.contains_key(&b));
         self.combat.held.retain(|b, _| alive.contains_key(b));
+        self.combat.leaving.retain(|x| alive.contains_key(&x.1));
         self.combat
             .coming
             .retain(|c| alive.contains_key(&c.battle));
@@ -108,7 +109,7 @@ impl SimWorld {
             }
         }
         // бой, который ведёт игрок, идёт тиками realtime-движка (Q28)
-        if self.rt_step(t, bid) {
+        if self.rt_step(t, bid) || self.step_closing(t, bid) {
             return;
         }
         // свиток боя игрока не отвечен — раунды (и с ними ворота `RAM_APPROACH`) ждут ответа
@@ -370,9 +371,10 @@ impl SimWorld {
         }
     }
 
-    /// «Отступить»: армия выходит из боя (куда — `fall_back`). Свои рядом теряют дух (`retreat_friend`),
-    /// враги воодушевлены (`retreat_enemy`); вдогонку не бьют: удар получают только те, кто ещё дерётся
-    /// (`x:5766f0`, Q32). Если на стороне никого не осталось — бой проигран.
+    /// «Отступить»: армия больше не дерётся и уходит, когда бой закроется (куда — `fall_back`): одна — через
+    /// секунду, а пока дерутся союзники — после них (Q36, `stand_to_leave`). Свои рядом теряют дух
+    /// (`retreat_friend`), враги воодушевлены (`retreat_enemy`); вдогонку не бьют: удар получают только те, кто
+    /// ещё дерётся (`x:5766f0`, Q32). Если на стороне никого не осталось — бой проигран.
     pub fn battle_retreat(&mut self, t: &SimTables, army: ArmyId) -> Result<(), ArmyError> {
         let bid = self
             .armies
@@ -389,9 +391,21 @@ impl SimWorld {
         bid: BattleId,
         army: ArmyId,
     ) -> Result<(), ArmyError> {
+        if self.is_leaving(army) {
+            return Ok(());
+        }
         self.note_fled(bid, army);
-        if !self.combat.rules.live || !self.combat.fights.contains_key(&bid) {
+        if !self.combat.rules.live {
             return self.retreat(t, army);
+        }
+        let b = self.armies.battles.get(&bid).ok_or(ArmyError::NoBattle)?;
+        // из города и из-под его стен защитник выходит сразу: в exe ему отступать не дают
+        if b.garrison && b.defenders.contains(&army) && self.rt_battle(bid).is_none() {
+            return self.retreat(t, army);
+        }
+        if !self.combat.fights.contains_key(&bid) {
+            self.stand_to_leave(bid, army);
+            return Ok(());
         }
         // realtime-бой: армия бежит к своему краю, из боя выходит, когда уйдёт с поля (Q28)
         if let Some(r) = self.rt_retreat(t, bid, army) {
@@ -401,7 +415,8 @@ impl SimWorld {
         let mut f = self.combat.fights.remove(&bid).unwrap();
         let Some(side) = f.army(army).map(|a| a.side) else {
             self.combat.fights.insert(bid, f);
-            return self.retreat(t, army);
+            self.stand_to_leave(bid, army);
+            return Ok(());
         };
         let now = self.armies.time_ms;
         for x in &mut f.fighters {
@@ -427,17 +442,9 @@ impl SimWorld {
         });
         f.notes.push((f.round, Note::Retreated { side, army }));
         self.write_back(&b, &f);
-        let left = f
-            .fighters
-            .iter()
-            .any(|x| x.side == side && x.state == FState::Fighting && x.src.targetable());
         self.combat.fights.insert(bid, f);
-        if left {
-            self.retreat(t, army)
-        } else {
-            self.fight_finish(t, bid, other(side));
-            Ok(())
-        }
+        self.stand_to_leave(bid, army);
+        Ok(())
     }
 
     // -----------------------------------------------------------------------------------------
@@ -492,7 +499,8 @@ impl SimWorld {
             }
         }
         for &(id, side) in &present {
-            if f.armies.iter().any(|a| a.army == id) {
+            // ушедшая из прошлого боя у стен (осада → штурм) в строй не вернётся
+            if f.armies.iter().any(|a| a.army == id) || self.is_leaving(id) {
                 continue;
             }
             let Some(a) = self.armies.get(id) else {
@@ -1670,7 +1678,7 @@ impl SimWorld {
             Side::Attacker => &b.attackers,
             Side::Defender => &b.defenders,
         };
-        for &a in win_ids {
+        for &a in win_ids.iter().filter(|a| !self.combat.leaving.iter().any(|x| x.0 == **a)) {
             let mods = self.combat.army_mods.entry(a).or_default();
             let e = bt.ev(MoraleKind::BattleWon);
             mods.push(ArmyMod {

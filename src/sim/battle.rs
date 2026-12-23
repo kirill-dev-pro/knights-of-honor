@@ -1125,6 +1125,9 @@ pub struct Combat {
     pub ai: BTreeMap<BattleId, AiBattle>,
     /// От кого армии недавно ушли из боя: (когда, враг) — [`super::ai_battle::FLED_MS`].
     pub fled: BTreeMap<ArmyId, Vec<(u64, ArmyId)>>,
+    /// Отступающие армии (состояние 10 в exe): не дерутся, но стоят у боя, пока он не закроется, — (армия,
+    /// бой, когда приказано по времени боя). Q36, `ai_battle`.
+    pub leaving: Vec<(ArmyId, BattleId, u64)>,
     pub next_report: u64,
     /// Ответ на свиток боя по каждому бою игрока (свиток «Assault» / «I'll Lead»).
     #[serde(default)]

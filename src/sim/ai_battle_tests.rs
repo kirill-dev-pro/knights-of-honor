@@ -2,7 +2,7 @@
 //! `x:57c280`, `docs/SIM-AI.md`.
 
 use super::ai_battle::{FLED_MS, advantage, pair_hash, retreat_chance};
-use super::army::{ArmyId, ArmyState, BattleId, BattleKind, MPX, Order, Side, Target};
+use super::army::{ArmyId, ArmyState, BattleId, BattleKind, MPX, Order, Side, Squad, Target};
 use super::army_map::dist_mpx;
 use super::army_tests::{add_squads, england, war_line};
 use super::army_world::{FLEE_DIST, HOME_REACH};
@@ -52,6 +52,17 @@ fn run_ms(w: &mut SimWorld, ms: u64) {
     for _ in 0..ms / 100 {
         w.advance(t(), 100);
     }
+}
+
+/// Армия отступает и дожидается закрытия боя (Q36): стоит от 100 до 1100 мс.
+fn leave(w: &mut SimWorld, a: ArmyId) {
+    w.battle_retreat(t(), a).unwrap();
+    assert!(w.is_leaving(a) && w.armies.get(a).unwrap().in_battle().is_some());
+    let from = w.armies.time_ms;
+    while w.is_leaving(a) {
+        w.advance(t(), 100);
+    }
+    assert!((200..=1_100).contains(&(w.armies.time_ms - from)));
 }
 
 fn men(w: &SimWorld, a: ArmyId) -> u32 {
@@ -237,6 +248,8 @@ fn only_open_battles_let_the_defender_go() {
 fn lone_guard_leaves_at_once() {
     let (mut w, _, b, id) = battle(BattleKind::Sea, &["swordsman"; 9], &[], |h| h % 100 < 50);
     run_ms(&mut w, 200);
+    assert!(w.is_leaving(b), "решила, но бой ещё не закрыт");
+    run_ms(&mut w, 1_000);
     assert!(!w.armies.battles.contains_key(&id));
     assert_eq!(men(&w, b), 10);
 }
@@ -256,7 +269,7 @@ fn beaten_army_runs_home_or_away() {
         w.armies.get(b).unwrap().pos,
     );
     assert!(w.town_visitor(paris).is_none());
-    w.battle_retreat(t(), b).unwrap();
+    leave(&mut w, b);
     assert!(!w.armies.battles.contains_key(&id));
     assert!(w.armies.get(b).unwrap().is_fleeing());
     run_ms(&mut w, 5_000);
@@ -273,7 +286,7 @@ fn beaten_army_runs_home_or_away() {
     let at = [castle[0] + (HOME_REACH + 200) * MPX, castle[1]];
     w.armies.armies.get_mut(&b).unwrap().pos = at;
     w.armies.armies.get_mut(&a).unwrap().pos = [at[0] - 50 * MPX, at[1]];
-    w.battle_retreat(t(), b).unwrap();
+    leave(&mut w, b);
     let k = w.player.unwrap();
     assert_eq!(w.armies.get(a).unwrap().owner, Some(k));
     // игрок идёт рядом по своим делам — бегущую не задевает
@@ -311,14 +324,14 @@ fn fleeing_ai_army_can_be_caught_by_order_only() {
     };
     // бежит ИИ: приказ «атаковать» начинает бой
     let (mut w, a, b) = mk();
-    w.battle_retreat(t(), b).unwrap();
+    leave(&mut w, b);
     w.order_army(t(), a, Order::Attack, Some(Target::Army(b)))
         .unwrap();
     run_ms(&mut w, 500);
     assert_eq!(w.armies.battles.len(), 1);
     // бежит игрок: ИИ его не догонит
     let (mut w, a, b) = mk();
-    w.battle_retreat(t(), a).unwrap();
+    leave(&mut w, a);
     assert!(w.armies.get(a).unwrap().is_fleeing());
     let _ = w.order_army(t(), b, Order::Attack, Some(Target::Army(a)));
     run_ms(&mut w, 500);
@@ -360,4 +373,67 @@ fn live_exe_decisions() {
             "{battle:x} {army:x}"
         );
     }
+}
+
+/// Стоянка перед уходом (Q36, `x:57f610`): бой закрывается через шаг после целой секунды, а пока дерётся союзник,
+/// отступившая армия стоит у боя и уходит вместе со всеми — кто бы ни победил.
+#[test]
+fn a_leaving_army_stands_until_the_battle_closes() {
+    let (mut w, a, b, id) = battle(
+        BattleKind::OpenField,
+        &["swordsman"; 4],
+        &["swordsman"; 4],
+        |h| h % 100 > 90,
+    );
+    run_ms(&mut w, 1_300);
+    let (from, at) = (w.armies.time_ms, w.armies.get(a).unwrap().pos);
+    w.battle_retreat(t(), a).unwrap();
+    let start = w.armies.battles[&id].started_ms;
+    while w.armies.battles.contains_key(&id) {
+        assert_eq!(w.armies.get(a).unwrap().pos, at);
+        w.advance(t(), 100);
+    }
+    assert_eq!(w.armies.time_ms - start, (from - start) / 1000 * 1000 + 1_100);
+    assert!(w.armies.get(a).unwrap().is_fleeing());
+    assert_eq!(w.combat.reports.last().unwrap().winner, Side::Defender);
+
+    // вдвоём: ушёл один, второй добивает французов
+    let (mut w, a, b2, id) = battle(
+        BattleKind::OpenField,
+        &["swordsman"; 4],
+        &["swordsman"; 5],
+        |h| h % 100 > 90,
+    );
+    assert_eq!(b, b2);
+    let (k, marshal) = (w.player, w.armies.get(a).unwrap().marshal);
+    let squads = vec![Squad::full(&t().army, t().army.u("swordsman")); 9];
+    let p = w.armies.battles[&id].province;
+    let ally = w.spawn_army(t(), k, None, marshal, p, squads);
+    w.join_battle(t(), id, ally, Side::Attacker).unwrap();
+    run_ms(&mut w, 1_300);
+    w.battle_retreat(t(), a).unwrap();
+    let left = men(&w, a);
+    run_ms(&mut w, 3_000);
+    assert!(w.is_leaving(a), "{:?}", w.combat.reports.last());
+    while w.armies.battles.contains_key(&id) {
+        w.advance(t(), 100);
+    }
+    assert_eq!(w.combat.reports.last().unwrap().winner, Side::Attacker);
+    assert_eq!(men(&w, a), left, "её больше не бьют");
+    assert!(w.armies.get(a).unwrap().is_fleeing(), "уходит и от победы");
+    assert!(!w.armies.get(ally).unwrap().is_fleeing());
+    assert!(w.combat.leaving.is_empty());
+}
+
+/// Осаждающий отступил: осада ещё секунду стоит, затем снята.
+#[test]
+fn besiegers_stand_before_they_go() {
+    let (mut w, a, _, id) = battle(BattleKind::Siege, &["swordsman"; 4], &[], |_| true);
+    run_ms(&mut w, 2_000);
+    w.battle_retreat(t(), a).unwrap();
+    run_ms(&mut w, 1_000);
+    assert!(w.armies.battles.contains_key(&id));
+    run_ms(&mut w, 100);
+    assert!(!w.armies.battles.contains_key(&id));
+    assert!(w.armies.get(a).unwrap().is_fleeing());
 }

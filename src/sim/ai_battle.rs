@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use super::army::{ArmyId, Battle, BattleId, BattleKind, Side};
+use super::army::{ARMY_STEP_MS, ArmyId, Battle, BattleId, BattleKind, Side};
 use super::army_world::ArmyError;
 use super::battle::{Edge, FState, Src, other, side_index};
 use super::tables::SimTables;
@@ -219,7 +219,8 @@ impl SimWorld {
                     (Side::Attacker, &b.attackers),
                     (Side::Defender, &b.defenders),
                 ] {
-                    for a in ids.iter().filter_map(|&a| self.armies.get(a)) {
+                    let up = ids.iter().filter(|&&a| !self.is_leaving(a));
+                    for a in up.filter_map(|&a| self.armies.get(a)) {
                         count(side, t.army.guard, a.guard, 0);
                         for s in a.squads.iter().chain(&a.engines) {
                             count(side, s.unit, s.men, lv(s.xp));
@@ -252,7 +253,78 @@ impl SimWorld {
                     .filter(|x| x.src == Src::Guard(id))
                     .all(|x| x.state == FState::Fighting)
         };
-        led && self.combat.fights.get(&bid).is_none_or(up)
+        led && !self.is_leaving(id) && self.combat.fights.get(&bid).is_none_or(up)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // стоянка перед уходом (Q36)
+    // -----------------------------------------------------------------------------------------
+
+    /// Армия отступает, но бой ещё не закрыт.
+    pub fn is_leaving(&self, id: ArmyId) -> bool {
+        self.combat.leaving.iter().any(|x| x.0 == id)
+    }
+
+    /// Сколько мс от `now` до следующей целой секунды боя.
+    fn to_beat(&self, b: &Battle, now: u64) -> u64 {
+        AI_RETREAT_CHECK_MS - now.saturating_sub(b.started_ms) % AI_RETREAT_CHECK_MS
+    }
+
+    /// Армия `id` отступает (`x:568590`): в бою она больше не дерётся, а уйдёт, когда он закроется.
+    pub(crate) fn stand_to_leave(&mut self, bid: BattleId, id: ArmyId) {
+        if !self.is_leaving(id) {
+            self.combat.leaving.push((id, bid, self.armies.time_ms));
+        }
+    }
+
+    /// Когда бой закроется, если на одной из сторон остались только уходящие: ближайшая проверка раз в секунду
+    /// это заметит, следующий шаг бой уберёт (`x:57b2f0`, `x:579e40`). `None` — ещё есть кому драться.
+    fn closes_at(&self, bid: BattleId) -> Option<(u64, Side)> {
+        let last = (self.combat.leaving.iter()).filter(|x| x.1 == bid).max_by_key(|x| x.2)?;
+        let b = self.armies.battles.get(&bid)?;
+        let f = self.combat.fights.get(&bid);
+        // у realtime-боя свой конец: отряды сперва уходят с поля
+        if f.is_some_and(|f| f.rt.is_some()) {
+            return None;
+        }
+        let up = |side: Side, ids: &[ArmyId]| match f.filter(|f| !f.fighters.is_empty()) {
+            Some(f) => (f.fighters.iter())
+                .any(|x| x.side == side && x.state == FState::Fighting && x.src.targetable()),
+            None => side == Side::Defender && b.garrison || ids.iter().any(|&a| !self.is_leaving(a)),
+        };
+        // пришла новая армия, а в строй ещё не встала
+        let fresh = |ids: &[ArmyId]| {
+            ids.iter()
+                .any(|&a| !self.is_leaving(a) && f.is_some_and(|f| f.army(a).is_none()))
+        };
+        let loser = if !up(Side::Attacker, &b.attackers) && !fresh(&b.attackers) {
+            Side::Attacker
+        } else if !up(Side::Defender, &b.defenders) && !fresh(&b.defenders) {
+            Side::Defender
+        } else {
+            return None;
+        };
+        Some((last.2 + self.to_beat(b, last.2) + ARMY_STEP_MS, loser))
+    }
+
+    /// Бой, в котором одна сторона уходит: стоит до закрытия (`true` — раундов больше нет).
+    pub(crate) fn step_closing(&mut self, t: &SimTables, bid: BattleId) -> bool {
+        let Some((at, loser)) = self.closes_at(bid) else {
+            return false;
+        };
+        if self.armies.time_ms < at {
+            return true;
+        }
+        if loser == Side::Defender && self.siege_sally_back(bid) {
+            return true;
+        }
+        let siege = (self.armies.battles.get(&bid)).is_some_and(|b| b.siege.is_some());
+        if siege {
+            let _ = self.finish_battle(t, bid, other(loser), &[]);
+        } else {
+            self.fight_finish(t, bid, other(loser));
+        }
+        true
     }
 
     /// Помнит ли армия `id`, что недавно ушла от `foe`.
@@ -291,7 +363,7 @@ impl SimWorld {
         let paused = self.lead_pending(bid)
             || (self.combat.fights.get(&bid))
                 .is_some_and(|f| !f.deployed || f.rt.as_ref().is_some_and(|r| r.ended.is_some()));
-        if self.diplomacy.ai_paused || paused {
+        if self.diplomacy.ai_paused || paused || self.closes_at(bid).is_some() {
             return;
         }
         let Some(b) = self.armies.battles.get(&bid).cloned() else {
@@ -302,7 +374,8 @@ impl SimWorld {
             return;
         }
         let mut memo = std::mem::take(memo);
-        memo.next_ms = now + AI_RETREAT_CHECK_MS;
+        // проверки — на целых секундах боя (`x:57f610`)
+        memo.next_ms = now + self.to_beat(&b, now);
         let adv = self.battle_advantage(t, bid);
         let sides = (b.attackers.iter().map(|&a| (a, Side::Attacker)))
             .chain(b.defenders.iter().map(|&a| (a, Side::Defender)));

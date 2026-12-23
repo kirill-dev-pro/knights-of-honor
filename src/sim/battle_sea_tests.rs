@@ -293,6 +293,8 @@ fn retreat_at_sea_leaves_the_battle() {
         .world;
     early.set_army_map(w.army_map().clone());
     early.battle_retreat(t(), a).unwrap();
+    // стоит, пока бой не закроется (Q36)
+    run_ms(&mut early, 1_100);
     assert!(!early.armies.battles.contains_key(&id));
     assert_eq!(early.armies.get(a).unwrap().men(), start);
     // и позже вдогонку не бьют: под ударом только те, кто ещё дерётся
@@ -300,6 +302,7 @@ fn retreat_at_sea_leaves_the_battle() {
     let (before, at) = (w.armies.get(a).unwrap().men(), w.armies.get(a).unwrap().pos);
     assert!(before < start);
     w.battle_retreat(t(), a).unwrap();
+    run_ms(&mut w, 1_100);
     let x = w.armies.get(a).unwrap();
     assert!(x.at_sea && x.state == ArmyState::Idle);
     assert_eq!((x.men(), x.pos), (before, at), "корабль остаётся, где был");

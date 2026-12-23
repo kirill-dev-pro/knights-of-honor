@@ -298,7 +298,7 @@ impl SimWorld {
             self.siege_assault_round(t, bid);
         }
         for a in left {
-            let _ = self.retreat(t, a);
+            self.stand_to_leave(bid, a);
         }
         true
     }

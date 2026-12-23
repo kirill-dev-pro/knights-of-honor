@@ -709,6 +709,7 @@ impl SimWorld {
         };
         let armies = |ids: &[ArmyId]| -> i64 {
             ids.iter()
+                .filter(|a| !self.is_leaving(**a))
                 .filter_map(|a| self.armies.get(*a))
                 .map(|a| army_power(t, a))
                 .sum()
