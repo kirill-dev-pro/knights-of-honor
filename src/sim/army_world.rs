@@ -2020,7 +2020,7 @@ impl SimWorld {
                         };
                     // На переправе (`x:57e850`): кого застали в реке, тот и выходит из неё,
                     // кто бы ни напал, — у нас это атакующий
-                    if over(att) && !over(def) {
+                    if over(def) && !over(att) {
                         std::mem::swap(&mut att, &mut def);
                     }
                     if att.is_fleeing() || def.is_fleeing() && !self.may_catch(att, def) {
