@@ -335,3 +335,29 @@ fn fleeing_army_is_as_fast_as_its_fastest_squad() {
     x.fleeing = true;
     assert!(x.map_speed(&t().army, &r) > slow);
 }
+
+/// Живой exe (Q34, `docs/calibration/q34/`): бой, армия, маршал [королевский, уровень], игрок в бою, ушла ли бы.
+/// Взяты самые близкие к порогу решения и все виды маршалов.
+#[test]
+fn live_exe_decisions() {
+    for (battle, army, royal, level, player, goes) in [
+        (0x87f1, 0x774b, false, 2, false, true), // 80 из 80: порог включён
+        (0x8903, 0x80e7, false, 4, false, true),
+        (0x89e6, 0x7757, false, 6, false, false),
+        (0x8a12, 0x855c, false, 2, false, false),
+        (0x87a7, 0x7ff6, true, 4, false, false),
+        (0x87a6, 0x7ff6, true, 4, false, true),
+        (0x896a, 0x7da3, true, 0, false, true),
+        (0x88c0, 0x87fc, false, 0, true, true),
+        (0x86ed, 0x8538, false, 1, true, false),
+        (0x87bf, 0x8538, false, 2, true, false),
+        (0x87da, 0x8538, false, 2, true, true),
+    ] {
+        let roll = (pair_hash(battle, army) % 100) as i64;
+        assert_eq!(
+            roll <= retreat_chance(level, royal, player),
+            goes,
+            "{battle:x} {army:x}"
+        );
+    }
+}
