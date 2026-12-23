@@ -13,7 +13,7 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   const wantMin = Number(process.env.AI_MIN || 6);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    args: [`--use-angle=${process.env.ANGLE || 'swiftshader'}`, '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
   const logs = [];
