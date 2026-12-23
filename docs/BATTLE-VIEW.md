@@ -107,7 +107,7 @@ F9 мораль (по умолчанию). Выносливости и колч�
 (`FOREST_MOUNTED`), холмы и горы дают стрелкам высоту (Q15, `HILL_HEIGHT`). Типы в виде:
 Open Field, Plunder (конец «через заданное время» — 120 с `globals plunder_time`, Q14/Q15),
 Town Assault, Siege, River Cross, Camp Assault, Fortified Camp Assault; **Sea Battle — только
-авторасчёт** (руководство с. 39), свиток и сцена его не открывают.
+авторасчёт** (руководство с. 39), свиток и сцена его не открывают (`docs/BATTLE-SEA.md`).
 
 ## Формулы и источники
 
