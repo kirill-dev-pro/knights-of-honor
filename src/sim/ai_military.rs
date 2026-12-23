@@ -712,6 +712,10 @@ impl SimWorld {
         if !a.is_marching() {
             return 0;
         }
+        // идущий на подмогу — приказ 0x2f, а не обычный поход
+        if self.combat.joining.iter().any(|x| x.0 == a.id) {
+            return 0x2f;
+        }
         match a.target {
             Some(Target::Province(p)) if self.province(p).and_then(|x| x.owner) == a.owner => 0x1c,
             Some(Target::Army(_)) => 2,

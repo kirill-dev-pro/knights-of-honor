@@ -162,7 +162,7 @@ impl SimWorld {
     /// Подмога к бою, на который смотрит игрок; зовётся каждый шаг, решает раз в секунду.
     fn hold_help(&mut self, t: &SimTables, bid: BattleId) {
         self.hold_arrivals(bid);
-        if self.diplomacy.ai_paused {
+        if self.diplomacy.ai_paused || self.combat.sealed.contains(&bid) {
             return;
         }
         let Some(b) = self.armies.battles.get(&bid) else {
