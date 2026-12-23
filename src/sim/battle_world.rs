@@ -692,9 +692,8 @@ impl SimWorld {
             Side::Defender => b.defender_kingdom,
         };
         let faith = |k: Option<usize>| k.map(|k| self.kingdoms[k].religion.faith());
-        let owner = self.province(b.province).and_then(|p| p.owner);
         BattleContext {
-            enemy_territory: a.kingdom.is_some() && owner.is_some() && owner != a.kingdom,
+            enemy_territory: self.on_hostile_land(b, a.kingdom),
             at_sea: b.kind == BattleKind::Sea,
             vs_other_religion: !enemy_rebels
                 && faith(a.kingdom).is_some()
@@ -708,6 +707,12 @@ impl SimWorld {
                 BattleKind::CampAssault | BattleKind::FortifiedCampAssault | BattleKind::RiverCross
             ),
         }
+    }
+
+    /// Земля державы, с которой `k` воюет (`x:5f4970`: просто чужой мало).
+    fn on_hostile_land(&self, b: &Battle, k: Option<usize>) -> bool {
+        let owner = self.province(b.province).and_then(|p| p.owner);
+        k.zip(owner).is_some_and(|(k, o)| k != o && self.at_war(k, o))
     }
 
     pub(crate) fn edge(&self, a: ArmyId) -> Edge {
@@ -772,6 +777,13 @@ impl SimWorld {
             m += t.religion_mod(self.kingdoms[k].religion).morale;
             m += self.advantage_effects(t, k).army_morale;
             m += self.army_morale_bonus(k);
+        }
+        // `enemy_teritory`: на земле врага — минус уровень его цитадели от нуля, 0…3 (`x:5639d0`, `x:581960`)
+        if let Some(k) = own_army.and_then(|a| a.kingdom)
+            && self.on_hostile_land(b, Some(k))
+            && let Some(p) = self.province(b.province)
+        {
+            m -= p.town.castle_level() as i64 - 1;
         }
         // голод: армия без еды −4, осаждённый голодающий город −6
         if side == Side::Defender && f.starving && x.src.army().is_none() {

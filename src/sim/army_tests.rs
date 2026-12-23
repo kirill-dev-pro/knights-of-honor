@@ -889,6 +889,20 @@ fn camp_river_and_sea_battle_kinds() {
         .unwrap();
     run_secs(&mut w, 60);
     assert_eq!(battles(&w)[0].0, BattleKind::RiverCross);
+    // застигнутый в реке выходит из неё, даже если напали на него (`x:57e850`)
+    let (mut w, _, _, cap, paris, a, b) = war_line();
+    let mut map = w.army_map().clone();
+    map.set_link(cap, paris, LinkKind::River);
+    w.set_army_map(map);
+    w.order_army(t, a, Order::Attack, Some(Target::Army(b)))
+        .unwrap();
+    w.order_army(t, b, Order::Attack, Some(Target::Army(a)))
+        .unwrap();
+    w.armies.armies.get_mut(&a).unwrap().path[0].link = LinkKind::Land;
+    run_secs(&mut w, 60);
+    let bt = w.armies.battles.values().next().unwrap();
+    assert_eq!(bt.kind, BattleKind::RiverCross);
+    assert_eq!((&bt.attackers, &bt.defenders), (&vec![b], &vec![a]));
     // море — только автоматически
     let (mut w, _, _, cap, paris, a, b) = war_line();
     let mut map = w.army_map().clone();

@@ -1900,10 +1900,19 @@ impl SimWorld {
                     && self.hostile(a, b)
                     && dist_mpx(a.pos, b.pos) <= r
                 {
-                    // атакует тот, кто идёт (оба идут — меньший id)
-                    let (att, def) = if a.is_marching() { (*a, *b) } else { (*b, *a) };
-                    let crossing = att.path.first().is_some_and(|h| h.link == LinkKind::River)
-                        && att.province != def.province;
+                    let over = |x: &Army| {
+                        x.is_marching()
+                            && a.province != b.province
+                            && x.path.first().is_some_and(|h| h.link == LinkKind::River)
+                    };
+                    // атакует тот, кто идёт (оба идут — меньший id). На переправе (`x:57e850`): кого застали в реке,
+                    // тот и выходит из неё, кто бы ни напал, — у нас это атакующий
+                    let (att, def) = if over(b) && !over(a) || !a.is_marching() {
+                        (*b, *a)
+                    } else {
+                        (*a, *b)
+                    };
+                    let crossing = over(att);
                     let kind = if a.at_sea {
                         BattleKind::Sea
                     } else {

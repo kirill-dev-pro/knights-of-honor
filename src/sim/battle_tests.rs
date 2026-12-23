@@ -906,6 +906,32 @@ fn rout_is_temporary() {
     assert!(f.fighters[1].men < f.fighters[1].men0, "снова бьёт");
 }
 
+/// `enemy_teritory`: на земле врага мораль ниже на уровень цитадели от нуля (0…3); своим — нет.
+#[test]
+fn enemy_citadel_lowers_morale() {
+    let (mut w, us, foe, _, paris, a, b) = war_line();
+    let t = t();
+    let id = field_pair(&mut w, t, paris, a, b, "swordsman", "swordsman");
+    w.advance(t, 100);
+    assert_eq!(w.province(paris).unwrap().owner, Some(foe));
+    let mut at = |level: u32, war: bool| {
+        w.province_mut(paris).unwrap().town.level = level;
+        let pair = (us.min(foe), us.max(foe));
+        if war {
+            w.wars.insert(pair);
+        } else {
+            w.wars.remove(&pair);
+        }
+        let (b, f) = (&w.armies.battles[&id], &w.combat.fights[&id]);
+        [1, 3].map(|i| w.morale_standing(t, b, f, i))
+    };
+    let [us0, foe0] = at(1, true);
+    for (level, less) in [(3, 0), (4, 1), (9, 2), (12, 3)] {
+        assert_eq!(at(level, true), [us0 - less, foe0], "город {level}");
+    }
+    assert_eq!(at(12, false), [us0, foe0], "без войны — просто чужая земля");
+}
+
 /// Великая держава ИИ держит удар лучше и в бою карты; игрок в пятёрке места не занимает.
 #[test]
 fn great_nation_defends_in_rounds() {
