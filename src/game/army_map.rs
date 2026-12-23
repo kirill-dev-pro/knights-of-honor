@@ -537,4 +537,34 @@ mod tests {
         assert!(dry * 1000 < all, "посуху {dry} из {all}");
         assert!(worst * 8 <= 64, "по суше подряд {} px", worst * 8);
     }
+
+    /// Два коротких отхода из записи живого exe (`docs/calibration/q34/`, армии `817b` и `8636`): 300 px прочь от
+    /// врага — уже море, и армия встаёт на берегу. В порте берег тот же, с точностью до клетки сетки.
+    #[test]
+    fn fleeing_army_stops_at_the_shore_like_the_exe() {
+        let read = |rel: &str| {
+            std::fs::read(format!("{}/web/assets/{rel}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        };
+        let files: Vec<Vec<u8>> = crate::data::worldmap::WORLD_FILES
+            .iter()
+            .map(|f| read(&format!("maps/world/{f}.dt")))
+            .collect();
+        let grids = WorldGrids::from_files(std::array::from_fn(|i| files[i].as_slice())).unwrap();
+        let defs = StratDefs::from_json(&read("data/strat.json")).unwrap();
+        let nav = nav_grid(&grids, &rock_textures(&defs), &peaks(&defs));
+        for (from, foe, stood) in [
+            ([19886, 23799], [19885, 23852], [19896, 23720]),
+            ([7192, 23864], [7186, 23909], [7228, 23720]),
+        ] {
+            let away = [0, 1].map(|i| (from[i] - foe[i]) as f64);
+            let len = away[0].hypot(away[1]);
+            let to = [0, 1].map(|i| from[i] + (away[i] * 300.0 / len) as i64);
+            let c = CELL_PX as i64;
+            assert!(grids.realms.is_sea(to[0] / c, to[1] / c));
+            let (_, at) = nav.nearest_land(to.map(|v| v * MPX)).unwrap();
+            let off = [0, 1].map(|i| (at[i] / MPX - stood[i]).abs());
+            println!("{from:?} → {:?}, в exe {stood:?}", at.map(|v| v / MPX));
+            assert!(off.iter().all(|&d| d <= NAV_PX), "{off:?}");
+        }
+    }
 }
