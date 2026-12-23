@@ -423,11 +423,7 @@ impl Ruler {
         let pick = |have: &[Option<Trait>], r: u64| {
             (0..11)
                 .map(|i| Trait::ALL[((r + i) % 11) as usize])
-                .find(|&t| {
-                    have.iter()
-                        .flatten()
-                        .all(|&h| h != t && !h.opposes(t))
-                })
+                .find(|&t| have.iter().flatten().all(|&h| h != t && !h.opposes(t)))
         };
         more[0] = pick(&[Some(trait_)], r);
         r /= 11;
@@ -521,6 +517,16 @@ pub struct DiplTables {
     pub rel_dishonor_marriage: i64,
     pub rel_break_marriage: i64,
     pub rel_abuse_passage: i64,
+    /// `RelWarMin/Max`: цена нападения в отношениях — после долгого мира и поверх договора (Q35).
+    pub rel_war: (i64, i64),
+    pub rel_provoke_war: i64,
+    /// Бои войны (Q35): `RelAttack` в поле, `RelHarass` набег, `RelSiege` осада и штурм.
+    pub rel_attack: i64,
+    pub rel_harass: i64,
+    pub rel_siege: i64,
+    /// Армия на чужой земле: `RelInvadeFirst` через `InvadeFirstTime`, `RelInvadeLong` раз в `InvadeLongTime`.
+    pub rel_invade: (i64, i64),
+    pub invade_ms: (u64, u64),
     pub nap_ms: u64,
     pub long_peace_ms: u64,
     pub passage_ms: u64,
@@ -581,6 +587,16 @@ impl DiplTables {
             rel_dishonor_marriage: g("RelDishonorMarriage", 100),
             rel_break_marriage: g("RelBreakMarriage", 200),
             rel_abuse_passage: g("RelAbusePassage", 100),
+            rel_war: (g("RelWarMin", 200), g("RelWarMax", 500)),
+            rel_provoke_war: g("RelProvokeWar", 0),
+            rel_attack: g("RelAttack", 10),
+            rel_harass: g("RelHarass", 10),
+            rel_siege: g("RelSiege", 50),
+            rel_invade: (g("RelInvadeFirst", 50), g("RelInvadeLong", 10)),
+            invade_ms: (
+                ms("InvadeFirstTime", 10_000),
+                ms("InvadeLongTime", 60_000).max(1),
+            ),
             nap_ms: ms("NonAggressionTime", 600_000),
             long_peace_ms: ms("LongPeaceTime", 1_800_000),
             passage_ms: ms("PassageTime", 1_200_000),
@@ -936,6 +952,39 @@ pub struct PowerBoard {
     pub recalcs: u32,
 }
 
+/// Что ИИ-дипломатия помнит о парах держав (Q35; в exe — поля связи пары `CRel`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiMemory {
+    /// Когда сменилось состояние пары: война, мир, пакт, союз, разрыв (`+0x14`); нет записи — не менялось с
+    /// начала партии.
+    #[serde(with = "pair_map")]
+    pub since: BTreeMap<(u16, u16), u64>,
+    /// Счёт войны (`+0x40`, `+0x44`): у меньшего номера и у большего.
+    #[serde(with = "pair_map")]
+    pub score: BTreeMap<(u16, u16), [i64; 2]>,
+    /// Последний бой пары (`+0x48`): усталость от войны считается от него.
+    #[serde(with = "pair_map")]
+    pub last_battle: BTreeMap<(u16, u16), u64>,
+    /// Когда ИИ последний раз обращался к игроку (`+0x28`), и когда обращался хоть кто-нибудь.
+    #[serde(with = "pair_map")]
+    pub contact: BTreeMap<(u16, u16), u64>,
+    pub contact_any: Option<u64>,
+    /// Кого рассматривает каждая держава (второй курсор `x:5acd40`).
+    pub looks_at: Vec<usize>,
+    /// Законный хозяин провинции (`+0x2c`; индекс = id − 1): первый владелец, при мирной передаче — новый.
+    pub home: Vec<Option<usize>>,
+    /// Бойцы сторон в начале боя — счёт войны растёт от убитых.
+    pub battle_men: BTreeMap<u32, [u32; 2]>,
+    /// Армии на чужой земле: где и с какого времени.
+    pub invaders: BTreeMap<u32, (ProvinceId, u64)>,
+    /// Начало партии разыграно (`SimWorld::settle_europe`): пар, которым «ещё ничего не было», не осталось.
+    pub settled: bool,
+    /// Идёт этот розыгрыш: молвы и бросков «пройти мимо» нет.
+    #[serde(skip)]
+    pub warming: bool,
+}
+
 /// Дипломатическое состояние партии (поле `SimWorld::diplomacy`, сохраняется вместе с миром).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diplomacy {
@@ -969,6 +1018,9 @@ pub struct Diplomacy {
     pub pending_crowned: Vec<usize>,
     /// Смежность провинций (индекс = id − 1), для соседей ИИ; пусто — все державы «соседи».
     pub adjacency: Vec<Vec<u16>>,
+    /// Память ИИ-дипломатии по парам (Q35).
+    #[serde(default)]
+    pub memory: AiMemory,
     /// Ходы ИИ выключены (отладка; тесты слоёв, которые проверяют мир без чужих войн).
     #[serde(default)]
     pub ai_paused: bool,
@@ -1000,6 +1052,9 @@ impl Diplomacy {
     }
 
     pub(crate) fn rumor(&mut self, at_ms: u64, kind: RumorKind, a: usize, b: usize) {
+        if self.memory.warming {
+            return;
+        }
         self.rumors.push(Rumor { at_ms, kind, a, b });
         self.rumors_total += 1;
         if self.rumors.len() > RUMORS_CAP {

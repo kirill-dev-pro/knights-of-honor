@@ -1,14 +1,13 @@
 //! Экономический ход ИИ (Q21, раз в `economy_tick`): двор (найм по чертам), наместники, торговые пути,
-//! ход провинций — стройка по спискам `ai_build.in2`, гарнизон или выжидание, решения войны и мира.
+//! ход провинций — стройка по спискам `ai_build.in2`, гарнизон или выжидание. Войну и мир решает дипломатия (`diplomacy_ai`, Q35).
 
 use crate::data::politmap::ProvinceId;
 
-use super::ai::{AiDifficulty, ai_build};
+use super::ai::ai_build;
 use super::army::{GARRISON_SLOTS, Squad, UnitId};
-use super::army_map::REL_SEA;
 use super::army_world::{RecruitBlock, RecruitInto};
 use super::court::{hire_cost, wage_for};
-use super::diplomacy::{DiplTables, Gift, PeaceTerms, Personality, Proposal, Trait};
+use super::diplomacy::Trait;
 use super::goods::TradeMode;
 use super::rng::SimRng;
 use super::tables::{Profession, SimTables};
@@ -21,30 +20,17 @@ pub const AI_RESERVE: i64 = 500;
 pub const AI_WAGE_TICKS: i64 = 200;
 /// `AI_HIRES`: рыцарей за ход не больше.
 pub const AI_HIRES_PER_TURN: usize = 1;
-/// `AI_WAR_GOAL`: делитель шанса войны за провинцию (`ClaimAIWarChance` × желание / 100 / это).
-pub const AI_WAR_GOAL_DAMP: i64 = 4;
-/// `AI_WAR_WEARY`: после стольких мс войны без перевеса ИИ ищет мира.
-pub const AI_WAR_WEARY_MS: u64 = 1_200_000;
-
 impl SimWorld {
     /// Резерв казны державы (`AI_RESERVE`).
     pub fn ai_reserve(&self, k: usize) -> i64 {
         AI_RESERVE + self.diplomacy.ruler(k).scales().greed * 10
     }
 
-    pub(crate) fn ai_economy_turn(
-        &mut self,
-        t: &SimTables,
-        d: &AiDifficulty,
-        k: usize,
-        now: u64,
-        rng: &mut SimRng,
-    ) {
+    pub(crate) fn ai_economy_turn(&mut self, t: &SimTables, k: usize, now: u64, rng: &mut SimRng) {
         self.ai_hire(t, k, now, rng);
         self.ai_governors(t, k, now);
         self.ai_routes(t, k, now);
         self.ai_provinces(t, k, now, rng);
-        self.ai_war_and_peace(t, d, k, now, rng);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -470,164 +456,6 @@ impl SimWorld {
                 return;
             }
             self.ai.stats.garrison_recruits += 1;
-        }
-    }
-
-    // -----------------------------------------------------------------------------------------
-    // война и мир
-    // -----------------------------------------------------------------------------------------
-
-    /// Лучшая чужая провинция у наших границ для войны (`AI_WAR_GOAL`): по [`SimWorld::realm_value`], за
-    /// коротким морем (Q32) — в долю [`SimWorld::realm_attraction`];
-    /// хозяин — не союзник, не родня, не вассал/сюзерен, без «долгого мира»; честный (Честь ≥ 50) не рвёт
-    /// пакт.
-    pub fn ai_war_target(&self, t: &SimTables, k: usize) -> Option<(ProvinceId, usize, i64)> {
-        let sc = self.diplomacy.ruler(k).scales();
-        let now = self.tick_time_ms();
-        let mut seen = Vec::new();
-        let mut best: Option<(i64, ProvinceId, usize)> = None;
-        for &mine in &self.kingdoms[k].provinces {
-            let map = self.army_map();
-            let seas = map.seas.get(mine as usize).into_iter().flatten();
-            let by_sea = seas
-                .map(|l| l.to)
-                .filter(|&q| map.relation(mine, q) == REL_SEA);
-            for q in self.ai_adjacent(mine).into_iter().chain(by_sea) {
-                if seen.contains(&q) {
-                    continue;
-                }
-                seen.push(q);
-                let Some(b) = self.province(q).and_then(|x| x.owner) else {
-                    continue;
-                };
-                if b == k
-                    || !self.alive(b)
-                    || self.is_vassal(b)
-                    || self.vassal_pair(k, b)
-                    || self.allied(k, b)
-                    || self.kin(k, b)
-                    || self.diplomacy.truce_left_ms(k, b, now).is_some()
-                    || (self.has_nap(k, b) && sc.honor >= 50)
-                {
-                    continue;
-                }
-                let mut v = self.realm_value(t, k, q).total();
-                if map.link(mine, q).is_none() && !map.is_empty() {
-                    v = v * self.realm_attraction(k, b, q) / 100;
-                }
-                if best.is_none_or(|(bv, bp, _)| v > bv || (v == bv && q < bp)) {
-                    best = Some((v, q, b));
-                }
-            }
-        }
-        best.map(|(v, p, b)| (p, b, v))
-    }
-
-    fn ai_war_and_peace(
-        &mut self,
-        t: &SimTables,
-        d: &AiDifficulty,
-        k: usize,
-        now: u64,
-        rng: &mut SimRng,
-    ) {
-        if !self.diplomacy.ready || self.is_vassal(k) {
-            return;
-        }
-        let dt = DiplTables::from_sim(t);
-        let enemies = self.enemies_of(k);
-        // союзников — на войну (по разу на врага)
-        for &b in &enemies {
-            if self.ai.kingdoms[k].called.contains(&b) {
-                continue;
-            }
-            self.ai.kingdoms[k].called.push(b);
-            for ally in self.allies_of(k) {
-                if ally != b && !self.at_war(ally, b) {
-                    let _ = self.propose(t, k, ally, Proposal::CallToArms(b));
-                    self.ai.stats.ally_calls += 1;
-                }
-            }
-        }
-        self.ai.kingdoms[k].called.retain(|b| enemies.contains(b));
-        // мир
-        for &b in &enemies {
-            let sc = self.ai_scales_towards(d, k, b);
-            let ratio = self.strength_ratio(&dt, k, b);
-            let since = self
-                .diplomacy
-                .war_since
-                .get(&((k.min(b)) as u16, (k.max(b)) as u16))
-                .copied()
-                .unwrap_or(now);
-            let weary = now.saturating_sub(since) > AI_WAR_WEARY_MS && ratio < 150;
-            let mine = self.kingdoms[k].provinces.len();
-            let theirs = self.kingdoms[b].provinces.len();
-            if (ratio < 60 || weary) && rng.chance_pct(25 + sc.pacifism / 2) {
-                let terms = if ratio < 30 && mine <= 2 && theirs >= 3 * mine {
-                    PeaceTerms::BecomeVassal
-                } else if ratio < 60 {
-                    PeaceTerms::Give(Gift::Gold(0))
-                } else {
-                    PeaceTerms::White
-                };
-                let p = Proposal::Peace(terms);
-                let p = if self.dipl_check(t, k, b, &p).is_ok() {
-                    p
-                } else {
-                    Proposal::Peace(PeaceTerms::White)
-                };
-                if self.propose(t, k, b, p).is_ok() {
-                    self.ai.stats.peace_offers += 1;
-                    self.ai.note(
-                        now,
-                        k,
-                        format!("мир → {}: {}", self.ai_kkey(b), p.name_ru()),
-                    );
-                }
-            } else if ratio > 300 && theirs <= 2 && rng.chance_pct(sc.arrogance / 4) {
-                let p = Proposal::Peace(PeaceTerms::DemandVassal);
-                if self.propose(t, k, b, p).is_ok() {
-                    self.ai.stats.peace_offers += 1;
-                }
-            }
-        }
-        // война за провинцию
-        let enemies = self.enemies_of(k);
-        let sc0 = self.diplomacy.ruler(k).scales();
-        let max_wars = 1 + (sc0.expansionism >= 75) as usize;
-        if enemies.len() >= max_wars {
-            return;
-        }
-        let ready = self
-            .armies
-            .of_kingdom(k)
-            .filter(|a| a.squads.len() >= d.min_invade_army_squads)
-            .count();
-        if ready == 0 {
-            return;
-        }
-        let Some((p, b, value)) = self.ai_war_target(t, k) else {
-            return;
-        };
-        let sc: Personality = self.ai_scales_towards(d, k, b);
-        let ratio = self.strength_ratio(&dt, k, b);
-        if ratio < 100 + sc.pacifism {
-            return;
-        }
-        let rel = self.relation(k, b) as i64;
-        let desire = (sc.expansionism - sc.pacifism / 2 + (ratio - 100) / 10 + value / 50_000
-            - rel / 20)
-            .clamp(0, 100);
-        let chance = desire * dt.claim_ai[0] / 100 / AI_WAR_GOAL_DAMP;
-        if rng.chance_pct(chance) && self.dipl_declare_war(t, k, b).is_ok() {
-            self.ai.kingdoms[k].war_goal = Some(p);
-            self.ai.stats.wars += 1;
-            self.ai.note(
-                now,
-                k,
-                format!("война → {} за {}", self.ai_kkey(b), self.ai_pkey(p)),
-            );
         }
     }
 }

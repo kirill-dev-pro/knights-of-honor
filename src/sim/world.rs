@@ -1402,7 +1402,7 @@ impl SimWorld {
         // Q18: за кого лоялисты (прежний владелец) и первая проверка — сразу
         p.mood.loyal_patron = old;
         if let Some(o) = old {
-            self.diplomacy_on_capture(t, new_owner, o);
+            self.diplomacy_on_capture(t, id, new_owner, o);
         }
         self.religion_on_capture(t, id, new_owner, old);
         // Q18: лоялисты исчезают, когда провинция сменила владельца

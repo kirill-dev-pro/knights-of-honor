@@ -122,27 +122,6 @@ impl SimWorld {
         }
     }
 
-    /// Шкалы правителя `k` в отношении к `other` с поправкой на угрозу игрока: соседу игрока к игроку —
-    /// Миролюбие − `player_threat_max_militarism` × доля, к прочим — + `player_threat_max_pacifism` × доля.
-    pub fn ai_scales_towards(&self, d: &AiDifficulty, k: usize, other: usize) -> Personality {
-        let mut sc = self.diplomacy.ruler(k).scales();
-        let Some(p) = self.player else { return sc };
-        if k == p || !self.neighbours(k).contains(&p) {
-            return sc;
-        }
-        let f = self.player_threat_pct(d);
-        if f == 0 {
-            return sc;
-        }
-        if other == p {
-            sc.pacifism -= d.player_threat_max_militarism * f / 100;
-        } else {
-            sc.pacifism += d.player_threat_max_pacifism * f / 100;
-        }
-        sc.pacifism = sc.pacifism.clamp(0, 100);
-        sc
-    }
-
     /// Скрытая прибавка обороны (`great_nation_defence_bonus`, %) державе `k`, если он в пятёрке сильнейших ИИ
     /// (`x:65ef00`, поле +0x324): в любом бою, где бы он ни шёл, — её отряды получают удар × 100 / (100 + %)
     /// (`x:574030`, `x:5722f0`).

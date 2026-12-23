@@ -78,6 +78,20 @@ fn diplomacy_setup(
                 .count()
         );
     }
+    // начало партии (Q35): нужны соседи по карте армий; партию постарше — старое сохранение — не трогаем
+    let w = world.bypass_change_detection();
+    if !w.diplomacy.memory.settled
+        && w.clock.game_ms < 2 * w.clock.tick_ms
+        && !w.army_map().is_empty()
+    {
+        world.settle_europe(&tables);
+        info!(
+            "дипломатия: Европа к началу партии — войн {}, торговых договоров {}, пактов {}",
+            world.wars.len(),
+            world.trade_agreements.len(),
+            world.diplomacy.relations.pacts().count()
+        );
+    }
 }
 
 fn diplomacy_keys(

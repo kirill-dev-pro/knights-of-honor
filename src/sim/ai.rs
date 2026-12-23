@@ -351,10 +351,6 @@ pub struct AiKingdom {
     /// Поездки армий с морем: куда едут ([`SimWorld::ai_trip`], Q32).
     #[serde(default)]
     pub trips: Vec<(ArmyId, ProvinceId)>,
-    /// Враги, против которых уже звали союзников (по разу на войну).
-    pub called: Vec<usize>,
-    /// Провинция-цель войны (ради неё объявлена).
-    pub war_goal: Option<ProvinceId>,
 }
 
 /// Счётчики ходов (отладка, смоук, тесты).
@@ -558,7 +554,7 @@ impl SimWorld {
                 self.ai.turns += 1;
                 self.ai.stats.econ_turns += 1;
                 let mut rng = SimRng::stream(self.seed, Stream::Ai, self.ai.turns << 8 | 1);
-                self.ai_economy_turn(t, &d, k, now, &mut rng);
+                self.ai_economy_turn(t, k, now, &mut rng);
             }
             if mil && self.alive(k) {
                 self.ai.turns += 1;

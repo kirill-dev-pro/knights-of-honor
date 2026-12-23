@@ -3,10 +3,12 @@
 use crate::data::world::Period;
 
 use super::diplomacy::*;
+use super::diplomacy_eval::{Ask, Eval, PairState};
 use super::diplomacy_world::Reply;
 use super::economy::SimConfig;
 use super::family::{FamilyEvent, Stance};
 use super::power::KP_MIN;
+use super::rng::{SimRng, Stream};
 use super::save::SaveGame;
 use super::tests::{kingdom, t, wd};
 use super::world::SimWorld;
@@ -118,7 +120,7 @@ fn ai_refuses_from_hatred() {
 
 #[test]
 fn nap_expires_unless_friends() {
-    let mut w = world(2, None);
+    let mut w = world(2, Some("England"));
     let (en, fr) = (kingdom(&w, "England"), kingdom(&w, "France"));
     let (sc, ir) = (kingdom(&w, "Scotland"), kingdom(&w, "Ireland"));
     for k in [en, fr, sc, ir] {
@@ -136,7 +138,7 @@ fn nap_expires_unless_friends() {
     let left = w.diplomacy.nap_left_ms(en, fr, w.clock.game_ms).unwrap();
     assert_eq!(left, 600_000);
     w.run_ticks(t(), 600_000 / w.clock.tick_ms + 1);
-    // 360 < FriendshipByNonAggression 500 — пакт истёк; 960 — продлён
+    // с игроком: 360 < FriendshipByNonAggression 500 — пакт истёк; у пар ИИ, как в exe, сам не истекает (Q35)
     assert!(!w.has_nap(en, fr));
     assert!(w.has_trade(en, fr));
     assert!(
@@ -213,7 +215,7 @@ fn province_gift_not_capital() {
 }
 
 #[test]
-fn war_breaks_treaties_with_kp_and_calls_allies() {
+fn war_breaks_treaties_with_kp() {
     let mut w = world(5, Some("England"));
     let (en, fr, ca) = (
         kingdom(&w, "England"),
@@ -241,15 +243,9 @@ fn war_breaks_treaties_with_kp_and_calls_allies() {
     // пакт −2, торговля −1, нападение на друга (≥ 500) −1
     assert_eq!(w.kingdoms[en].power, (kp0 - 4).max(KP_MIN));
     assert_eq!(w.relation(en, fr), dt().rel_war_cap as i32);
-    // «для всех» −RelNABreak; союзница вступила в войну
-    assert!(w.at_war(en, ca));
+    // вероломство помнят и соседи; союзницу сама война не втягивает — её зовут (Q35, `x:5aba10`)
     assert!(w.relation(en, ca) <= others0 - dt().rel_na_break as i32);
-    assert!(
-        w.diplomacy
-            .rumors
-            .iter()
-            .any(|r| r.kind == RumorKind::JoinWar && r.a == ca)
-    );
+    assert!(!w.at_war(en, ca));
 }
 
 #[test]
@@ -264,17 +260,14 @@ fn dishonor_ally_costs_power() {
     w.propose(t(), fr, ca, Proposal::Trade).unwrap();
     w.propose(t(), fr, ca, Proposal::NonAggression).unwrap();
     w.propose(t(), fr, ca, Proposal::Alliance).unwrap();
-    // Кастилия дружит с Англией и не пойдёт против неё
     w.diplomacy.relations.set(ca, en, 900);
-    w.diplomacy.rulers[ca] = Ruler {
-        profile: Profile::Evil,
-        trait_: Trait::Ruthless,
-        more: [None; 2],
-    };
-    w.kingdoms[ca].power = 0;
+    w.kingdoms[ca].power = 5;
     w.dipl_declare_war(t(), en, fr).unwrap();
-    assert!(!w.at_war(en, ca));
-    assert_eq!(w.kingdoms[ca].power, -2);
+    // Франция зовёт, Кастилия отказывает (`x:5ab240`): союз рухнул; Сила — за
+    // бесчестье 2, союз 3, пакт 2 и торговлю 1
+    w.ai_let_down(t(), &dt(), fr, ca, &Proposal::CallToArms(en), en);
+    assert!(!w.at_war(en, ca) && !w.allied(fr, ca));
+    assert_eq!(w.kingdoms[ca].power, 5 - 8);
     assert!(
         w.diplomacy
             .rumors
@@ -342,15 +335,17 @@ fn capture_and_votes_change_relations() {
         .unwrap();
     w.diplomacy.ai_paused = true;
     w.declare_war(t(), en, fr);
-    // война: не выше RelWarCap −200; взятие силой −RelCapture 100; мир +RelPeace 100
+    // война: не выше RelWarCap −200; взятие силой −RelCapture 100 за уровень города; мир +RelPeace 100
+    let level = w.province(p).unwrap().town.level.max(1) as i32;
     w.conquer(t(), p, en).unwrap();
-    assert_eq!(w.relation(en, fr), -300);
+    let after = -200 - 100 * level;
+    assert_eq!(w.relation(en, fr), after);
     w.make_peace(t(), en, fr);
-    assert_eq!(w.relation(en, fr), -200);
+    assert_eq!(w.relation(en, fr), after + 100);
     w.vote_relation(t(), en, fr, true);
-    assert_eq!(w.relation(en, fr), 100);
+    assert_eq!(w.relation(en, fr), after + 400);
     w.vote_relation(t(), en, fr, false);
-    assert_eq!(w.relation(en, fr), -400);
+    assert_eq!(w.relation(en, fr), (after - 100).max(-1000));
 }
 
 #[test]
@@ -456,4 +451,139 @@ fn rumor_text() {
         r.text_ru("Швеция", "Новгород"),
         "Швеция и Новгород подписывают пакт о ненападении."
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Q35: оценка держав ИИ и начало партии
+// ---------------------------------------------------------------------------------------------
+
+/// Пороги решений (`x:5a4650`…`x:5a46f0`).
+#[test]
+fn eval_thresholds() {
+    let e = |wp, pp| Eval {
+        wp,
+        pp,
+        ..Eval::default()
+    };
+    assert!(e(10, 5).war() && !e(9, 0).war() && !e(10, 6).war());
+    let need = |x: Eval| {
+        (
+            x.peace_need(),
+            x.trade_need(),
+            x.nap_need(),
+            x.alliance_need(),
+        )
+    };
+    assert_eq!(need(e(0, 0)), (5, 5, 15, 20));
+    assert_eq!(need(e(10, 0)), (15, 25, 40, 60));
+    assert!(e(10, 14).breaks() && !e(10, 15).breaks());
+}
+
+/// Ненависть соседа — довод за войну, дружба — против; свежий мир удерживает, вассала годы тянут к независимости.
+#[test]
+fn eval_reads_relation_peace_and_vassalage() {
+    let mut w = world(3, None);
+    let (en, sc, wa) = (
+        kingdom(&w, "England"),
+        kingdom(&w, "Scotland"),
+        kingdom(&w, "Wales"),
+    );
+    let d = dt();
+    let ask = |w: &SimWorld, a, b| {
+        let v = w.ai_view(t());
+        w.ai_eval(t(), &d, &v, (a, b), Ask::War, 0)
+    };
+    w.diplomacy.relations.set(en, sc, -500);
+    let hate = ask(&w, en, sc);
+    w.diplomacy.relations.set(en, sc, 500);
+    let love = ask(&w, en, sc);
+    assert!(hate.war() && hate.terms.rel < 0, "{hate:?}");
+    assert!(!love.war() && love.terms.rel > 0, "{love:?}");
+    // свежий мир: +30 за мир, через `LongPeaceTime` — ничего
+    w.diplomacy.relations.set(en, sc, -500);
+    w.clock.game_ms = 60_000;
+    w.ticks_done = 12;
+    w.declare_war(t(), en, sc);
+    w.make_peace(t(), en, sc);
+    w.diplomacy.relations.set(en, sc, -500);
+    assert!(ask(&w, en, sc).terms.sta >= 30);
+    assert!(!ask(&w, en, sc).war());
+    // вассал: спустя `NonAggressionTime` — по доводу за минуту, до 30
+    let sta = |w: &mut SimWorld, min: u64| {
+        w.clock.game_ms = min * 60_000;
+        w.ticks_done = min * 12;
+        ask(w, wa, en).terms.sta
+    };
+    assert_eq!(
+        [5, 20, 60].map(|m| sta(&mut w, m)),
+        [0, -10, -30],
+        "Уэльс — вассал Англии"
+    );
+}
+
+/// `x:6584c0`: к началу партии отношения соседей — −500…500 через 250, дальних — 0, а войны, торговля и пакты уже есть —
+/// и у державы игрока; вассалы с сюзеренами не ссорятся.
+#[test]
+fn europe_is_settled_before_the_first_tick() {
+    let settle = |player| {
+        let mut w = world(4, player);
+        // без карты соседи — все: смежность не нужна, проверяем саму раздачу
+        w.settle_europe(t());
+        w
+    };
+    let w = settle(None);
+    assert!(w.wars.len() > 5 && w.trade_agreements.len() > 5);
+    let n = w.kingdoms.len();
+    for a in 0..n {
+        for b in a + 1..n {
+            if w.vassal_pair(a, b) {
+                assert!(!w.at_war(a, b) && w.relation(a, b) == 0);
+            } else if !w.at_war(a, b) {
+                assert_eq!(w.relation(a, b) % 250, 0);
+            }
+            assert_ne!(w.pair_state(a, b), PairState::Neutral);
+        }
+    }
+    assert!(w.diplomacy.rumors.is_empty());
+    // держава игрока — такая же, как все: выбор её Европу не меняет
+    let en = settle(Some("England"));
+    assert_eq!(en.wars, w.wars);
+    assert_eq!(en.trade_agreements, w.trade_agreements);
+    assert!(en.player.is_some());
+    // и переживает сохранение
+    let s = SaveGame::capture(&w, "q35", false).to_json();
+    assert_eq!(
+        SaveGame::from_json(&s).unwrap().world.diplomacy,
+        w.diplomacy
+    );
+}
+
+/// Проигравший торгуется (`x:5ab320`): уступает ровно столько, чтобы победитель согласился, — и свой белый мир
+/// победителю не навязать.
+#[test]
+fn the_loser_pays_for_peace() {
+    let mut w = world(8, None);
+    let (en, sc) = (kingdom(&w, "England"), kingdom(&w, "Scotland"));
+    w.declare_war(t(), en, sc);
+    // четверть часа войны: первый запал прошёл
+    w.clock.game_ms = 900_000;
+    w.ticks_done = 180;
+    let p = pair(en, sc);
+    let score = if en < sc { [2, 0] } else { [0, 2] };
+    w.diplomacy.memory.score.insert(p, score);
+    let (d, v) = (dt(), w.ai_view(t()));
+    let white = Proposal::Peace(PeaceTerms::White);
+    assert!(w.offer_value(t(), &d, &v, (sc, en), &white, 0) < w.offer_need(en, sc));
+    // условия берутся наугад, но сделка — только если победителю хватает: за сто попыток она находится, и не пустая
+    let deals: Vec<_> = (0..100)
+        .filter_map(|i| {
+            let mut rng = SimRng::stream(8, Stream::Diplomacy, i);
+            w.bargain(t(), &d, &v, (sc, en), &mut rng)
+        })
+        .collect();
+    assert!(!deals.is_empty() && deals.iter().all(|x| x.items().count() > 0));
+    // побеждающей Англии просить мира не за что: Шотландия и так согласна
+    let mut rng = SimRng::stream(8, Stream::Diplomacy, 1);
+    assert!(w.offer_value(t(), &d, &v, (en, sc), &white, 0) >= 0);
+    assert!(w.bargain(t(), &d, &v, (en, sc), &mut rng).is_none());
 }

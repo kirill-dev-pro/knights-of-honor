@@ -6,6 +6,8 @@
 //! Хуки ядра: `SimWorld::tick` → [`SimWorld::diplomacy_tick`], `declare_war` / `make_peace` / `conquer` →
 //! `diplomacy_on_*`, `family_event` → отношения и короли.
 
+use crate::data::politmap::ProvinceId;
+
 use super::diplomacy::*;
 use super::family::{Stance, Talent};
 use super::power::{KP_MAX, KP_MIN, KpLoss};
@@ -58,6 +60,7 @@ impl SimWorld {
             recalcs: 0,
         };
         self.diplomacy.ready = true;
+        self.dipl_memory_tick(&dt);
     }
 
     fn roll_ruler(&self, k: usize, salt: u64) -> Ruler {
@@ -750,12 +753,16 @@ impl SimWorld {
             }
             Gift::Province(id) => {
                 let _ = self.conquer(t, id, taker);
+                // Q35: переданное миром — уже законно их (`+0x2c`)
+                if let Some(h) = self.diplomacy.memory.home.get_mut(id as usize - 1) {
+                    *h = Some(taker);
+                }
             }
         }
     }
 
     /// Применить принятое предложение.
-    fn apply_proposal(&mut self, t: &SimTables, from: usize, to: usize, p: Proposal) {
+    pub(crate) fn apply_proposal(&mut self, t: &SimTables, from: usize, to: usize, p: Proposal) {
         let dt = DiplTables::from_sim(t);
         let now = self.tick_time_ms();
         let rel = |w: &mut SimWorld, d: i64| {
@@ -764,7 +771,7 @@ impl SimWorld {
         match p {
             Proposal::Trade => {
                 let _ = self.sign_trade_agreement(t, from, to);
-                rel(self, dt.rel_trade_sign);
+                self.pair_event(from, to, dt.rel_trade_sign, true);
                 self.diplomacy.rumor(now, RumorKind::Trade, from, to);
             }
             Proposal::NonAggression => {
@@ -774,7 +781,8 @@ impl SimWorld {
                 self.diplomacy
                     .nap_until
                     .insert(pair(from, to), now + dt.nap_ms);
-                rel(self, dt.rel_na_sign);
+                self.mark_state(from, to);
+                self.pair_event(from, to, dt.rel_na_sign, true);
                 self.diplomacy
                     .rumor(now, RumorKind::NonAggression, from, to);
             }
@@ -784,7 +792,8 @@ impl SimWorld {
                     .set_pact(from, to, Some(Pact::Alliance));
                 // союз включает ненападение: срока у него нет
                 self.diplomacy.nap_until.remove(&pair(from, to));
-                rel(self, dt.rel_alliance_sign);
+                self.mark_state(from, to);
+                self.pair_event(from, to, dt.rel_alliance_sign, true);
                 self.diplomacy.rumor(now, RumorKind::Alliance, from, to);
             }
             Proposal::Passage => {
@@ -875,16 +884,6 @@ impl SimWorld {
     // односторонние действия
     // -----------------------------------------------------------------------------------------
 
-    /// «Для всех» (`fixed-amount relation changes (spread equal to all)`): отношение каждой живой
-    /// державы к `k` падает на `amount`.
-    fn spread_to_all(&mut self, k: usize, amount: i64) {
-        for o in 0..self.kingdoms.len() {
-            if o != k && self.alive(o) {
-                self.diplomacy.relations.add(k, o, -amount);
-            }
-        }
-    }
-
     /// Разорвать торговый договор: Сила −`KPDBreakTrade`, отношение −|`TPKS<талант>`|.
     pub fn break_trade(&mut self, t: &SimTables, a: usize, b: usize) -> Result<(), DiplError> {
         if !self.has_trade(a, b) {
@@ -917,8 +916,9 @@ impl SimWorld {
                 let dt = DiplTables::from_sim(t);
                 let now = self.tick_time_ms();
                 self.diplomacy.clear_pacts(a, b);
+                self.mark_state(a, b);
                 self.lose_power(t, a, KpLoss::BreakNap);
-                self.spread_to_all(a, dt.rel_na_break);
+                self.pair_shame(a, b, dt.rel_na_break);
                 self.diplomacy.rumor(now, RumorKind::BreakNap, a, b);
                 Ok(())
             }
@@ -936,34 +936,70 @@ impl SimWorld {
             .relations
             .set_pact(a, b, Some(Pact::NonAggression));
         self.diplomacy.nap_until.insert(pair(a, b), now + dt.nap_ms);
+        self.mark_state(a, b);
         self.lose_power(t, a, KpLoss::BreakAlliance);
-        self.spread_to_all(a, dt.rel_alliance_break);
+        self.pair_shame(a, b, dt.rel_alliance_break);
         self.diplomacy.rumor(now, RumorKind::BreakAlliance, a, b);
         Ok(())
     }
 
-    /// «Разорвать отношения»: союз, пакт и торговлю — со всеми штрафами Силы; отношение не выше
-    /// `RelBreakRelationsCap`.
+    /// «Разорвать отношения» (`x:5a9fd0`): союз, пакт и торговля уходят разом, Сила платит за каждый договор,
+    /// а позор один — за старший; отношение не выше `RelBreakRelationsCap`.
     pub fn break_all(&mut self, t: &SimTables, a: usize, b: usize) {
-        if self.allied(a, b) {
-            let _ = self.break_alliance(t, a, b);
-        }
-        if self.has_nap(a, b) {
-            let _ = self.break_nap(t, a, b);
-        }
-        if self.has_trade(a, b) {
-            let _ = self.break_trade(t, a, b);
-        }
-        let cap = DiplTables::from_sim(t).rel_break_relations_cap;
-        self.diplomacy.relations.cap(a, b, cap);
+        let dt = DiplTables::from_sim(t);
+        let shame = match self.diplomacy.relations.pact(a, b) {
+            Some(Pact::Alliance) => dt.rel_alliance_break,
+            Some(Pact::NonAggression) => dt.rel_na_break,
+            None => 0,
+        };
+        self.break_relations(t, a, b, shame);
         self.diplomacy
             .rumor(self.tick_time_ms(), RumorKind::BrokeAll, a, b);
     }
 
-    /// Объявить войну с расчётом чести: договоры рвутся со штрафами, нападение на родню
-    /// (`KPDAttackRelative` + `RelBreakMarriage`), на друга (отношение ≥ `FriendshipByWar` → `KPDAttackFriend`),
-    /// во время долгого мира (`KPDAttackSoon`). Союзников жертвы зовут на помощь. Напасть без
-    /// объявления войны нельзя — армии Q14 спрашивают `at_war`.
+    /// Разрыв с позором `shame` перед соседями; без пакта — обида за торговлю.
+    pub(crate) fn break_relations(&mut self, t: &SimTables, a: usize, b: usize, shame: i64) {
+        let dt = DiplTables::from_sim(t);
+        let trade = self.has_trade(a, b);
+        let pact = self.diplomacy.relations.pact(a, b);
+        if pact.is_none() && !trade {
+            return;
+        }
+        self.pay_for_treaties(t, a, b);
+        if shame > 0 {
+            self.pair_shame(a, b, shame);
+        } else {
+            let stars = self.king_talent(a, Talent::Diplomacy);
+            self.diplomacy
+                .relations
+                .add(a, b, dt.trade_break_rel(stars).min(0));
+        }
+        self.trade_agreements.remove(&(a.min(b), a.max(b)));
+        self.kingdoms[a].routes.retain(|r| r.partner != b);
+        self.kingdoms[b].routes.retain(|r| r.partner != a);
+        self.diplomacy.clear_pacts(a, b);
+        self.mark_state(a, b);
+        self.diplomacy
+            .relations
+            .cap(a, b, dt.rel_break_relations_cap);
+        self.refresh(t);
+    }
+
+    /// Сила за попранные договоры (`x:5a9fd0`): торговля, пакт (он есть и под союзом), союз.
+    fn pay_for_treaties(&mut self, t: &SimTables, a: usize, b: usize) {
+        for (yes, loss) in [
+            (self.has_trade(a, b), KpLoss::BreakTrade),
+            (self.has_nap(a, b), KpLoss::BreakNap),
+            (self.allied(a, b), KpLoss::BreakAlliance),
+        ] {
+            if yes {
+                self.lose_power(t, a, loss);
+            }
+        }
+    }
+
+    /// Объявить войну (кнопка аудиенции, голосования, шпионы): вассалы войн не ведут. Союзники жертвы сами не
+    /// вступают: их зовёт жертва — игрок с аудиенции, ИИ на своём ходу (`x:5aba10`, Q35).
     pub fn dipl_declare_war(&mut self, t: &SimTables, a: usize, b: usize) -> Result<(), DiplError> {
         if a == b {
             return Err(DiplError::SameKingdom);
@@ -977,6 +1013,25 @@ impl SimWorld {
         if self.at_war(a, b) {
             return Err(DiplError::AlreadyHave);
         }
+        self.start_war(t, a, b);
+        Ok(())
+    }
+
+    /// Война с расчётом чести (`x:5a9fd0`): Сила — за договоры, родню (`KPDAttackRelative`), друга (отношение ≥
+    /// `FriendshipByWar` → `KPDAttackFriend`) и долгий мир (`KPDAttackSoon`); отношения — [`Self::rel_war_event`].
+    /// Вассал, напавший на сюзерена, объявляет независимость; сюзерен, напавший на вассала, его теряет.
+    /// Напасть без объявления войны нельзя — армии Q14 спрашивают `at_war`.
+    pub(crate) fn start_war(&mut self, t: &SimTables, a: usize, b: usize) {
+        if a == b || self.at_war(a, b) {
+            return;
+        }
+        if self.kingdoms[a].suzerain == Some(b) {
+            let _ = self.claim_independence(t, a);
+            return;
+        }
+        if self.kingdoms[b].suzerain == Some(a) {
+            self.kingdoms[b].suzerain = None;
+        }
         let dt = DiplTables::from_sim(t);
         let now = self.tick_time_ms();
         if self.diplomacy.truce_left_ms(a, b, now).is_some() {
@@ -984,27 +1039,14 @@ impl SimWorld {
         }
         if self.kin(a, b) {
             self.lose_power(t, a, KpLoss::AttackRelative);
-            self.spread_to_all(a, dt.rel_break_marriage);
         }
         if self.relation(a, b) as i64 >= dt.friendship_by_war {
             self.lose_power(t, a, KpLoss::AttackFriend);
         }
-        if self.has_nap(a, b) {
-            let _ = self.break_nap(t, a, b);
-        }
-        if self.has_trade(a, b) {
-            let _ = self.break_trade(t, a, b);
-        }
+        self.pay_for_treaties(t, a, b);
+        self.rel_war_event(&dt, a, b);
         self.declare_war(t, a, b);
         self.diplomacy.rumor(now, RumorKind::War, a, b);
-        // союзники жертвы: ИИ отвечают сразу, игрока спрашивают
-        for ally in self.allies_of(b) {
-            if ally == a || self.at_war(ally, a) {
-                continue;
-            }
-            let _ = self.propose(t, b, ally, Proposal::CallToArms(a));
-        }
-        Ok(())
     }
 
     /// Сделать `v` вассалом `boss`: войны и договоры `v` кончаются.
@@ -1086,12 +1128,16 @@ impl SimWorld {
         self.diplomacy
             .war_since
             .insert(pair(a, b), self.tick_time_ms());
+        self.mark_state(a, b);
+        self.diplomacy.memory.score.remove(&pair(a, b));
     }
 
     /// `make_peace`: `RelPeace`, «долгий мир» на `LongPeaceTime`.
     pub(crate) fn diplomacy_on_peace(&mut self, t: &SimTables, a: usize, b: usize) {
         let dt = DiplTables::from_sim(t);
-        self.diplomacy.relations.add(a, b, dt.rel_peace);
+        self.mark_state(a, b);
+        self.diplomacy.memory.score.remove(&pair(a, b));
+        self.pair_event(a, b, dt.rel_peace, true);
         self.diplomacy.war_since.remove(&pair(a, b));
         self.diplomacy
             .truce_until
@@ -1100,10 +1146,18 @@ impl SimWorld {
 
     /// `conquer`: взятие провинции силой (стороны воюют) — отношение прежнего владельца −`RelCapture`.
     /// Передачи миром (дар, дань, претензии, события) — без штрафа (`CAPTURE_AT_WAR`).
-    pub(crate) fn diplomacy_on_capture(&mut self, t: &SimTables, new_owner: usize, old: usize) {
+    pub(crate) fn diplomacy_on_capture(
+        &mut self,
+        t: &SimTables,
+        id: ProvinceId,
+        new_owner: usize,
+        old: usize,
+    ) {
         if self.at_war(new_owner, old) {
-            let d = DiplTables::from_sim(t).rel_capture;
-            self.diplomacy.relations.add(new_owner, old, -d);
+            // Q35 (`x:5a7440`, код 5): `RelCapture` за каждый уровень взятого города
+            let level = self.province(id).map_or(1, |p| p.town.level.max(1));
+            let d = DiplTables::from_sim(t).rel_capture * level as i64;
+            self.pair_event(new_owner, old, -d, false);
             // Q21: взятие города на войне — слух (бегущая строка)
             let now = self.tick_time_ms();
             self.diplomacy
@@ -1136,6 +1190,11 @@ impl SimWorld {
             .collect();
         for (a, b) in expired {
             let (a, b) = (a as usize, b as usize);
+            // Q35: в exe срок пакта видит только окно, сам пакт не истекает; у пар ИИ — так же
+            if self.player != Some(a) && self.player != Some(b) {
+                self.diplomacy.nap_until.insert(pair(a, b), now + dt.nap_ms);
+                continue;
+            }
             if self.relation(a, b) as i64 >= dt.friendship_by_nap && self.alive(a) && self.alive(b)
             {
                 self.diplomacy.nap_until.insert(pair(a, b), now + dt.nap_ms);
@@ -1143,6 +1202,7 @@ impl SimWorld {
                 self.diplomacy.nap_until.remove(&pair(a, b));
                 if self.diplomacy.relations.pact(a, b) == Some(Pact::NonAggression) {
                     self.diplomacy.relations.set_pact(a, b, None);
+                    self.mark_state(a, b);
                     self.diplomacy.rumor(now, RumorKind::NapExpired, a, b);
                 }
             }
@@ -1179,6 +1239,7 @@ impl SimWorld {
             self.diplomacy.power.recalcs += 1;
             self.diplomacy.power.next_ms = now + dt.power_recalc_ms;
         }
+        self.dipl_memory_tick(&dt);
         if !self.diplomacy.ai_paused {
             self.diplomacy_ai(t, &dt);
         }

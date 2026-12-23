@@ -229,7 +229,7 @@ impl SimWorld {
 
     /// Цель вторжения для армии (`x:706e80`): случайная с весом провинция врага. Армия уже на земле врага —
     /// из соседних (и заморских) провинций той же державы, иначе из всех достижимых по суше и морю (Q32), вес
-    /// `ценность × притягательность / (1 + цена дороги)` ([`Self::realm_attraction`]); цель войны × 3, где уже
+    /// `ценность × притягательность / (1 + цена дороги)` ([`Self::realm_attraction`]); где уже
     /// дерётся третий — вдвое меньше. Враг — только тот, до кого
     /// дотягиваемся ([`Self::war_reach`]), на каждого — не больше [`AI_INVADERS_PER_ENEMY`] армий; против
     /// игрока — ещё и предел `invade_levels` на всех ИИ.
@@ -259,7 +259,6 @@ impl SimWorld {
                     || self.ai_invasions_vs_player()
                         < d.invade_cap(self.kingdoms[e].provinces.len()))
         });
-        let goal = self.ai.kingdoms[k].war_goal;
         let here = self.province(a.province).and_then(|p| p.owner);
         let here = here.filter(|_| !a.at_sea);
         let mut around = self.ai_adjacent(a.province);
@@ -285,9 +284,6 @@ impl SimWorld {
                         continue;
                     }
                     let mut v = self.realm_value(t, k, p).total().max(1) * want / (1 + hops as i64);
-                    if goal == Some(p) {
-                        v *= 3;
-                    }
                     if self.armies.battles.values().any(|b| {
                         b.province == p
                             && b.attacker_kingdom != Some(k)

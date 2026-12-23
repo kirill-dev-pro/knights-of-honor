@@ -71,6 +71,7 @@ pub mod clock;
 pub mod court;
 pub mod diplomacy;
 pub mod diplomacy_ai;
+pub mod diplomacy_eval;
 pub mod diplomacy_world;
 pub mod economy;
 pub mod elections;

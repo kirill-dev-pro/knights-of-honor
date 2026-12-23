@@ -1374,6 +1374,9 @@ impl SimWorld {
                 .unwrap()
                 .step = step;
         }
+        if let Some(b) = self.armies.battles.get(&id).cloned() {
+            self.dipl_battle_started(t, &b);
+        }
         self.events.push(ev(ArmyEvent::BattleStarted {
             battle: id,
             kind,
@@ -1609,6 +1612,9 @@ impl SimWorld {
             .battles
             .remove(&battle)
             .ok_or(ArmyError::NoBattle)?;
+        // Q35: счёт войны — до того, как погибших и пленных уберут с карты
+        let nobles = fates.iter().filter(|f| f.1 != Fate::Survives).count();
+        self.dipl_battle_ended(&b, winner, nobles);
         let (win_ids, lose_ids) = match winner {
             Side::Attacker => (&b.attackers, &b.defenders),
             Side::Defender => (&b.defenders, &b.attackers),

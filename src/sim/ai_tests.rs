@@ -4,14 +4,15 @@
 
 use std::sync::{Arc, OnceLock};
 
+use super::SimConfig;
 use super::ai::{AiDifficulty, Mission, ai_build};
 use super::army_map::ArmyMap;
+use super::diplomacy::{IncomingOffer, Proposal, RumorKind};
 use super::knights::{KnightSources, KnightTables};
 use super::save::SaveGame;
 use super::tables::{Difficulty, Profession};
 use super::tests::{high, kingdom, read, t, wd};
 use super::world::SimWorld;
-use super::{SimConfig, diplomacy::RumorKind};
 use crate::data::politmap::PoliticalMap;
 use crate::data::world::Period;
 use crate::data::worldmap::WorldGrids;
@@ -87,6 +88,8 @@ pub(super) fn live(period: Period, seed: u64, difficulty: Difficulty) -> SimWorl
     w.set_army_map(map);
     w.set_adjacency(adj);
     w.set_knight_tables(kt());
+    w.init_diplomacy(t());
+    w.settle_europe(t());
     w
 }
 
@@ -255,11 +258,6 @@ fn realm_value_neighbours_and_harbour_dominate() {
         })
         .unwrap();
     assert_eq!(w.realm_value(tt, fr, far).neighbours, 0);
-    // цель войны Франции — у её границ
-    if let Some((p, b, _)) = w.ai_war_target(tt, fr) {
-        assert!(near.contains(&p));
-        assert_ne!(b, fr);
-    }
 }
 
 #[test]
@@ -315,7 +313,7 @@ fn ai_paused_stops_everything() {
     let tt = t();
     let mut w = live(Period::High, 2, Difficulty::Hard);
     w.diplomacy.ai_paused = true;
-    let before_gold: Vec<i64> = w.kingdoms.iter().map(|k| k.treasury.gold).collect();
+    let wars = w.wars.clone();
     run_min(&mut w, 20);
     assert_eq!(w.ai.stats.econ_turns + w.ai.stats.mil_turns, 0);
     // Q18: бунтовщики на карте — не ИИ (риск-бросок идёт своим потоком)
@@ -325,13 +323,12 @@ fn ai_paused_stops_everything() {
             .values()
             .all(|a| a.owner == w.player || a.rebel.is_some())
     );
-    assert!(w.wars.is_empty(), "без ИИ войн не бывает: {:?}", w.wars);
+    assert_eq!(w.wars, wars, "без ИИ новых войн не бывает");
     assert!(
         w.provinces
             .iter()
             .all(|p| p.town.construction.is_none() || p.owner == w.player)
     );
-    let _ = before_gold;
     // сняли паузу — ходы пошли
     w.diplomacy.ai_paused = false;
     run_min(&mut w, 3);
@@ -665,14 +662,21 @@ fn high_campaign_smoke_numbers() {
 #[test]
 #[ignore]
 fn passive_player() {
-    for key in ["France", "England"] {
+    for (key, peace) in [("France", false), ("England", false), ("France", true)] {
         for seed in 1..=10 {
             let mut w = live(Period::High, seed, Difficulty::Normal);
             let me = w.kingdoms.iter().position(|k| k.key == key).unwrap();
             w.player = Some(me);
-            let mut line = format!("{key} {seed}: {}", w.kingdoms[me].provinces.len());
+            let what = if peace { " мирится" } else { "" };
+            let mut line = format!("{key}{what} {seed}: {}", w.kingdoms[me].provinces.len());
             for _ in 0..8 {
-                run_min(&mut w, 10);
+                for _ in 0..10 {
+                    run_min(&mut w, 1);
+                    let ask = |o: &IncomingOffer| matches!(o.proposal, Proposal::Peace(_));
+                    while let Some(i) = w.diplomacy.offers.iter().position(ask).filter(|_| peace) {
+                        let _ = w.answer_offer(t(), i, true);
+                    }
+                }
                 let foes: Vec<_> = w
                     .enemies_of(me)
                     .into_iter()
@@ -711,10 +715,93 @@ fn world_pace() {
             per.push(n);
             wars.push(w.ai.stats.wars - war);
         }
+        let left = |k: &str| {
+            let k = w.kingdoms.iter().find(|x| x.key == k);
+            k.map_or(0, |k| k.provinces.len())
+        };
         let s = &w.ai.stats;
         eprintln!(
-            "семя {seed}: захватов/мятежей по 10′ {per:?}, войн {wars:?}, ушли из боя {}, посадок {}, высадок {}",
-            s.retreats, s.boardings, s.landings
+            "семя {seed}: захватов/мятежей по 10′ {per:?}, войн {wars:?}, ушли из боя {}, посадок {}, высадок {}, Франция {}, Германия {}",
+            s.retreats,
+            s.boardings,
+            s.landings,
+            left("France"),
+            left("Germany")
+        );
+    }
+}
+
+/// Журнал войн и миров одного зерна с доводами сторон (Q35), как `>>> WAR` в журнале exe, и сколько каждая война
+/// длилась. `cargo test --release war_journal -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn war_journal() {
+    for seed in 1..=3 {
+        let mut w = live(Period::High, seed, Difficulty::Normal);
+        w.player = w.kingdoms.iter().position(|k| k.key == "England");
+        let pairs = |it: Vec<(u16, u16)>| -> String {
+            let name = |(a, b): (u16, u16)| {
+                format!(
+                    "{}–{}",
+                    w.kingdoms[a as usize].key, w.kingdoms[b as usize].key
+                )
+            };
+            it.into_iter().map(name).collect::<Vec<_>>().join(", ")
+        };
+        let as16 = |&(a, b): &(usize, usize)| (a as u16, b as u16);
+        eprintln!(
+            "{seed} войны в начале: {}",
+            pairs(w.wars.iter().map(as16).collect())
+        );
+        eprintln!(
+            "{seed} торговля: {}",
+            pairs(w.trade_agreements.iter().map(as16).collect())
+        );
+        eprintln!("{seed} пактов: {}", w.diplomacy.relations.pacts().count());
+        let mut seen = 0;
+        let mut kinds = std::collections::BTreeMap::new();
+        for _ in 0..80 {
+            run_min(&mut w, 1);
+            for n in w.ai.log.iter().filter(|n| n.at_ms > seen) {
+                if n.what.starts_with("война") || n.what.starts_with("мир") {
+                    let who = &w.kingdoms[n.kingdom].key;
+                    eprintln!("{seed} {:>3}′ {who}: {}", n.at_ms / 60_000, n.what);
+                }
+            }
+            seen = w.ai.log.last().map_or(seen, |n| n.at_ms);
+            for r in w
+                .diplomacy
+                .rumors
+                .iter()
+                .filter(|r| r.at_ms + 60_000 > w.tick_time_ms())
+            {
+                *kinds.entry(format!("{:?}", r.kind)).or_insert(0) += 1;
+                if matches!(r.kind, RumorKind::NonAggression | RumorKind::Alliance) {
+                    let (a, b) = (&w.kingdoms[r.a].key, &w.kingdoms[r.b].key);
+                    eprintln!(
+                        "{seed} {:>3}′ {:?} {a}–{b}, отношение {}",
+                        r.at_ms / 60_000,
+                        r.kind,
+                        w.relation(r.a, r.b)
+                    );
+                }
+            }
+        }
+        let at = |k: usize| w.kingdoms[k].provinces.len();
+        let mut top: Vec<_> = (0..w.kingdoms.len()).map(|k| (at(k), k)).collect();
+        top.sort_unstable_by(|a, b| b.cmp(a));
+        let names = top
+            .iter()
+            .take(12)
+            .map(|&(n, k)| format!("{} {n}", w.kingdoms[k].key));
+        let pacts = w.diplomacy.relations.pacts().count();
+        eprintln!("{seed} молва: {kinds:?}");
+        eprintln!(
+            "{seed} итог: {} | войн идёт {}, договоров {}, торговых {}",
+            names.collect::<Vec<_>>().join(", "),
+            w.wars.len(),
+            pacts,
+            w.trade_agreements.len()
         );
     }
 }
