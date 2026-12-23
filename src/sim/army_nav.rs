@@ -108,6 +108,21 @@ impl NavGrid {
         Some((self.province_at(p), p))
     }
 
+    /// Центр ближайшей проходимой клетки, до края которой от точки не больше `within`.
+    pub fn nearest_open(&self, p: [i64; 2], within: i64) -> Option<[i64; 2]> {
+        let c = NAV_PX * MPX;
+        let (x, y) = Self::cell_of(p);
+        let r = within / c + 1;
+        let edge = |v: i64, i: i64| (i * c - v).max(v - (i + 1) * c).max(0);
+        (-r..=r)
+            .flat_map(|dy| (-r..=r).map(move |dx| (x + dx, y + dy)))
+            .filter(|&q| self.code(q) != BLOCKED)
+            .map(|q| (dist_mpx([edge(p[0], q.0), edge(p[1], q.1)], [0, 0]), q))
+            .filter(|&(d, _)| d <= within)
+            .min()
+            .map(|(_, q)| Self::center(q))
+    }
+
     /// Путь по суше из `from` (провинция `start`) в `to`. `allowed(p)` — можно ли идти по провинции;
     /// начальная и ничья земля проходимы всегда. Последний отрезок кончается точно в `to`, если точка
     /// на проходимой клетке или это `exact` (стоянка у замка), иначе — на ближайшей проходимой.

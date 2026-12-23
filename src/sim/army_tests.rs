@@ -794,10 +794,13 @@ fn fortify_needs_tactics_ship_needs_admiral_or_port() {
         Err(ArmyError::NeedPort)
     );
     w.armies.armies.get_mut(&a).unwrap().bonus.can_build_ships = true;
+    assert_eq!(
+        w.order_army(t, a, Order::BuildShip, None),
+        Err(ArmyError::NeedCamp)
+    );
+    w.order_army(t, a, Order::Camp, None).unwrap();
+    // построен и занят в тот же миг
     w.order_army(t, a, Order::BuildShip, None).unwrap();
-    run_secs(&mut w, 61);
-    assert!(w.armies.get(a).unwrap().has_ship);
-    w.order_army(t, a, Order::BoardShip, None).unwrap();
     assert!(w.armies.get(a).unwrap().at_sea);
     w.order_army(t, a, Order::March, Some(Target::Province(other)))
         .unwrap();
@@ -1232,6 +1235,40 @@ fn two_province_nav(a: ProvinceId, b: ProvinceId) -> super::army_nav::NavGrid {
             .collect(),
         river: vec![false; side * side],
     }
+}
+
+/// Корабль Адмирала (`x:5620a0`, приказ 0x4e): из лагеря не дальше 64 px от воды, где угодно на берегу.
+#[test]
+fn admirals_build_ships_only_beside_the_water() {
+    let t = t();
+    let (mut w, _, cap, a) = england();
+    let mut map = line_map(&w, &[cap], 1000);
+    // суша — столбцы 0…19, море — с 20-го
+    map.nav = Some(two_province_nav(cap, super::army_nav::BLOCKED as ProvinceId));
+    map.water = Some(two_province_nav(
+        super::army_nav::BLOCKED as ProvinceId,
+        super::army_nav::NO_PROVINCE as ProvinceId,
+    ));
+    w.set_army_map(map);
+    let shore = 20 * super::army_nav::NAV_PX;
+    let mut at = |x: i64| {
+        let m = w.armies.armies.get_mut(&a).unwrap();
+        (m.pos, m.at_sea, m.in_town) = ([x * MPX, 640 * MPX], false, false);
+        m.bonus.can_build_ships = true;
+        w.order_army(t, a, Order::Camp, None).unwrap();
+        w.order_army(t, a, Order::BuildShip, None)
+            .map(|()| w.armies.get(a).unwrap().pos)
+    };
+    assert_eq!(at(shore - 65), Err(ArmyError::NoWater));
+    let ship = at(shore - 64).unwrap();
+    assert_eq!(ship[0], (shore + super::army_nav::NAV_PX / 2) * MPX);
+    // ушли на берег — корабля больше нет: строить снова
+    w.order_army(t, a, Order::Land, None).unwrap();
+    assert!(!w.armies.get(a).unwrap().at_sea);
+    assert_eq!(
+        w.order_army(t, a, Order::BuildShip, None),
+        Err(ArmyError::NeedCamp)
+    );
 }
 
 /// ПКМ по полю: армия доходит до самой точки — в своей провинции и в чужой мирной (игрок).

@@ -671,7 +671,7 @@ fn draw_orders(c: &mut Canvas<Act>, cx: &Cx, ui: &ArmyUi) {
         (
             "build_ship",
             Order::BuildShip,
-            land && a.bonus.can_build_ships && !a.has_ship,
+            cx.w.ship_site(a.id).is_ok(),
             "buildship",
         ),
     ]

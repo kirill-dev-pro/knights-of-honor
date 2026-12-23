@@ -19,7 +19,7 @@
 //! Армия по карте не идёт — мир стоит: она появляется на поле через столько, сколько шла бы (`x:56af00`,
 //! состояние 9; `x:55fac0`).
 
-use super::army::{ARMY_STEP_MS, Army, ArmyId, ArmyState, BattleId, MPX, Side, Target};
+use super::army::{ARMY_STEP_MS, Army, ArmyId, BattleId, MPX, Side, Target};
 use super::army_map::dist_mpx;
 use super::battle::{Coming, LeadChoice, side_index};
 use super::rng::{SimRng, Stream};
@@ -153,10 +153,7 @@ impl SimWorld {
             && !a.at_sea
             && !a.is_fleeing()
             && a.men() > 0
-            && !matches!(
-                a.state,
-                ArmyState::InBattle(_) | ArmyState::BuildingShip { .. }
-            )
+            && a.in_battle().is_none()
             && !self.combat.coming.iter().any(|c| c.army == a.id)
     }
 

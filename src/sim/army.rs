@@ -145,8 +145,6 @@ pub struct ArmyRules {
     pub merc_spawn_pct: i64,
     pub merc_squads: (u64, u64),
     pub merc_lifetime_ms: u64,
-    /// `SHIP_BUILD`: Admiral строит корабль за N мс.
-    pub ship_build_ms: u64,
     /// `REFILL_PEOPLE`: пополнение стоит одного жителя, как найм.
     pub refill_people: i64,
     /// `PLUNDER_LOOT_FOOD`: грабёж фермы наполняет обоз до полного.
@@ -169,7 +167,6 @@ impl Default for ArmyRules {
             merc_spawn_pct: 25,
             merc_squads: (2, 5),
             merc_lifetime_ms: 1_200_000,
-            ship_build_ms: 60_000,
             refill_people: 1,
             plunder_fills_wagon: true,
             auto_resolve_ms: Some(12_000),
@@ -558,7 +555,7 @@ pub enum ArmyState {
     Fortified {
         since_ms: u64,
     },
-    /// Строит корабль (U, нужен Admiral).
+    /// Только в старых сохранениях: корабль строился минуту (до Q36). Читается как «стоит».
     BuildingShip {
         ready_ms: u64,
     },
@@ -649,8 +646,6 @@ pub struct Army {
     /// Цель похода — что начать по приходу.
     pub target: Option<Target>,
     pub at_sea: bool,
-    /// Свой корабль построен (Admiral) — можно садиться без порта.
-    pub has_ship: bool,
     pub bonus: ArmyBonus,
     /// Q18: бонус к атаке всех отрядов, % — звёзды знаменитого мятежника (вместо навыков маршала,
     /// флаг `REBEL_STAR_ATTACK`); у прочих армий 0.

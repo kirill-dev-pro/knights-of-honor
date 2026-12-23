@@ -18,13 +18,13 @@ use super::world::SimWorld;
 
 impl SimWorld {
     /// Дороги армии державы `k` по суше и морю: земля — по мирным правилам прохода, на корабль — у пристани
-    /// ([`Self::has_harbour`]) или на свой.
+    /// ([`Self::has_harbour`]); своих кораблей (приказ 0x4e) маршалы ИИ не строят.
     pub(super) fn ai_army_routes(&self, t: &SimTables, k: usize, id: ArmyId) -> Option<Routes> {
         let a = self.armies.get(id)?;
         Some(
             self.army_map()
                 .routes(a.province, a.at_sea, &|p| self.passable(Some(k), p), &|p| {
-                    a.has_ship && self.army_map().is_coastal(p) || self.has_harbour(t, Some(k), p)
+                    self.has_harbour(t, Some(k), p)
                 }),
         )
     }

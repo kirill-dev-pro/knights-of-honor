@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 /// Не дальше этого от причала, мировые px, — уже на нём (Q32).
 const QUAY_PX: i64 = 100;
+/// Корабль строят, когда вода не дальше, мировые px (`x:5620a0`, Q36).
+pub const SHIP_WATER_PX: i64 = 64;
 
 /// Почему действие с армией не выполнено.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +58,10 @@ pub enum ArmyError {
     NoPassage,
     NeedTactics,
     NeedAdmiral,
+    /// Корабль строят из лагеря.
+    NeedCamp,
+    /// До воды дальше [`SHIP_WATER_PX`].
+    NoWater,
     NeedPort,
     NotCoastal,
     AtSea,
@@ -298,7 +304,6 @@ impl SimWorld {
                 path: Vec::new(),
                 target: None,
                 at_sea: false,
-                has_ship: false,
                 bonus: ArmyBonus::default(),
                 attack_pct: 0,
                 max_men,
@@ -1144,7 +1149,7 @@ impl SimWorld {
         if !self.army_map().is_coastal(a.province) {
             return Err(ArmyError::NotCoastal);
         }
-        if !a.has_ship && !self.has_harbour(t, a.owner, a.province) {
+        if !self.has_harbour(t, a.owner, a.province) {
             return Err(ArmyError::NeedPort);
         }
         let (p, pos) = (a.province, a.pos);
@@ -1152,7 +1157,7 @@ impl SimWorld {
         if quay.is_some_and(|q| dist_mpx(q, pos) > QUAY_PX * MPX) {
             return self.march(t, army, Target::Quay(p));
         }
-        self.embark(army);
+        self.embark(army, None);
         Ok(())
     }
 
@@ -1164,14 +1169,14 @@ impl SimWorld {
         })
     }
 
-    /// Армия на корабле: он встаёт на рейде провинции (Q30).
-    fn embark(&mut self, army: ArmyId) {
+    /// Армия на корабле: он встаёт в точке `at`, а без неё — на рейде провинции (Q30).
+    fn embark(&mut self, army: ArmyId, at: Option<[i64; 2]>) {
         let Some(a) = self.armies.get(army) else {
             return;
         };
-        let berth = self.army_map().berth_of(a.province);
+        let at = at.or_else(|| self.army_map().berth_of(a.province));
         let a = self.armies.armies.get_mut(&army).unwrap();
-        a.pos = berth.unwrap_or(a.pos);
+        a.pos = at.unwrap_or(a.pos);
         a.at_sea = true;
         a.in_town = false;
         a.state = ArmyState::Idle;
@@ -1210,8 +1215,8 @@ impl SimWorld {
         Ok(())
     }
 
-    /// Строить корабль (U, нужен Admiral) у побережья.
-    pub fn build_ship(&mut self, army: ArmyId) -> Result<(), ArmyError> {
+    /// Где встал бы корабль, который армия построит (U): вода у лагеря Адмирала (`x:5620a0`, приказ 0x4e, Q36).
+    pub fn ship_site(&self, army: ArmyId) -> Result<[i64; 2], ArmyError> {
         let a = self.army_ready(army)?;
         if !a.bonus.can_build_ships {
             return Err(ArmyError::NeedAdmiral);
@@ -1219,14 +1224,24 @@ impl SimWorld {
         if a.at_sea {
             return Err(ArmyError::AtSea);
         }
-        if !self.army_map().is_coastal(a.province) {
-            return Err(ArmyError::NotCoastal);
+        if !matches!(
+            a.state,
+            ArmyState::Camping { .. } | ArmyState::Fortified { .. }
+        ) {
+            return Err(ArmyError::NeedCamp);
         }
-        let ready_ms = self.armies.time_ms + self.armies.rules.ship_build_ms;
-        self.leave_town(army);
-        let a = self.armies.armies.get_mut(&army).unwrap();
-        a.path.clear();
-        a.state = ArmyState::BuildingShip { ready_ms };
+        self.army_map()
+            .water_near(a.pos, a.province, SHIP_WATER_PX)
+            .ok_or(ArmyError::NoWater)
+    }
+
+    /// Строить корабль (U): армия сразу на нём, на ближайшей воде (`a_board.s` без цели, `x:56a250`). Времени
+    /// постройка не занимает, и на берегу корабль не остаётся.
+    pub fn build_ship(&mut self, army: ArmyId) -> Result<(), ArmyError> {
+        let at = self.ship_site(army)?;
+        self.armies.armies.get_mut(&army).unwrap().path.clear();
+        self.events.push(ev(ArmyEvent::ShipBuilt { army }));
+        self.embark(army, Some(at));
         Ok(())
     }
 
@@ -1802,18 +1817,14 @@ impl SimWorld {
         for id in out {
             self.leave_town(id);
         }
-        let now = self.armies.time_ms;
         let ids: Vec<ArmyId> = self.armies.armies.keys().copied().collect();
         for id in ids {
             self.move_army(t, id);
             self.feed_army(t, id);
             if let Some(a) = self.armies.armies.get_mut(&id)
-                && let ArmyState::BuildingShip { ready_ms } = a.state
-                && now >= ready_ms
+                && matches!(a.state, ArmyState::BuildingShip { .. })
             {
                 a.state = ArmyState::Idle;
-                a.has_ship = true;
-                self.events.push(ev(ArmyEvent::ShipBuilt { army: id }));
             }
         }
         self.meetings(t);
@@ -1978,9 +1989,8 @@ impl SimWorld {
                     a.target = None;
                 }
                 // деревню могли разорить, пока шли
-                let ship = self.armies.get(id).is_some_and(|a| a.has_ship);
-                if ship || self.has_harbour(t, owner, p) {
-                    self.embark(id);
+                if self.has_harbour(t, owner, p) {
+                    self.embark(id, None);
                 }
             }
             // свой город — войти (`a_deploy.s`)

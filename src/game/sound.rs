@@ -976,11 +976,10 @@ struct ArmySig {
 fn army_sig(a: &crate::sim::army::Army) -> ArmySig {
     ArmySig {
         state: match a.state {
-            ArmyState::Idle => 0,
+            ArmyState::Idle | ArmyState::BuildingShip { .. } => 0,
             ArmyState::Marching => 1,
             ArmyState::Camping { .. } => 2,
             ArmyState::Fortified { .. } => 3,
-            ArmyState::BuildingShip { .. } => 4,
             ArmyState::InBattle(_) => 5,
         },
         target: a.target,
@@ -992,7 +991,10 @@ fn army_sig(a: &crate::sim::army::Army) -> ArmySig {
 /// Что маршал отвечает на смену приказа (по выбранной армии игрока).
 fn order_of(prev: ArmySig, now: ArmySig) -> Option<MarshalOrder> {
     if now.at_sea != prev.at_sea {
-        return Some(if now.at_sea {
+        return Some(if now.at_sea && matches!(prev.state, 2 | 3) {
+            // из лагеря на корабль — построили свой
+            MarshalOrder::BuildShip
+        } else if now.at_sea {
             MarshalOrder::Board
         } else {
             MarshalOrder::Land
@@ -1002,7 +1004,6 @@ fn order_of(prev: ArmySig, now: ArmySig) -> Option<MarshalOrder> {
         match now.state {
             2 => return Some(MarshalOrder::Camp),
             3 => return Some(MarshalOrder::Fortify),
-            4 => return Some(MarshalOrder::BuildShip),
             _ => {}
         }
     }

@@ -290,6 +290,14 @@ impl ArmyMap {
         self.coastal.get(p as usize).copied().unwrap_or(false)
     }
 
+    /// Ближайшая к точке вода не дальше `px`: центр клетки моря. Без сетки моря — рейд прибрежной провинции.
+    pub fn water_near(&self, at: [i64; 2], p: ProvinceId, px: i64) -> Option<[i64; 2]> {
+        match &self.water {
+            Some(w) => w.nearest_open(at, px * MPX),
+            None => self.is_coastal(p).then(|| self.berth_of(p)).flatten(),
+        }
+    }
+
     pub fn terrain_of(&self, p: ProvinceId) -> Terrain {
         self.terrain.get(p as usize).copied().unwrap_or_default()
     }
