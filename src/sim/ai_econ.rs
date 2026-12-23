@@ -1,11 +1,12 @@
 //! Экономический ход ИИ (Q21, раз в `economy_tick`): двор (найм по чертам), наместники, торговые пути,
-//! стройка по спискам `ai_build.in2`, гарнизоны на войне, решения войны и мира.
+//! ход провинций — стройка по спискам `ai_build.in2`, гарнизон или выжидание, решения войны и мира.
 
 use crate::data::politmap::ProvinceId;
 
 use super::ai::{AiDifficulty, ai_build};
+use super::army::{GARRISON_SLOTS, Squad, UnitId};
 use super::army_map::REL_SEA;
-use super::army_world::RecruitInto;
+use super::army_world::{RecruitBlock, RecruitInto};
 use super::court::{hire_cost, wage_for};
 use super::diplomacy::{DiplTables, Gift, PeaceTerms, Personality, Proposal, Trait};
 use super::goods::TradeMode;
@@ -20,9 +21,6 @@ pub const AI_RESERVE: i64 = 500;
 pub const AI_WAGE_TICKS: i64 = 200;
 /// `AI_HIRES`: рыцарей за ход не больше.
 pub const AI_HIRES_PER_TURN: usize = 1;
-/// `AI_GARRISON`: на войне — отрядов в гарнизоне пограничной провинции; наймов за ход.
-pub const AI_GARRISON_WAR: usize = 2;
-pub const AI_GARRISON_PER_TURN: usize = 2;
 /// `AI_WAR_GOAL`: делитель шанса войны за провинцию (`ClaimAIWarChance` × желание / 100 / это).
 pub const AI_WAR_GOAL_DAMP: i64 = 4;
 /// `AI_WAR_WEARY`: после стольких мс войны без перевеса ИИ ищет мира.
@@ -45,8 +43,7 @@ impl SimWorld {
         self.ai_hire(t, k, now, rng);
         self.ai_governors(t, k, now);
         self.ai_routes(t, k, now);
-        self.ai_build(t, k, now);
-        self.ai_garrisons(t, k);
+        self.ai_provinces(t, k, now, rng);
         self.ai_war_and_peace(t, d, k, now, rng);
     }
 
@@ -300,76 +297,179 @@ impl SimWorld {
             .unwrap_or_default()
     }
 
-    fn ai_build(&mut self, t: &SimTables, k: usize, now: u64) {
-        let mut provs: Vec<(i64, ProvinceId)> = self.kingdoms[k]
-            .provinces
-            .iter()
-            .filter(|&&p| {
-                self.province(p)
-                    .is_some_and(|x| x.town.construction.is_none() && x.town.level > 0)
-            })
-            .map(|&p| (self.realm_value(t, k, p).total(), p))
-            .collect();
-        provs.sort_by(|a, b| b.cmp(a));
-        let reserve = self.ai_reserve(k);
-        for (_, p) in provs {
-            let gold = self.kingdoms[k].treasury.gold;
-            if gold < reserve {
-                break;
+    /// Ход провинций (`x:704640` → `x:703e80`): каждая провинция державы за экономический ход делает что-то одно —
+    /// закладывает постройку (вес 2), пополняет гарнизон (вес 1) или ждёт ([`SimWorld::ai_spend_pct`]). Пустой
+    /// гарнизон — прежде всего.
+    pub(super) fn ai_provinces(&mut self, t: &SimTables, k: usize, now: u64, rng: &mut SimRng) {
+        for p in self.kingdoms[k].provinces.clone() {
+            let spend = self.ai_spend_pct(k);
+            let build = self.ai_build_pick(t, k, p);
+            let empty = (self.armies.garrison(p)).is_some_and(|g| g.squads.is_empty());
+            let garrison = empty || self.ai_garrison_wants(t, k, p, rng);
+            let w = [2 * (build.is_some() && !empty) as i64, garrison as i64];
+            let wait = (100 - spend) * (w[0] + w[1]) / spend;
+            if w == [0, 0] {
+                continue;
             }
-            let pick = self.ai_build_order(t, k, p).into_iter().find(|&b| {
-                t.buildings[b].cost_gold + reserve <= gold
-                    && self.build_availability(t, p, b) == Availability::Available
-            });
-            if let Some(b) = pick
-                && self.start_building(t, p, b).is_ok()
-            {
-                self.ai.stats.builds += 1;
-                self.ai.note(
-                    now,
-                    k,
-                    format!("стройка: {} в {}", t.buildings[b].id, self.ai_pkey(p)),
-                );
+            match rng.weighted(&[w[0] as u64, w[1] as u64, wait as u64]) {
+                0 => {
+                    let b = build.expect("вес постройки");
+                    if self.start_building(t, p, b).is_ok() {
+                        self.ai.stats.builds += 1;
+                        let line = format!("стройка: {} в {}", t.buildings[b].id, self.ai_pkey(p));
+                        self.ai.note(now, k, line);
+                    }
+                }
+                1 => self.ai_garrison(t, k, p, rng),
+                _ => {}
             }
-            // подъём уровня города — только если ремейк его разрешил (в 1.05 ручного подъёма нет)
-            if self.config.manual_town_upgrade {
+        }
+        // подъём уровня города — только если ремейк его разрешил (в 1.05 ручного подъёма нет)
+        if self.config.manual_town_upgrade {
+            for p in self.kingdoms[k].provinces.clone() {
                 let _ = self.upgrade_town(t, p);
             }
         }
     }
 
-    /// На войне: гарнизоны пограничных провинций — до `AI_GARRISON_WAR` отрядов, самые дешёвые.
-    fn ai_garrisons(&mut self, t: &SimTables, k: usize) {
-        if self.enemies_of(k).is_empty() {
-            return;
+    /// Шанс (%), что провинция тратит, а не копит (`x:703e80`): P = 50 + казна × 50 / 7500 (до 100), и
+    /// 100 − (100 − P)^(1/провинций) — чем больше держава, тем смелее каждая. Без маршала и с казной меньше
+    /// дохода + 1000 — 1 %: копят на маршала.
+    pub fn ai_spend_pct(&self, k: usize) -> i64 {
+        let kd = &self.kingdoms[k];
+        let gold = kd.treasury.gold;
+        if kd.court.paid_count(Profession::Marshal) == 0
+            && gold < kd.balance.total + kd.balance.ai_bonus + 1000
+        {
+            return 1;
         }
-        let reserve = self.ai_reserve(k) / 2;
-        let mut done = 0;
-        let provs = self.kingdoms[k].provinces.clone();
-        for p in provs {
-            if done >= AI_GARRISON_PER_TURN {
-                break;
+        let keep = 100 - (50 + gold * 50 / 7500).clamp(50, 100);
+        let n = kd.provinces.len().max(1) as u32;
+        // ⌈корень⌉ целыми: игра отбрасывает дробь у «100 − корень»
+        100 - (0..=keep)
+            .find(|r: &i64| r.saturating_pow(n) >= keep)
+            .unwrap_or(keep)
+    }
+
+    /// Что заложить в провинции: первая доступная по [`SimWorld::ai_build_order`], чтобы осталось `AI_RESERVE`.
+    fn ai_build_pick(&self, t: &SimTables, k: usize, p: ProvinceId) -> Option<usize> {
+        let gold = self.kingdoms[k].treasury.gold - self.ai_reserve(k);
+        let town = &self.province(p)?.town;
+        if gold < 0 || town.construction.is_some() || town.level == 0 {
+            return None;
+        }
+        self.ai_build_order(t, k, p).into_iter().find(|&b| {
+            t.buildings[b].cost_gold <= gold
+                && self.build_availability(t, p, b) == Availability::Available
+        })
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // гарнизоны (`x:7036c0`, `x:703740`, `x:707b10`)
+    // -----------------------------------------------------------------------------------------
+
+    /// Хочет ли провинция ещё отряд: есть кого нанять лучше крестьян; полный гарнизон без крестьян меняют
+    /// нечасто — 1/3 ходов, а если есть отряд дешевле типа 7 — 2/3.
+    fn ai_garrison_wants(&self, t: &SimTables, k: usize, p: ProvinceId, rng: &mut SimRng) -> bool {
+        let at = &t.army;
+        let militia = at.unit("militia");
+        if self
+            .ai_garrison_pick(t, k, p, rng)
+            .is_none_or(|(u, ..)| Some(u) == militia)
+        {
+            return false;
+        }
+        let g = &self.armies.garrisons[p as usize - 1].squads;
+        if g.len() < GARRISON_SLOTS || g.iter().any(|s| Some(s.unit) == militia) {
+            return true;
+        }
+        let bar = at.slot_unit.get(&7).map_or(0, |&u| at.def(u).gold);
+        let cheap = g.iter().any(|s| at.def(s.unit).gold < bar);
+        rng.below(101) >= if cheap { 0x21 } else { 0x42 }
+    }
+
+    /// Отряд в гарнизон (`x:707b10`): случайный с весом бойцы × больший CTK, × 3/2 — такого типа ещё нет.
+    /// Крестьян берут, лишь когда больше некого. По карману — казна с доходом за 6 тактов (`x:7037e0`).
+    /// Отдаёт отряд, цену и место, которое он займёт (нет — свободное).
+    fn ai_garrison_pick(
+        &self,
+        t: &SimTables,
+        k: usize,
+        p: ProvinceId,
+        rng: &mut SimRng,
+    ) -> Option<(UnitId, i64, Option<usize>)> {
+        let at = &t.army;
+        let kd = &self.kingdoms[k];
+        let purse = kd.treasury.gold + 6 * (kd.balance.total + kd.balance.ai_bonus);
+        let g = &self.armies.garrison(p)?.squads;
+        let militia = at.unit("militia");
+        let mut opts: Vec<_> = self
+            .recruit_options(t, k, p, RecruitInto::Garrison)
+            .into_iter()
+            .filter(|o| {
+                o.gold <= purse
+                    && (o.blocks.iter())
+                        .all(|b| matches!(b, RecruitBlock::NoGold | RecruitBlock::Full))
+            })
+            .filter_map(|o| Some((o.unit, o.gold, Self::ai_garrison_slot(t, g, o.unit)?)))
+            .collect();
+        if opts.iter().any(|o| Some(o.0) != militia) {
+            opts.retain(|o| Some(o.0) != militia);
+        }
+        let weights: Vec<u64> = (opts.iter())
+            .map(|&(u, ..)| {
+                let d = at.def(u);
+                let w = d.size as i64 * d.ctk_melee.max(d.ctk_ranged);
+                let fresh = !g.iter().any(|s| s.unit == u);
+                (if fresh { w * 3 / 2 } else { w }) as u64
+            })
+            .collect();
+        if weights.iter().sum::<u64>() == 0 {
+            return None;
+        }
+        Some(opts[rng.weighted(&weights)])
+    }
+
+    /// Место в гарнизоне под отряд `u` (`x:7058e0`, `x:705700`): свободное (`Some(None)`) или самого дешёвого
+    /// отряда — крестьян меняют на любых, прочих на более дорогих того же рода, иного рода — на вдвое дороже.
+    fn ai_garrison_slot(t: &SimTables, g: &[Squad], u: UnitId) -> Option<Option<usize>> {
+        let at = &t.army;
+        if g.len() < GARRISON_SLOTS {
+            return Some(None);
+        }
+        let (i, old) = (g.iter().enumerate()).min_by_key(|(_, s)| (at.def(s.unit).gold, s.men))?;
+        let militia = at.unit("militia");
+        if Some(u) == militia || old.unit == u {
+            return None;
+        }
+        let (a, b) = (at.def(old.unit), at.def(u));
+        let kin = a.mounted == b.mounted && (a.ctk_ranged > 0) == (b.ctk_ranged > 0);
+        let better = Some(old.unit) == militia || b.gold > if kin { a.gold } else { a.gold * 2 };
+        better.then_some(Some(i))
+    }
+
+    /// Наём в гарнизон (`x:703740`): отряд и, пока есть места или крестьяне, ещё до двух. Не по карману — ждут.
+    fn ai_garrison(&mut self, t: &SimTables, k: usize, p: ProvinceId, rng: &mut SimRng) {
+        let militia = t.army.unit("militia");
+        for i in 0..3 {
+            let g = &self.armies.garrisons[p as usize - 1].squads;
+            let room = g.len() < GARRISON_SLOTS || g.iter().any(|s| Some(s.unit) == militia);
+            if i > 0 && !room {
+                return;
             }
-            if !self.ai_border_enemy(k, p)
-                || self
-                    .armies
-                    .garrison(p)
-                    .is_none_or(|g| g.squads.len() >= AI_GARRISON_WAR)
-            {
-                continue;
+            let Some((u, gold, slot)) = self.ai_garrison_pick(t, k, p, rng) else {
+                return;
+            };
+            if gold > self.kingdoms[k].treasury.gold {
+                return;
             }
-            let gold = self.kingdoms[k].treasury.gold;
-            let pick = self
-                .recruit_options(t, k, p, RecruitInto::Garrison)
-                .into_iter()
-                .filter(|o| o.ok() && o.gold + reserve <= gold)
-                .min_by_key(|o| (o.gold, o.unit));
-            if let Some(o) = pick
-                && self.recruit(t, k, p, o.unit, RecruitInto::Garrison).is_ok()
-            {
-                done += 1;
-                self.ai.stats.garrison_recruits += 1;
+            if let Some(i) = slot {
+                self.armies.garrisons[p as usize - 1].squads.remove(i);
             }
+            if self.recruit(t, k, p, u, RecruitInto::Garrison).is_err() {
+                return;
+            }
+            self.ai.stats.garrison_recruits += 1;
         }
     }
 

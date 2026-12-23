@@ -646,6 +646,8 @@ fn real_politmap_path_two_hops_by_land() {
             Some((k, cap, far))
         })
         .expect("держава с провинцией в двух переходах");
+    // армию ведёт тест, а не ИИ державы
+    w.diplomacy.ai_paused = true;
     let king = w.kingdoms[k].court.king().unwrap();
     let a = w.create_army(t, kt(), k, king, cap).unwrap();
     w.order_army(t, a, Order::March, Some(Target::Province(far)))

@@ -377,6 +377,88 @@ fn ai_builds_hires_and_raises_armies() {
     let _ = tt;
 }
 
+/// Гарнизоны (`x:703e80`, `x:707b10`): бедная держава без маршала копит, пустой замок пополняют первым же
+/// ходом, крестьян меняют на настоящих солдат, полный гарнизон дорогих отрядов не трогают.
+#[test]
+fn garrisons_are_hired_as_in_the_exe() {
+    let t = t();
+    let mut w = live(Period::High, 1, Difficulty::Normal);
+    let fr = kingdom(&w, "France");
+    assert_eq!(w.kingdoms[fr].court.paid_count(Profession::Marshal), 0);
+    w.kingdoms[fr].treasury.gold = 0;
+    assert_eq!(w.ai_spend_pct(fr), 1);
+    // 7500 золота — тратит каждая; иначе 100 − корень степени «число провинций»
+    w.kingdoms[fr].treasury.gold = 7500;
+    assert_eq!(w.ai_spend_pct(fr), 100);
+    w.kingdoms[fr].treasury.gold = 3750;
+    let n = w.kingdoms[fr].provinces.len();
+    assert_eq!(n, 7);
+    assert_eq!(w.ai_spend_pct(fr), 98, "25^(1/7) = 1,58 → 100 − 2");
+    let paris = w.kingdoms[fr].capital.unwrap();
+    w.kingdoms[fr].provinces = vec![paris];
+    assert_eq!(w.ai_spend_pct(fr), 75);
+
+    let i = paris as usize - 1;
+    super::army_tests::arm_town(&mut w, t, paris);
+    let turn = |w: &mut SimWorld, seed: u64| {
+        w.kingdoms[fr].treasury.gold = 7500;
+        let mut rng = super::rng::SimRng::stream(seed, super::rng::Stream::Ai, 0);
+        w.ai_provinces(t, fr, 0, &mut rng);
+    };
+    let militia = t.army.u("militia");
+    w.armies.garrisons[i].squads.clear();
+    turn(&mut w, 1);
+    let g = &w.armies.garrisons[i].squads;
+    assert!(
+        (1..=3).contains(&g.len()),
+        "до трёх отрядов за ход: {}",
+        g.len()
+    );
+    assert!(
+        g.iter().all(|s| s.unit != militia),
+        "крестьян — только когда больше некого"
+    );
+    // крестьяне в полном гарнизоне сменятся солдатами
+    w.armies.garrisons[i].squads =
+        vec![super::army::Squad::full(&t.army, militia); super::army::GARRISON_SLOTS];
+    for seed in 0..40 {
+        turn(&mut w, seed);
+    }
+    let g = &w.armies.garrisons[i].squads;
+    assert_eq!(g.len(), super::army::GARRISON_SLOTS);
+    assert!(g.iter().all(|s| s.unit != militia));
+}
+
+/// Маршал не мечется (`x:412a00`): пока приказ и веса те же, поток случайности ответа не меняет.
+#[test]
+fn marshal_choice_depends_on_army_and_order_only() {
+    let t = t();
+    let mut w = live(Period::High, 3, Difficulty::Normal);
+    for kd in &mut w.kingdoms {
+        kd.treasury.gold += 20_000;
+    }
+    run_min(&mut w, 10);
+    let d = w.ai_difficulty(t);
+    let mut chosen = 0;
+    for _ in 0..10 {
+        run_min(&mut w, 1);
+        let now = w.tick_time_ms();
+        for a in w.armies.armies.values() {
+            let Some(k) = a.owner.filter(|&k| w.is_ai(k)) else {
+                continue;
+            };
+            let pick = |seed| {
+                let mut rng = super::rng::SimRng::stream(seed, super::rng::Stream::Ai, 0);
+                w.ai_marshal_choice(t, &d, k, a.id, now, &mut rng)
+            };
+            let first = pick(0);
+            chosen += first.is_some() as usize;
+            assert!((1..5).all(|s| pick(s) == first), "армия {}", a.id);
+        }
+    }
+    assert!(chosen > 5, "{chosen}");
+}
+
 #[test]
 fn ai_hire_opens_spy_infiltration() {
     // шпион игрока ждёт при дворе ИИ — ИИ нанимает, шпион внедряется (Q9 `infiltrate_on_hire`)
@@ -677,7 +759,7 @@ fn four_armies_per_enemy_and_a_minute_in_camp() {
     w.player = None;
     let (mut camps, mut invading) = (0, 0);
     let mut since = std::collections::BTreeMap::new();
-    for _ in 0..12 * 25 {
+    for _ in 0..12 * 40 {
         w.advance(t(), 5000);
         for kd in &w.ai.kingdoms {
             let mut per = std::collections::BTreeMap::new();
