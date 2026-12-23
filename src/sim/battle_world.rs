@@ -24,7 +24,7 @@ use super::court::RoyalRole;
 use super::knights::KnightTables;
 use super::knights_skills::BattleContext;
 use super::rng::{SimRng, Stream};
-use super::tables::SimTables;
+use super::tables::{Profession, SimTables};
 use super::world::SimWorld;
 
 /// Удар: кто, по кому, дальний ли, множитель позиции (фронт 100, фланг 110, тыл 120).
@@ -703,7 +703,20 @@ impl SimWorld {
     /// Земля державы, с которой `k` воюет (`x:5f4970`: просто чужой мало).
     fn on_hostile_land(&self, b: &Battle, k: Option<usize>) -> bool {
         let owner = self.province(b.province).and_then(|p| p.owner);
-        k.zip(owner).is_some_and(|(k, o)| k != o && self.at_war(k, o))
+        k.zip(owner)
+            .is_some_and(|(k, o)| k != o && self.at_war(k, o))
+    }
+
+    /// Страх маршала, от чьей армии осталась одна гвардия (`x:5639d0`); прочие рыцари и бунтовщики — 0.
+    fn lone_marshal_dread(&self, a: ArmyId) -> i64 {
+        let lone = self.armies.get(a).is_some_and(|a| {
+            a.squads.is_empty()
+                && a.engines.is_empty()
+                && (a.owner.zip(a.marshal))
+                    .and_then(|(k, m)| self.kingdoms[k].court.get(m))
+                    .is_some_and(|m| m.profession == Profession::Marshal)
+        });
+        if lone { 8 } else { 0 }
     }
 
     pub(crate) fn edge(&self, a: ArmyId) -> Edge {
@@ -775,6 +788,8 @@ impl SimWorld {
             && let Some(p) = self.province(b.province)
         {
             m -= p.town.castle_level() as i64 - 1;
+            // маршал без единого отряда на земле врага — ещё −8 (`x:55ed90`: класс вождя 1, отрядов < 2 с гвардией)
+            m -= own_army.map_or(0, |a| self.lone_marshal_dread(a.army));
         }
         // голод: армия без еды −4, осаждённый голодающий город −6
         if side == Side::Defender && f.starving && x.src.army().is_none() {

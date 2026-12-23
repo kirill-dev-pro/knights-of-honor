@@ -13,7 +13,7 @@ use super::battle::{
     charge_pct, kill_eff, level_chance,
 };
 use super::save::SaveGame;
-use super::tables::SimTables;
+use super::tables::{Profession, SimTables};
 use super::tests::t;
 use super::world::SimWorld;
 use crate::data::politmap::ProvinceId;
@@ -931,6 +931,28 @@ fn enemy_citadel_lowers_morale() {
         assert_eq!(at(level, true), [us0 - less, foe0], "город {level}");
     }
     assert_eq!(at(12, false), [us0, foe0], "без войны — просто чужая земля");
+    // маршал без отрядов — ещё −8, и только на земле врага; рыцарь иного дела — нет
+    let marshal = w.armies.armies[&a].marshal.unwrap();
+    let guard = |w: &SimWorld| {
+        let (b, f) = (&w.armies.battles[&id], &w.combat.fights[&id]);
+        let i = f
+            .fighters
+            .iter()
+            .position(|x| x.src == Src::Guard(a))
+            .unwrap();
+        w.morale_standing(t, b, f, i)
+    };
+    let home = guard(&w);
+    let squads = std::mem::take(&mut w.armies.armies.get_mut(&a).unwrap().squads);
+    w.kingdoms[us].court.get_mut(marshal).unwrap().profession = Profession::Marshal;
+    assert_eq!(guard(&w), home);
+    w.wars.insert((us.min(foe), us.max(foe)));
+    assert_eq!(guard(&w), home - 3 - 8);
+    w.kingdoms[us].court.get_mut(marshal).unwrap().profession = Profession::Merchant;
+    assert_eq!(guard(&w), home - 3);
+    w.kingdoms[us].court.get_mut(marshal).unwrap().profession = Profession::Marshal;
+    w.armies.armies.get_mut(&a).unwrap().squads = squads;
+    assert_eq!(guard(&w), home - 3);
 }
 
 /// Великая держава ИИ держит удар лучше и в бою карты; игрок в пятёрке места не занимает.
