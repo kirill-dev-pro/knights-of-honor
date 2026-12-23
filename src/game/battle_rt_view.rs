@@ -33,7 +33,7 @@ use super::ui::UiPointer;
 use crate::sim::army::{BattleId, Side};
 use crate::sim::battle_nav::{Castle, Piece, PieceKind, castle};
 use crate::sim::battle_rt::{
-    Act, DIR, Man, OpeningKind, P, PX, Projectile, RtBattle, RtSquad, STAMINA, Status,
+    Act, Man, OpeningKind, P, PX, Projectile, RtBattle, RtSquad, STAMINA, Status, dir8,
 };
 use crate::sim::battle_rt_world::RtOrder;
 use crate::sim::siege::{SiegeWorks, WallLevel};
@@ -427,6 +427,8 @@ pub struct RtView {
     mids: Vec<Vec2>,
     /// Подъём середины отряда над землёй (стена, башня), px экрана.
     lifts: Vec<Vec2>,
+    /// Площадки башен и ворот (`tower_tops`).
+    tops: Vec<(P, Vec2)>,
     /// Рамка выбора: начало и конец на доске.
     band: Option<(Vec2, Vec2)>,
 }
@@ -724,6 +726,9 @@ fn rt_assets(
     }
     let setup = data.world.period(session.period);
     let mut want: Vec<(String, u8)> = vec![("arrows".into(), NEUTRAL)];
+    if !rt.rafts.is_empty() {
+        want.push(("raft".into(), NEUTRAL));
+    }
     for s in &rt.squads {
         let key = (
             tables.battle.rt(s.unit).sheet.clone(),
@@ -983,7 +988,10 @@ fn squad_at(rt: &RtBattle, view: &RtView, cam: Vec2, v: Vec2) -> Option<usize> {
                 .copied()
                 .unwrap_or_default()
         } else {
-            Vec2::new(0.0, -deck_at(rt, m.pos))
+            match man_lift(&view.tops, m, m.pos) {
+                Some(up) => up,
+                None => continue,
+            }
         };
         let d = (project(m.pos) + up - Vec2::new(0.0, BODY) - p).length();
         if d < PICK && best.is_none_or(|b| d < b.0) {
@@ -1007,26 +1015,50 @@ fn pennant_at(c: Vec2) -> Vec2 {
     c - Vec2::new(9.0, 88.0)
 }
 
-/// Высота бойца над землёй, px: настил стены целиком, на лестнице — по ходу подъёма.
-fn deck_at(rt: &RtBattle, p: P) -> f32 {
-    let (Some(wall), Some(nav)) = (&rt.wall, rt.ground()) else {
-        return 0.0;
+/// Куда смещает стоящего на настиле: на стене — вверх, на башне — на её площадку, px экрана.
+fn deck_lift(tops: &[(P, Vec2)], p: P) -> Vec2 {
+    let near = |q: P| (q.x - p.x).abs().max((q.y - p.y).abs());
+    let top = tops.iter().min_by_key(|t| near(t.0));
+    match top {
+        Some(&(q, lift)) => {
+            // на ступенях между стеной и башней — плавно
+            let k = ((72 * PX - near(q)) as f32 / (24 * PX) as f32).clamp(0.0, 1.0);
+            Vec2::new(0.0, -WALL_DECK).lerp(lift, k)
+        }
+        None => Vec2::new(0.0, -WALL_DECK),
+    }
+}
+
+/// Подъём бойца над землёй: настил, лестница по ходу подъёма. `None` — идёт внутри башни.
+fn man_lift(tops: &[(P, Vec2)], m: &Man, p: P) -> Option<Vec2> {
+    let Some(c) = m.climb else {
+        return Some(if m.up { deck_lift(tops, p) } else { Vec2::ZERO });
     };
-    if !nav.on_wall(p) {
-        return 0.0;
+    if !c.ladder {
+        return None;
     }
-    if !nav.ladder(p) {
-        return if nav.gate(p) { 0.0 } else { WALL_DECK };
-    }
-    let ladders = wall
-        .openings
+    let whole = c.from.dist(c.to).max(1) as f32;
+    let done = (c.from.dist(p) as f32 / whole).clamp(0.0, 1.0);
+    let high = if c.up { done } else { 1.0 - done };
+    Some(Vec2::new(0.0, -WALL_DECK * (high * 1.25).min(1.0)))
+}
+
+/// Площадки целых башен и ворот: (середина куска, смещение стоящих на ней).
+fn tower_tops(rt: &RtBattle, cd: Option<&CastleDef>) -> Vec<(P, Vec2)> {
+    let (Some(c), Some(cd)) = (castle(&rt.map).filter(|_| rt.wall.is_some()), cd) else {
+        return Vec::new();
+    };
+    c.pieces
         .iter()
-        .filter(|o| o.kind == OpeningKind::Ladder);
-    let d = ladders
-        .map(|o| (p - o.pos, o.out))
-        .min_by_key(|(d, _)| d.dist(P::default()))
-        .map_or(0, |(d, out)| (d.dot(out) / DIR / PX).abs());
-    WALL_DECK * ((60 - d) as f32 / 44.0).clamp(0.0, 1.0)
+        .filter_map(|p| {
+            let d = cd.piece("s", p)?.deck;
+            (d[2] > 0).then(|| (p.pos, deck_vec(d)))
+        })
+        .collect()
+}
+
+fn deck_vec(d: [i32; 3]) -> Vec2 {
+    Vec2::new(d[0] as f32, d[1] as f32 * SQUASH - d[2] as f32)
 }
 
 /// Место стрелка на башне относительно её основания, px экрана.
@@ -1035,7 +1067,7 @@ fn tower_deck(rt: &RtBattle, cd: Option<&CastleDef>, s: &RtSquad) -> Vec2 {
     let d = cd
         .and_then(|c| c.piece("s", &p))
         .map_or([0, 0, 155], |d| d.deck);
-    Vec2::new(d[0] as f32, d[1] as f32 * SQUASH - d[2] as f32)
+    deck_vec(d)
 }
 
 /// Башня отряда: кусок кольца стен, без него — круглая сама по себе.
@@ -1465,6 +1497,9 @@ fn rt_draw(
     };
     view.mids = middles(rt, place);
     let cd = art.castle_def.as_ref();
+    if view.tops.is_empty() {
+        view.tops = tower_tops(rt, cd);
+    }
     view.lifts = rt
         .squads
         .iter()
@@ -1472,8 +1507,10 @@ fn rt_draw(
         .map(|(s, &c)| {
             if s.tower {
                 tower_deck(rt, cd, s)
+            } else if s.up {
+                deck_lift(&view.tops, unproject(c))
             } else {
-                Vec2::new(0.0, -deck_at(rt, unproject(c)))
+                Vec2::ZERO
             }
         })
         .collect();
@@ -1488,6 +1525,28 @@ fn rt_draw(
         .iter()
         .map(|s| squad_colors(w, setup, Some(bid), s))
         .collect();
+
+    // --- плоты переправы: под бойцами и под телами
+    if let Some(sheet) = view.sheets.get("raft")
+        && let (Some(def), Some(img)) = (&sheet.def, sheet.tint.get(&NEUTRAL))
+        && let Some(a) = def.anims.get("idle")
+    {
+        for (i, r) in rt.rafts.iter().enumerate() {
+            let back = if deployed { back } else { 0 };
+            let pos = r.pos - P::new(r.vel.x * back / 100, r.vel.y * back / 100);
+            let row = a.row(anim_ms + i as u64 * 170, true);
+            let Some(f) = def.frames.get(a.first + row * 8 + dir8(r.face) as usize) else {
+                continue;
+            };
+            b.cut(
+                img,
+                [f[0], f[1], f[2], f[3]],
+                project(pos) - cam + Vec2::new(f[4] as f32, f[5] as f32),
+                Z_FLAT + (stand_z(pos.y, rt.size.y) - Z_STAND) * 0.01,
+                Color::WHITE,
+            );
+        }
+    }
 
     // --- бойцы
     for (i, m) in rt.men.iter().enumerate() {
@@ -1506,11 +1565,14 @@ fn rt_draw(
             p += view.lifts[k];
             z = stand_z(pos.y + 96 * PX, rt.size.y);
         } else {
-            let up = deck_at(rt, pos);
-            if up > 0.0 {
-                p.y -= up;
-                // на настиле — перед своей стеной, за её зубцами
-                z = stand_z(pos.y + 30 * PX, rt.size.y);
+            let Some(up) = man_lift(&view.tops, m, pos) else {
+                continue; // внутри башни
+            };
+            if up != Vec2::ZERO {
+                p += up;
+                // на лестнице — перед ней, на настиле — перед своей стеной, за её зубцами
+                let front = if m.climb.is_some() { 60 } else { 30 };
+                z = stand_z(pos.y + front * PX, rt.size.y);
             }
         }
         let Some(sheet) = view.sheets.get(&tables.battle.rt(s.unit).sheet) else {
@@ -1566,10 +1628,16 @@ fn rt_draw(
             // стреляют со стены и по стене
             let from = if rt.squads[s.by as usize].tower {
                 view.lifts[s.by as usize]
+            } else if rt.squads[s.by as usize].up {
+                deck_lift(&view.tops, s.from)
             } else {
-                Vec2::new(0.0, -deck_at(rt, s.from))
+                Vec2::ZERO
             };
-            let to = Vec2::new(0.0, -deck_at(rt, s.to));
+            let to = if s.up {
+                deck_lift(&view.tops, s.to)
+            } else {
+                Vec2::ZERO
+            };
             // навес: стрелы и камни дугой, болты — почти по прямой
             let arc = (p1 - p0).length()
                 * match s.kind {

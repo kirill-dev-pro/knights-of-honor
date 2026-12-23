@@ -143,10 +143,11 @@ impl SimWorld {
         sc
     }
 
-    /// Скрытая прибавка обороны (`great_nation_defence_bonus`, %) державе `k` на своей земле `p`, если
-    /// это ИИ из пятёрки сильнейших по рейтингу Силы. Вход для авторасчёта Q15.
-    pub fn great_nation_defence_bonus(&self, t: &SimTables, k: usize, p: ProvinceId) -> i64 {
-        if !self.is_ai(k) || self.province(p).and_then(|x| x.owner) != Some(k) {
+    /// Скрытая прибавка обороны (`great_nation_defence_bonus`, %) державе `k`, если это ИИ из пятёрки сильнейших
+    /// (`x:65ef00`, поле +0x324): в любом бою, где бы он ни шёл, — её отряды получают удар × 100 / (100 + %)
+    /// (`x:574030`, `x:5722f0`).
+    pub fn great_nation_defence_bonus(&self, t: &SimTables, k: usize) -> i64 {
+        if !self.is_ai(k) {
             return 0;
         }
         let r = &self.diplomacy.power.ratings;

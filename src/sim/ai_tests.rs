@@ -565,3 +565,41 @@ fn high_campaign_smoke_numbers() {
     assert!(w.ai.stats.econ_turns > 0);
     assert_eq!(w.ai.stats.armies, 0);
 }
+
+/// Замер для Q29: Франция игрока ничего не делает; кто с ней воюет и когда отбирает провинции.
+/// `cargo test --release passive_france -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn passive_france() {
+    for seed in 1..=4 {
+        let mut w = live(Period::High, seed, Difficulty::Normal);
+        let me = w.kingdoms.iter().position(|k| k.key == "France").unwrap();
+        w.player = Some(me);
+        let n0 = w.kingdoms[me].provinces.len();
+        let mut line = format!("семя {seed}: провинций {n0}");
+        for m in 1..=60 {
+            let before: Vec<_> = w.kingdoms[me].provinces.clone();
+            run_min(&mut w, 1);
+            for p in before {
+                let o = w.province(p).and_then(|x| x.owner);
+                if o != Some(me) {
+                    let by = o.map_or("мятеж".to_string(), |o| w.kingdoms[o].key.clone());
+                    line += &format!("; {m}′ {} → {by}", w.ai_pkey(p));
+                }
+            }
+            if m % 10 == 0 {
+                let foes: Vec<_> = w
+                    .enemies_of(me)
+                    .into_iter()
+                    .map(|e| w.kingdoms[e].key.clone())
+                    .collect();
+                line += &format!(
+                    "\n   {m}′: {} пров., вторжений {}, враги {foes:?}",
+                    w.kingdoms[me].provinces.len(),
+                    w.ai_invasions_vs_player()
+                );
+            }
+        }
+        eprintln!("{line}");
+    }
+}

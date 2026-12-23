@@ -9,6 +9,7 @@
   units/<лист>.json        кадры [x, y, w, h, ox, oy] (ox, oy — от точки ног до левого верхнего угла), анимации
                            (первый кадр, рядов, времена), палитры анимаций (hex RGBW, W — вес перекраски)
   units/arrows.png|json    снаряды: стрела, болт, камень (той же раскладки)
+  units/raft.png|json      плот отряда на переправе (`squad_boat`)
 
 Кадр анимации = ряд × 8 направлений: индекс `first + ряд * 8 + направление`.
 Числа: Units.txt (design_table) поверх .unit — как в движке (docs/BATTLE-RT-SPEC.md §3, §6).
@@ -314,6 +315,7 @@ def main():
     if sprites:
         arrows = {k: anim_layers(proj[k]['image'])[:1] for k in ('arrow_archer', 'arrow_ballista', 'treb_projectile')}
         build_sheet('arrows', dict(arrows, hit=anim_layers('images/units/arrows/treb_groundhit.img')), 1)
+        build_sheet('raft', dict(idle=anim_layers('images/units/boats/boat.img')))
     json.dump(res, open(out('data/battle_units.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print('юнитов %d, листов %d, %.1f МБ' % (len(res), len(sheets), total / 1e6))
 

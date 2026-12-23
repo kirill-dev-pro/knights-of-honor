@@ -536,7 +536,14 @@ impl BattleTables {
             nearby_range: num(&e["SquadsNearbyRange"]).unwrap_or(1000),
             tower: army.unit("guard_towerunit"),
             castle_guard: army.unit("castle guard"),
-            rt: army.units.iter().map(|u| rt_unit(&u.id)).collect(),
+            rt: army
+                .units
+                .iter()
+                .map(|u| RtUnit {
+                    force: u.ctk_melee.max(u.ctk_ranged),
+                    ..rt_unit(&u.id)
+                })
+                .collect(),
         }
     }
 

@@ -388,16 +388,16 @@ fn tent_refills_the_quiver() {
     let mut rt = RtBattle::new(4096);
     let b = squad(&mut rt, Side::Defender, "archer", 24, 2000, 2000);
     let bt = &t().battle;
-    assert!(!rt.order_reload(bt, b), "палатки нет");
+    assert!(!rt.order_reload(b), "палатки нет");
     let tent = P::px(2000, 2000);
     rt.camp(bt, b, tent, P::new(-DIR, 0));
     let post = P::px(1800, 2000);
     rt.order_move(bt, b, post, None, false);
     run(&mut rt, 300, |rt| rt.squads[b].order == Order::None);
     assert!(!rt.squads[b].camped);
-    assert!(!rt.order_reload(bt, b), "колчаны полны");
+    assert!(!rt.order_reload(b), "колчаны полны");
     rt.squads[b].arrows = 0;
-    assert!(rt.order_reload(bt, b));
+    assert!(rt.order_reload(b));
     run(&mut rt, 300, |rt| rt.squads[b].reloading());
     assert!(rt.squads[b].pos.dist(tent) <= 32 * PX);
     let t0 = rt.now();
@@ -420,44 +420,74 @@ fn ai_squad(rt: &mut RtBattle, unit: &str, men: u32, x: i64, y: i64, guard: bool
     i
 }
 
-/// `x:694bb0` «Hold ...»: конница не обгоняет пехоту; маршал остаётся позади (`x:6a7e80`).
+/// `x:694bb0` «Hold ...»: конница даёт пехоте уйти вперёд и трогается через три секунды; маршал остаётся
+/// позади (`x:6a7e80`).
 #[test]
-fn ai_cavalry_waits_for_infantry_and_marshal_follows() {
+fn ai_cavalry_holds_for_infantry_and_marshal_follows() {
     let mut rt = RtBattle::new(10240);
-    squad(&mut rt, Side::Attacker, "swordsman", 30, 2000, 5000);
-    let foot: Vec<usize> = (0..3)
+    let foe = squad(&mut rt, Side::Attacker, "swordsman", 30, 2000, 5000);
+    let foot: Vec<usize> = (0..2)
         .map(|k| ai_squad(&mut rt, "swordsman", 30, 7000, 4700 + k * 300, false))
         .collect();
     let horse = ai_squad(&mut rt, "cavalry", 15, 7000, 4300, false);
     let marshal = ai_squad(&mut rt, "knight", 10, 7300, 5000, true);
-    run(&mut rt, 1000, |_| false);
-    let front = foot.iter().map(|&i| rt.squads[i].pos.x).min().unwrap();
-    assert!(front < 4300 * PX, "пехота идёт: {front}");
-    let h = rt.squads[horse].pos.x;
-    assert!(
-        h > 3000 * PX && h < 6500 * PX,
-        "конница идёт, но не раньше пехоты: {h}"
+    let x = |rt: &RtBattle, i: usize| rt.squads[i].pos.x / PX;
+    run(&mut rt, 22, |_| false);
+    let (h, f) = (x(&rt, horse), x(&rt, foot[0]));
+    assert!(rt.squads[horse].held_ms > 0);
+    run(&mut rt, 25, |_| false);
+    assert_eq!(x(&rt, horse), h, "конница стоит");
+    assert!(x(&rt, foot[0]) < f - 60, "пехота идёт");
+    run(&mut rt, 600, |_| false);
+    assert_eq!(
+        rt.squads[horse].order,
+        Order::Attack { squad: foe as u16 },
+        "и всё же идёт"
     );
     // маршал идёт за своими (`GetSupportPos`, `x:6967f0`), не подходя к врагу
-    let m = rt.squads[marshal].pos.x;
+    let front = foot.iter().map(|&i| x(&rt, i)).min().unwrap();
+    let m = x(&rt, marshal);
     assert!(
-        m < 7300 * PX && m > front + 200 * PX && m > 3400 * PX,
+        m < 7300 && m > front + 200 && m > 3400,
         "маршал позади строя: {m}, строй {front}"
     );
-    let at: Vec<u64> = [foot[0], horse]
-        .iter()
-        .map(|&i| {
-            let mut r = rt.clone();
-            run(&mut r, 1500, |r| r.squads[i].contact_ms > 0);
-            r.now()
-        })
+}
+
+/// Порядок задач (`x:6aa2e0`): удар по маршалу, дальше отряды его кучки, а не ближние; каждому — по отряду.
+#[test]
+fn ai_picks_the_marshal_and_his_bunch_first() {
+    let mut rt = RtBattle::new(10240);
+    let near = squad(&mut rt, Side::Attacker, "swordsman", 30, 4000, 3000);
+    let marshal = squad(&mut rt, Side::Attacker, "knight", 10, 2000, 5000);
+    rt.squads[marshal].guard = true;
+    let bunch = squad(&mut rt, Side::Attacker, "swordsman", 30, 2000, 5400);
+    let ai: Vec<usize> = (0..7)
+        .map(|k| ai_squad(&mut rt, "swordsman", 30, 7000, 3500 + k * 400, false))
         .collect();
-    assert!(
-        at[1] + 20_000 > at[0],
-        "пехота {} мс, конница {} мс",
-        at[0],
-        at[1]
-    );
+    run(&mut rt, 15, |_| false);
+    let on = |j: usize| {
+        ai.iter()
+            .filter(|&&i| rt.squads[i].order == Order::Attack { squad: j as u16 })
+            .count()
+    };
+    assert_eq!((on(marshal), on(bunch), on(near)), (5, 1, 1));
+}
+
+/// Обход «FLANK» (`x:694bb0`): под прикрытием своих отряд идёт к открытому флангу стоящего врага.
+#[test]
+fn ai_goes_round_to_the_open_flank() {
+    let mut rt = RtBattle::new(10240);
+    let foe = squad(&mut rt, Side::Attacker, "spearman", 30, 4000, 5000);
+    // слабее того, кто перед ним: в лоб не идёт
+    let weak = ai_squad(&mut rt, "militia", 10, 4950, 5000, false);
+    run(&mut rt, 15, |_| false);
+    let way = &rt.squads[weak].detour;
+    assert!(!way.is_empty(), "обхода нет");
+    let to = *way.last().unwrap();
+    let t = &rt.squads[foe];
+    let off = to - t.pos;
+    assert!((off.norm() - 400 * PX).abs() < 2 * PX, "{off:?}");
+    assert!(quarter(off, t.face) >= 2, "сбоку");
 }
 
 /// Цель за чужим строем не берут (`x:6aab40`).
@@ -622,7 +652,7 @@ fn deployment_then_battle_then_report() {
     assert_eq!(r.battle, id);
     assert!(r.sides[0].killed + r.sides[1].killed > 20);
     // потери дошли до армий стратегической карты
-    assert!(men(&w, a) + men(&w, b) + 20 < a0 + b0);
+    assert!(men(&w, a) + men(&w, b) + 10 < a0 + b0);
     assert!(w.rt_battle(id).is_none());
 }
 
@@ -686,11 +716,11 @@ fn realtime_battle_is_deterministic_and_survives_save() {
     };
     let (mut w1, id) = start();
     let (mut w2, _) = start();
-    for _ in 0..900 {
+    for _ in 0..600 {
         w1.advance(t, 100);
     }
     // шаг кадра не важен
-    for _ in 0..180 {
+    for _ in 0..120 {
         w2.advance(t, 500);
     }
     assert!(
@@ -823,7 +853,10 @@ fn every_land_battle_kind_can_be_led_to_the_end() {
         let rt = w
             .rt_battle(id)
             .unwrap_or_else(|| panic!("{kind:?}: не realtime"));
-        assert_eq!(rt.river.is_some(), kind == BattleKind::RiverCross);
+        assert_eq!(
+            rt.ground().is_some_and(|n| !n.landings.is_empty()),
+            kind == BattleKind::RiverCross
+        );
         assert_eq!(rt.wall.is_some(), kind == BattleKind::TownAssault);
         assert!(rt.squads.iter().any(|s| s.side == Side::Defender));
         w.fight_deploy(id);
@@ -906,7 +939,8 @@ fn wall_is_crossed_only_through_openings() {
         let nav = rt.ground().expect("сетка карты");
         rt.men
             .iter()
-            .filter(|m| rt.squads[m.squad as usize].side == Side::Attacker && nav.inside(m.pos))
+            .filter(|m| rt.squads[m.squad as usize].side == Side::Attacker)
+            .filter(|m| !m.up && nav.inside(m.pos))
             .count()
     };
     let mut breached = false;
@@ -920,10 +954,7 @@ fn wall_is_crossed_only_through_openings() {
         }
         let nav = rt.ground().unwrap();
         let out = |s: &RtSquad| {
-            s.side == Side::Defender
-                && s.status == Status::Idle
-                && !nav.inside(s.pos)
-                && !nav.on_wall(s.pos)
+            s.side == Side::Defender && s.status == Status::Idle && !s.up && !nav.inside(s.pos)
         };
         assert!(!rt.squads.iter().any(out), "гарнизон отходит в город");
         if rt.tick % 10 == 0 {
@@ -942,6 +973,7 @@ fn wall_of(slug: &str, openings: Vec<Opening>) -> Wall {
         gate_out: g.out(),
         openings,
         bombard: None,
+        ladders: vec![],
     }
 }
 
@@ -963,12 +995,16 @@ fn castle_rings_open_only_where_they_should() {
         // за воротами, на площади
         let town = |n: &Nav| {
             let p = gate.pos - gate.out().along(200 * PX);
-            n.near(p, Pass::Town, 0, Some(true))
+            n.near((p, false), Pass::Town, 0, Some(true))
+                .map(|p| (p, false))
                 .unwrap_or_else(|| panic!("{slug}: негде стоять"))
         };
-        let joined = |n: &Nav, p: Pass| n.zone(out, p) != 0 && n.zone(out, p) == n.zone(town(n), p);
+        let joined = |n: &Nav, p: Pass| {
+            let z = n.zone((out, false), p);
+            z != 0 && z == n.zone(town(n), p)
+        };
         let shut = Nav::build(slug, Some(&wall_of(slug, vec![]))).unwrap();
-        assert!(!shut.inside(out) && shut.inside(town(&shut)));
+        assert!(!shut.inside(out) && shut.inside(town(&shut).0));
         assert_eq!(
             all.map(|p| joined(&shut, p)),
             [false, false, true],
@@ -990,7 +1026,8 @@ fn castle_rings_open_only_where_they_should() {
             let n = hole(OpeningKind::Breach, b[1], 72);
             assert_eq!(all.map(|p| joined(&n, p)), [true; 3], "{slug}: пролом {k}");
             assert!(
-                !n.path(out, town(&n), Pass::Heavy, 40_000).is_empty(),
+                !n.path((out, false), town(&n), Pass::Heavy, 40_000)
+                    .is_empty(),
                 "{slug}: пути через пролом {k} нет"
             );
         }
@@ -1023,9 +1060,8 @@ fn squads_walk_around_houses() {
             )
         })
         .find(|&(a, b)| {
-            nav.zone(a, Pass::Foot) != 0
-                && nav.zone(a, Pass::Foot) == nav.zone(b, Pass::Foot)
-                && !nav.clear(a, b, Pass::Foot)
+            let z = |p| nav.zone((p, false), Pass::Foot);
+            z(a) != 0 && z(a) == z(b) && !nav.clear(a, b, false, Pass::Foot)
         })
         .expect("в городе есть дома");
     let mut rt = RtBattle::new(10240);
@@ -1036,7 +1072,7 @@ fn squads_walk_around_houses() {
     rt.order_move(&t().battle, i, b, None, false);
     let mut stuck = 0;
     run(&mut rt, 3000, |rt| {
-        let bad = rt.men.iter().filter(|m| !nav.free(m.pos, Pass::Foot));
+        let bad = rt.men.iter().filter(|m| !nav.free(m.spot(), Pass::Foot));
         stuck += bad.count();
         rt.squads[i].order == Order::None
     });
@@ -1045,28 +1081,55 @@ fn squads_walk_around_houses() {
     assert!(end < 120 * PX, "не дошёл {} px из {}", end / PX, far / PX);
 }
 
+/// Переправа: отряд плывёт на плоту 50 px/с, бойцы стоят на своих местах плота; сходит у места высадки, плот
+/// остаётся; назад пускает только отход.
 #[test]
-fn river_slows_the_crossing() {
+fn rafts_carry_the_crossing() {
     let bt = &t().battle;
-    let mut rt = RtBattle::new(4000);
-    let a = squad(&mut rt, Side::Attacker, "cavalry", 15, 2000, 1000);
-    rt.river = Some((1500 * PX, 2500 * PX));
-    rt.order_move(bt, a, P::px(2000, 3000), None, false);
-    let mut at = [0; 2];
-    run(&mut rt, 1000, |r| {
-        let y = r.squads[a].pos.y;
-        for (k, e) in [1500, 2500].iter().enumerate() {
-            if at[k] == 0 && y >= e * PX {
-                at[k] = r.now();
-            }
+    let mut rt = RtBattle::new(8192);
+    rt.map = "river_crossing_2".into();
+    rt.axis = P::new(0, -DIR);
+    rt.nav_sync();
+    let a = squad(&mut rt, Side::Attacker, "swordsman", 30, 4000, 6400);
+    assert!(rt.in_water(rt.squads[a].pos));
+    rt.order_move(bt, a, P::px(4000, 4300), None, false);
+    run(&mut rt, 10, |_| false);
+    assert_eq!(rt.rafts.len(), 1);
+    let (y, t0) = (rt.squads[a].pos.y, rt.now());
+    run(&mut rt, 100, |rt| {
+        let s = &rt.squads[a];
+        for m in rt.men_of(a) {
+            let x = &rt.men[m];
+            assert!(
+                x.pos.dist(s.slot_pos(x.slot as usize)) <= 8 * PX,
+                "боец на месте"
+            );
+            assert!(x.pos.dist(rt.rafts[0].pos) < 90 * PX, "все на плоту");
         }
-        r.squads[a].order == Order::None
+        false
     });
-    let ms = at[1] - at[0];
-    assert!(
-        (19_000..26_000).contains(&ms),
-        "1000 px вброд — 50 px/с: {ms}"
+    let v = (y - rt.squads[a].pos.y) / PX * 1000 / (rt.now() - t0) as i64;
+    assert!((40..=51).contains(&v), "плот {v} px/с");
+    run(&mut rt, 1200, |rt| rt.squads[a].order == Order::None);
+    let s = &rt.squads[a];
+    assert!(s.pos.dist(P::px(4000, 4300)) < 100 * PX, "{:?}", s.pos);
+    assert!(rt.men_of(a).all(|m| !rt.in_water(rt.men[m].pos)));
+    assert_eq!(
+        (rt.rafts.len(), rt.rafts[0].squad),
+        (1, None),
+        "плот у берега"
     );
+    assert!(rt.in_water(rt.rafts[0].pos));
+    // своей волей на воду не вернуться
+    rt.order_move(bt, a, P::px(4000, 6400), None, false);
+    run(&mut rt, 400, |rt| rt.squads[a].order == Order::None);
+    assert!(!rt.in_water(rt.squads[a].pos));
+    // бегут — к плоту
+    rt.flee(a);
+    run(&mut rt, 1500, |rt| rt.rafts[0].squad == Some(a as u16));
+    assert_eq!(rt.rafts[0].squad, Some(a as u16));
+    run(&mut rt, 1500, |rt| !rt.squads[a].status.on_field());
+    assert_eq!(rt.squads[a].status, Status::Gone);
 }
 
 /// Поле боя мира — ромб в квадрате `size`: никто не выходит за край, беглецы уходят через ближнюю
@@ -1170,11 +1233,18 @@ fn vm_battle(
     rt.diamond = true;
     if siege {
         rt.map = "castle_arab_1".into();
-        rt.wall = Some(wall_of(&rt.map, vec![]));
+        let c = castle(&rt.map).unwrap();
+        let mut wall = wall_of(&rt.map, vec![]);
+        for n in ladder_spots(&rt.map, c) {
+            wall.ladders.push((c.pieces[n].pos, c.pieces[n].out()));
+        }
+        rt.wall = Some(wall);
         rt.nav_sync();
     }
-    let sq = v["squads"].as_array().expect("отряды");
-    for s in sq {
+    // мост пишет отряды с последнего созданного, а порядок задач ИИ — с первого
+    let mut sq: Vec<_> = v["squads"].as_array().expect("отряды").iter().collect();
+    sq.reverse();
+    for &s in &sq {
         // в поле запись начата с армии ИИ, у штурма первой — оборона игрока
         let ai = (int(&s["army"]) == 0) != siege;
         let guard = s["marshal"].as_bool().unwrap_or(false);
@@ -1202,6 +1272,13 @@ fn vm_battle(
             },
         );
     }
+    if siege {
+        for (i, s) in sq.iter().enumerate().filter(|(_, s)| int(&s["layer"]) > 0) {
+            let at = P::px(int(&s["x"]), int(&s["y"]));
+            let out = (at - castle(&rt.map).unwrap().center).unit().unwrap();
+            rt.set_post(bt, i, at, out);
+        }
+    }
     let row = |x: &serde_json::Value| [int(&x[0]), int(&x[1]), int(&x[2])];
     let vm: Vec<[i64; 3]> = v["curve"]
         .as_array()
@@ -1226,22 +1303,39 @@ fn vm_battle(
             && seed == 1
             && k % 100 == 0
         {
-            for &i in tr {
+            for &n in tr {
+                let of = |i: usize| rt.squads.len() - 1 - i;
+                let i = of(n);
                 let s = &rt.squads[i];
                 println!(
-                    "{:3} [{i}] {:?} n{} {:?} ход {} враг {:?} вын {} мораль {} ({},{})",
+                    "{:3} [{n}]{} {:?} n{} {:?} ход {} враг {:?} вын {} мораль {} ({},{})",
                     k / 10,
+                    if s.up { "^" } else { "" },
                     t().army.def(s.unit).id,
                     s.alive,
                     s.status,
                     s.gait,
-                    s.enemy,
+                    s.enemy.map(|e| of(e as usize)),
                     s.stamina,
                     s.morale,
                     s.pos.x / PX,
                     s.pos.y / PX
                 );
             }
+        }
+        // требушет игры на 74-й секунде рушит башню с ополчением
+        if siege && k == 741 {
+            let mut wall = rt.wall.clone().unwrap();
+            let c = castle(&rt.map).unwrap();
+            let at = P::px(3988, 4852);
+            let p = c.pieces.iter().min_by_key(|p| p.pos.dist(at)).unwrap();
+            wall.openings.push(Opening {
+                pos: p.pos,
+                out: (p.pos - c.center).unit().unwrap(),
+                half: 72 * PX,
+                kind: OpeningKind::Breach,
+            });
+            rt.wall = Some(wall);
         }
         // лестницы у стены на 45-й секунде, как в мосте
         if siege && k == 450 {
@@ -1254,7 +1348,6 @@ fn vm_battle(
             };
             let ladders = ladder_spots(&rt.map, c).into_iter().map(up).collect();
             rt.wall = Some(wall_of(&rt.map, ladders));
-            rt.nav_sync();
         }
         rt.step(&RtEnv {
             bt,

@@ -11,6 +11,7 @@
   battle/ground.png|json    атлас текстур земли (ячейки разного размера; вода — 6 кадров)
   battle/objects.png|json   атлас объектов: деревья, кусты, камни, дома, палатки, стены: [x, y, w, h, ox, oy, пятно]
   data/battle_pass.json     непроходимые клетки 32 px полей (дома, скалы, озёра — `.pass`): серии по строкам
+  data/battle_water.json    переправа: клетки воды 32 px (серии), места высадки [вода x, y, суша x, y]
   data/battle_castles.json  кольца стен шаблонов `castle assault`: центр, куски [вид, сторона, x, y]
   data/battle_tents.json    палатки лагерей: [маршальская, x, y] — вход (`entry` из `tents/*.pass`), от середины поля
   battle/castle.png|json    атлас кусков стены: ступени разрушения, зубцы, створки ворот — частокол / камень / вал
@@ -230,11 +231,39 @@ def tents(path, size, passes):
     return sorted(res, key=lambda t: ((t[1] - size // 2) ** 2 + (t[2] - size // 2) ** 2, t))
 
 
+def water(tex, structs, busy):
+    """Вода карты: клетки CELL и места высадки — у объектов `toilet 1` ближние вода и свободная суша не дальше
+    200 px (`x:57ac60`)."""
+    wet = np.isin(tex[:-1, :-1], list(WATER))
+    n = len(wet)
+    y, x = np.mgrid[:n, :n]
+    in_field = abs(2 * x + 1 - n) + abs(2 * y + 1 - n) <= n
+    land = ~wet & ~busy & in_field
+    spots = []
+    for oid, px, py, _ in objects(structs):
+        if oid != 'toilet 1':
+            continue
+        d = (x * CELL + CELL // 2 - px) ** 2 + (y * CELL + CELL // 2 - py) ** 2
+        ends = []
+        for m in (wet & in_field, land):
+            k = np.argmin(np.where(m, d, 1 << 40))
+            if m.flat[k] and d.flat[k] <= 200 ** 2:
+                ends += [int(k % n) * CELL + CELL // 2, int(k // n) * CELL + CELL // 2]
+        if len(ends) == 4:
+            spots.append(ends)
+    return dict(cells=series(wet), landings=sorted(spots))
+
+
 def runs(fine):
     """Клетки 8 px → клетки CELL, занятые наполовину и больше: серии «пусто, занято, пусто…» по строкам."""
     k = CELL // 8
     n = len(fine) // k
     g = fine.reshape(n, k, n, k).sum((1, 3)) * 2 >= k * k
+    return series(g)
+
+
+def series(g):
+    """Маска → длины серий «нет, да, нет…» по строкам."""
     res, cur, left = [], False, 0
     for v in g.ravel():
         if v == cur:
@@ -433,7 +462,7 @@ def main():
 
     # --- объекты
     odefs, passes = object_defs()
-    names, lost, per, cells, rings, camps = {}, {}, {}, {}, {}, {}
+    names, lost, per, cells, rings, camps, waters = {}, {}, {}, {}, {}, {}, {}
     for m, d in drawn:
         res = []
         fine = np.zeros((m['size'] // 8, m['size'] // 8), bool)
@@ -455,11 +484,16 @@ def main():
                 names[oid] = names.get(oid, 0) + 1
         per[m['slug']] = res
         cells[m['slug']] = runs(fine)
+        if m['kind'] == 'river crossing':
+            k = CELL // 8
+            busy = fine.reshape(len(fine) // k, k, -1, k).any((1, 3))
+            waters[m['slug']] = water(grids[m['slug']][0], os.path.join(d, 'structs.ini'), busy)
         if m['kind'] == 'castle assault':
             rings[m['slug']] = castle(os.path.join(d, 'structs.ini'))
         elif m['kind'].endswith('camp attack'):
             camps[m['slug']] = tents(os.path.join(d, 'structs.ini'), m['size'], passes)
     json.dump(cells, open(out('data/battle_pass.json'), 'w'), separators=(',', ':'))
+    json.dump(waters, open(out('data/battle_water.json'), 'w'), separators=(',', ':'))
     json.dump(rings, open(out('data/battle_castles.json'), 'w'), separators=(',', ':'))
     json.dump(camps, open(out('data/battle_tents.json'), 'w'), separators=(',', ':'))
     print('палатки:', {k: len(v) for k, v in camps.items()})
