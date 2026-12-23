@@ -1,7 +1,7 @@
 // Smoke ИИ королевств (Q21) в headless Chromium → кадры docs/smoke/q21/: старт кампании, ускорение ×10
 // (Numpad*), ожидание строк «ИИ: минута N, …» (флаг «AI tick» — src/game/ai.rs) с постройками, наймом,
 // армиями ИИ и войнами; кадры стратегической карты с армиями ИИ, политкарты «Дип. отношения» (Num9:
-// значки войн/договоров ИИ) и слухов (Shift+F7: войны и взятые города ИИ).
+// значки войн/договоров ИИ) и бегущих строк (войны и взятые города ИИ).
 // Запуск как у web/smoke.cjs (PWCORE, CHROME, URL; SMOKE_LOGS=1 — вся консоль; AI_MIN — сколько игровых
 // минут ждать, по умолчанию 6):
 //
@@ -35,8 +35,7 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
 
   const off = { x: 128, y: 66 };
   const at = (x, y) => [off.x + x, off.y + y];
-  const shot = (name) =>
-    page.screenshot({ path: `${out}/${name}.png`, clip: { x: off.x, y: off.y, width: 1024, height: 768 } });
+  const shot = (name) => page.screenshot({ path: `${out}/${name}.png` });
   const click = async (x, y, wait = 700) => {
     await page.mouse.click(...at(x, y));
     await page.waitForTimeout(wait);
@@ -70,15 +69,8 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await hover(1000, 400, 300);
   await shot('02_ai_armies_strategic');
 
-  // Shift+F7 — слухи: войны ИИ, мир, взятые города
-  await page.keyboard.down('Shift');
-  await page.waitForTimeout(150);
-  await page.keyboard.press('F7', { delay: 100 });
-  await page.waitForTimeout(150);
-  await page.keyboard.up('Shift');
-  await page.waitForTimeout(900);
+  // бегущие строки слева внизу: войны ИИ, мир, взятые города (окна слухов нет — Esc открыл бы меню игры)
   await shot('03_rumors_ai_wars');
-  await key('Escape', 500);
 
   // Num9 — политкарта «Дип. отношения»: значки войн/договоров ИИ; отдалить
   await key('Numpad9', 1500);
