@@ -21,7 +21,18 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
   const logs = [];
-  page.on('console', (m) => logs.push(m.type() + ': ' + m.text()));
+  // журнал на диск по мере прибытия: при падении сценария до SMOKE_LOGS-дампа он всё равно останется
+  if (process.env.SMOKE_LOGS) {
+    const fs = require('fs');
+    fs.mkdirSync(out, { recursive: true });
+    const dump = () => fs.writeFileSync(`${out}/console.log`, logs.join('\n'));
+    page.on('console', (m) => {
+      logs.push(m.type() + ': ' + m.text());
+      dump();
+    });
+  } else {
+    page.on('console', (m) => logs.push(m.type() + ': ' + m.text()));
+  }
   page.on('pageerror', (e) => logs.push('pageerror: ' + e.message));
   await page.goto(process.env.URL || 'http://127.0.0.1:8117/', { waitUntil: 'load' });
   await page.evaluate(() => localStorage.clear());
