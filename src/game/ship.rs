@@ -110,7 +110,7 @@ pub fn debug_sea_battle(
 
 /// Своя армия — на ближайший рейд; король ближайшего чужого берега не ближе 600 px от неё — на свой рейд и в
 /// поход на нас.
-fn set_sail(
+pub(super) fn set_sail(
     w: &mut SimWorld,
     t: &SimTables,
     kt: &KnightTables,

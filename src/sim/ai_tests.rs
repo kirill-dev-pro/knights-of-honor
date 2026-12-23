@@ -609,7 +609,7 @@ fn passive_player() {
 #[test]
 #[ignore]
 fn world_pace() {
-    for seed in 1..=4 {
+    for seed in 1..=20 {
         let mut w = live(Period::High, seed, Difficulty::Normal);
         w.player = w.kingdoms.iter().position(|k| k.key == "England");
         let owners = |w: &SimWorld| w.provinces.iter().map(|p| p.owner).collect::<Vec<_>>();

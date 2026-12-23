@@ -42,6 +42,25 @@ impl SimWorld {
         trips.extend(to.map(|p| (id, p)));
     }
 
+    /// Дать армии миссию и отправить её к цели сразу, не дожидаясь жребия маршала (отладка Q32).
+    pub fn ai_send(
+        &mut self,
+        t: &SimTables,
+        k: usize,
+        id: ArmyId,
+        m: Mission,
+    ) -> Result<(), ArmyError> {
+        let to = match m {
+            Mission::Invade { target: p, .. } | Mission::Defend(p) | Mission::Rebels(p) => p,
+            Mission::Recruit | Mission::Recall => return Err(ArmyError::NothingToDo),
+        };
+        if self.ai.kingdoms.len() <= k {
+            return Err(ArmyError::NoArmy);
+        }
+        self.ai.set_mission(k, id, m);
+        self.ai_go(t, k, id, to)
+    }
+
     /// Следующая часть дороги в `dest` (`x:706b20`): поход по суше, посадка и плавание или высадка.
     pub(super) fn ai_go(
         &mut self,
