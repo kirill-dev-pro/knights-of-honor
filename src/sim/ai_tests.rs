@@ -444,13 +444,17 @@ fn marshal_choice_depends_on_army_and_order_only() {
             let Some(k) = a.owner.filter(|&k| w.is_ai(k)) else {
                 continue;
             };
-            let pick = |seed| {
-                let mut rng = super::rng::SimRng::stream(seed, super::rng::Stream::Ai, 0);
-                w.ai_marshal_choice(t, &d, k, a.id, now, &mut rng)
-            };
-            let first = pick(0);
+            let rng = |seed| super::rng::SimRng::stream(seed, super::rng::Stream::Ai, 0);
+            let pick = |seed| w.ai_marshal_choice(t, &d, k, a.id, now, &mut rng(seed));
+            // сам список вариантов бросок меняет (лагерь на ходу — через раз): сравниваем при равных
+            let opts = |seed| w.ai_marshal_options(t, &d, k, a.id, now, &mut rng(seed));
+            let (first, same) = (pick(0), opts(0));
             chosen += first.is_some() as usize;
-            assert!((1..5).all(|s| pick(s) == first), "армия {}", a.id);
+            assert!(
+                (1..5).all(|s| pick(s) == first || opts(s) != same),
+                "армия {}",
+                a.id
+            );
         }
     }
     assert!(chosen > 5, "{chosen}");

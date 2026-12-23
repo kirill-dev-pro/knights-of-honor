@@ -3,10 +3,11 @@
 //! вылазки, ИИ осады (Q21, мятежники Q18), взятие города и «взятие власти», сохранение.
 
 use super::ai_military::MarshalAct;
-use super::army::{ArmyId, ArmyState, BattleId, BattleKind, RebelTag, Side, Squad};
+use super::army::{ArmyId, ArmyState, BattleId, BattleKind, MPX, RebelTag, Side, Squad};
 use super::army_tests::{add_squads, war_line};
 use super::army_world::ArmyError;
 use super::battle::{FState, Src};
+use super::diplomacy::Pact;
 use super::rng::{SimRng, Stream};
 use super::save::SaveGame;
 use super::siege::{
@@ -14,7 +15,7 @@ use super::siege::{
     squad_attrition, steps_to_hunger,
 };
 use super::tables::SimTables;
-use super::tests::t;
+use super::tests::{kingdom, t};
 use super::world::{SimEvent, SimWorld};
 use crate::data::politmap::ProvinceId;
 
@@ -848,4 +849,131 @@ fn towers_are_rare_in_the_start_world() {
         // Рим: надвратные 500 + угловые 700 + баллистные 1000
         assert_eq!(w.fortification(t, 78).attrition, 2200);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// выручка осаждённых (Q36, exe: приказ 0x34, `x:57ee70`)
+// ---------------------------------------------------------------------------------------------
+
+/// Осада Парижа и свободная армия Франции в `dx` px от него.
+fn relief_setup(dx: i64) -> (SimWorld, usize, usize, BattleId, ArmyId, ArmyId) {
+    let t = t();
+    let (mut w, k, fr, _, paris, a, b) = war_line();
+    w.combat.rules.live = true;
+    w.provinces[paris as usize - 1]
+        .town
+        .complete(t, t.b("palisade"));
+    w.armies.garrisons[paris as usize - 1].squads = vec![Squad::full(&t.army, t.army.u("militia"))];
+    add_squads(&mut w, a, &["swordsman"; 4]);
+    add_squads(&mut w, b, &["swordsman"; 4]);
+    let bid = w
+        .request_battle(t, BattleKind::Siege, paris, vec![a], vec![])
+        .unwrap();
+    let pos = w.armies.battles[&bid].pos;
+    let x = w.armies.armies.get_mut(&b).unwrap();
+    (x.province, x.pos, x.state) = (paris, [pos[0] + dx * MPX, pos[1]], ArmyState::Idle);
+    x.in_town = false;
+    (w, k, fr, bid, a, b)
+}
+
+#[test]
+fn relief_turns_the_siege_into_a_battle_with_the_garrison() {
+    let t = t();
+    let (mut w, _, fr, bid, a, b) = relief_setup(600);
+    // приказ маршала и игрока — один и тот же поход к бою
+    assert_eq!(w.reinforcements_for(bid, fr), vec![b]);
+    w.battle_reinforce(t, bid, b).unwrap();
+    assert_eq!(w.combat.joining, vec![(b, bid, Side::Defender)]);
+    assert_eq!(w.order_code(w.armies.get(b).unwrap()), 0x34);
+    run(&mut w, t, 1000);
+    assert_eq!(w.armies.battles[&bid].kind, BattleKind::Siege, "ещё в пути");
+    for _ in 0..600 {
+        if w.siege_sally(bid) {
+            break;
+        }
+        w.advance(t, 100);
+    }
+    let bt = &w.armies.battles[&bid];
+    assert_eq!(
+        (bt.kind, bt.attackers.as_slice(), bt.defenders.as_slice()),
+        (BattleKind::TownAssault, &[a][..], &[b][..])
+    );
+    assert!(w.siege_sally(bid), "бой у стен, а не за ними");
+    w.advance(t, 100);
+    let f = &w.combat.fights[&bid];
+    assert!(f.army(b).is_some());
+    assert!(
+        f.fighters.iter().any(|x| matches!(x.src, Src::Garrison(..))),
+        "гарнизон дерётся вместе с выручкой"
+    );
+}
+
+#[test]
+fn help_to_the_besiegers_keeps_the_siege() {
+    let t = t();
+    let (mut w, k, _, bid, a, b) = relief_setup(600);
+    // та же армия, но английская: осада остаётся осадой
+    let marshal = w.armies.get(a).unwrap().marshal;
+    let m = w.armies.armies.get_mut(&b).unwrap();
+    (m.owner, m.marshal) = (Some(k), marshal);
+    w.battle_reinforce(t, bid, b).unwrap();
+    assert_eq!(w.order_code(w.armies.get(b).unwrap()), 0x2f);
+    for _ in 0..600 {
+        if w.armies.battles[&bid].attackers.len() == 2 {
+            break;
+        }
+        w.advance(t, 100);
+    }
+    let bt = &w.armies.battles[&bid];
+    assert_eq!((bt.kind, bt.attackers.len()), (BattleKind::Siege, 2));
+}
+
+/// Маршал ИИ помогает только в войне своей державы: союзник, которого в бою нет, не придёт (`x:704fd0`).
+#[test]
+fn marshals_help_only_where_their_realm_is_involved() {
+    let t = t();
+    let (mut w, k, fr, bid, _, b) = relief_setup(300);
+    let d = w.ai_difficulty(t).clone();
+    let joins = |w: &SimWorld, k: usize| {
+        let mut rng = SimRng::stream(1, Stream::Ai, 0);
+        (w.ai_marshal_options(t, &d, k, b, 0, &mut rng).iter())
+            .any(|x| matches!(x.1, MarshalAct::Reinforce(..)))
+    };
+    assert!(joins(&w, fr));
+    let sc = kingdom(&w, "Scotland");
+    w.declare_war(t, sc, k);
+    w.diplomacy
+        .relations
+        .set_pact(sc, fr, Some(Pact::Alliance));
+    w.armies.armies.get_mut(&b).unwrap().owner = Some(sc);
+    assert_eq!(w.side_to_help(bid, b), Some(Side::Defender));
+    assert!(!joins(&w, sc));
+}
+
+/// Грабителям, которым никто не мешает, помощь не идёт, а хозяину земли — идёт с весом `join_plunder_weight`.
+#[test]
+fn marshals_come_to_stop_a_raid_not_to_join_it() {
+    let t = t();
+    let (mut w, k, fr, bid, a, b) = relief_setup(300);
+    let paris = w.armies.battles[&bid].province;
+    w.armies.battles.clear();
+    w.armies.armies.get_mut(&a).unwrap().state = ArmyState::Idle;
+    let bid = w
+        .request_battle(t, BattleKind::Plunder, paris, vec![a], vec![])
+        .unwrap();
+    let d = w.ai_difficulty(t).clone();
+    let help = |w: &SimWorld, k: usize| {
+        let mut rng = SimRng::stream(1, Stream::Ai, 0);
+        (w.ai_marshal_options(t, &d, k, b, 0, &mut rng).into_iter())
+            .find(|x| matches!(x.1, MarshalAct::Reinforce(..)))
+    };
+    assert_eq!(
+        help(&w, fr),
+        Some((
+            d.join_plunder_weight,
+            MarshalAct::Reinforce(bid, Side::Defender)
+        ))
+    );
+    w.armies.armies.get_mut(&b).unwrap().owner = Some(k);
+    assert_eq!(help(&w, k), None);
 }

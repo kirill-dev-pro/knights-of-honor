@@ -306,7 +306,7 @@ impl SimWorld {
         let b = self.armies.battles.get(&bid).ok_or(ArmyError::NoBattle)?;
         let a = self.armies.get(army).ok_or(ArmyError::NoArmy)?;
         if dist_mpx(a.pos, b.pos) <= self.armies.rules.meet_radius * MPX * 3 {
-            return self.join_battle(bid, army, side);
+            return self.join_battle(t, bid, army, side);
         }
         let to = Target::Point(b.province, b.pos);
         self.march(t, army, to)?;
@@ -315,19 +315,31 @@ impl SimWorld {
         Ok(())
     }
 
-    pub(crate) fn join_battle(&mut self, bid: BattleId, army: ArmyId, side: Side) -> Result<(), ArmyError> {
+    /// Армия вступает в бой. Пришла к защитникам — бой меняется (`x:57ee70`, `x:5754c0`): осада становится
+    /// прорывом (Q36: выручка дерётся вместе с гарнизоном у стен — та же вылазка), грабёж — боем.
+    pub(crate) fn join_battle(
+        &mut self,
+        t: &SimTables,
+        bid: BattleId,
+        army: ArmyId,
+        side: Side,
+    ) -> Result<(), ArmyError> {
         self.reinforce(bid, army, side)?;
         let b = self.armies.battles.get_mut(&bid).unwrap();
         if side == Side::Defender && b.kind == BattleKind::Plunder {
             // защитник подошёл — грабёж больше не кончается сам
             b.ends_ms = None;
         }
+        let siege = b.kind == BattleKind::Siege;
         self.combat.joining.retain(|j| j.0 != army);
+        if side == Side::Defender && siege {
+            self.sally_siege(t, bid)?;
+        }
         Ok(())
     }
 
     /// Армии на подходе: дошли до боя — вступают; свернувшие с дороги больше не подмога.
-    fn combat_joining(&mut self, _t: &SimTables, bid: BattleId) {
+    pub(crate) fn combat_joining(&mut self, t: &SimTables, bid: BattleId) {
         let Some(pos) = self.armies.battles.get(&bid).map(|b| b.pos) else {
             return;
         };
@@ -349,7 +361,7 @@ impl SimWorld {
                 continue;
             }
             if dist_mpx(x.pos, pos) <= near {
-                let _ = self.join_battle(bid, a, side);
+                let _ = self.join_battle(t, bid, a, side);
             } else if !x.is_marching()
                 || !matches!(x.target, Some(Target::Point(_, at)) if at == pos)
             {

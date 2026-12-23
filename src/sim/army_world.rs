@@ -2130,6 +2130,11 @@ impl SimWorld {
                 continue;
             }
             if b.siege.is_some() {
+                // подмога на подходе: к осаждающим — в осаду, к осаждённым — прорыв (Q36)
+                self.combat_joining(t, id);
+                let Some(b) = self.armies.battles.get(&id).filter(|b| b.siege.is_some()) else {
+                    continue;
+                };
                 // осаждающий без еды уходит
                 let att_hungry = b
                     .attackers

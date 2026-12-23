@@ -311,3 +311,29 @@ fn help_on_the_road_arrives_while_the_world_stands() {
     assert_eq!(side_of(&w, id, x), Some(Side::Attacker));
     assert!(w.combat.fights[&id].army(x).is_some());
 }
+
+/// Штурм, который ведёт игрок: ко второй стороне подмога приходит так же, как к нападающим (приказ 0x2f
+/// разрешён обеим), и шаги считаются с десятой секунды (`x:57f610`, Q36).
+#[test]
+fn the_garrison_of_a_stormed_town_gets_help() {
+    let (mut w, _, _, _, paris, a, b) = war_line();
+    w.combat.rules = CombatRules::default();
+    w.diplomacy.ai_paused = false;
+    w.disband_army(b).unwrap();
+    add_squads(&mut w, a, &["swordsman"; 6]);
+    let id = w
+        .request_battle(t(), BattleKind::TownAssault, paris, vec![a], vec![])
+        .unwrap();
+    w.battle_lead(id, LeadChoice::Lead);
+    w.combat.hold = Some(id);
+    w.advance(t(), 100);
+    let fr = kingdom(&w, "France");
+    let x = army_near(&mut w, fr, id, 900);
+    peace(&mut w, id);
+    to_tick(&mut w, id, HELP_GRACE_TICKS - 1);
+    assert!(w.combat.coming.is_empty(), "первые 10 секунд — никого");
+    to_tick(&mut w, id, HELP_GRACE_TICKS + 1);
+    let c = &w.combat.coming;
+    assert_eq!(c.len(), 1);
+    assert_eq!((c[0].army, c[0].side), (x, Side::Defender));
+}

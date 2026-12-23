@@ -1140,13 +1140,19 @@ fn rebuild_panel(
     let by = BATTLE.h - 34;
     if let (Some(side), Some(k)) = (mine, player) {
         let n = w.reinforcements_for(b.id, k).len();
-        let busy = b.kind == BattleKind::Siege;
+        // к осаждённым — приказ 0x34: пришедшая армия прорывает осаду (Q36)
+        let relief = b.kind == BattleKind::Siege && side == Side::Defender;
+        let name = if relief {
+            "Снять осаду"
+        } else {
+            "Подкрепления"
+        };
         p.button(
-            &format!("Подкрепления ({n})"),
+            &format!("{name} ({n})"),
             10,
             by,
             170,
-            n > 0 && !busy,
+            n > 0,
             Act::Reinforce,
         );
         p.button("Отступить", 190, by, 120, true, Act::Retreat);

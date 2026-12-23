@@ -20,8 +20,8 @@ use super::ai::{AiDifficulty, Mission};
 use super::ai_battle::pair_hash;
 use super::ai_eval::army_power;
 use super::army::{
-    ARMY_SQUADS, Army, ArmyId, ArmyState, BattleId, BattleKind, MPX, Order, Side, Squad, Target,
-    UnitId,
+    ARMY_SQUADS, Army, ArmyId, ArmyState, Battle, BattleId, BattleKind, MPX, Order, Side, Squad,
+    Target, UnitId,
 };
 use super::army_map::{REL_LAND, REL_LAND2, REL_SEA, REL_SEA_FAR, REL_SEA2, dist_mpx};
 use super::army_world::RecruitInto;
@@ -466,6 +466,10 @@ impl SimWorld {
             {
                 continue;
             }
+            // в чужую войну маршал не ходит: держава уже в бою или бой на её земле (`x:704fd0`, Q36)
+            if !self.involved(b, k) {
+                continue;
+            }
             // своим, пока на стороне меньше двух армий (`x:573c70`, `x:574ec0`, Q34)
             let Some(side) = self
                 .side_to_help(b.id, id)
@@ -473,6 +477,11 @@ impl SimWorld {
             else {
                 continue;
             };
+            // грабёж, которому никто не мешает: грабителям помощь не нужна (`x:704fd0`)
+            let raid = b.kind == BattleKind::Plunder && b.ends_ms.is_some();
+            if raid && side == Side::Attacker {
+                continue;
+            }
             // от кого недавно ушли, против тех не помогаем (`x:704fd0`, Q32)
             let foes = match side {
                 Side::Attacker => &b.defenders,
@@ -502,7 +511,7 @@ impl SimWorld {
                 std::mem::swap(&mut att, &mut def);
             }
             let est = (att - def) * 100 / (att + def).max(1);
-            let mut w = if b.kind == BattleKind::Plunder && side == Side::Attacker {
+            let mut w = if raid {
                 if low {
                     d.join_plunder_weight_hungry
                 } else {
@@ -702,15 +711,30 @@ impl SimWorld {
         opts
     }
 
+    /// Держава участвует в бою: её сторона, её армия в строю или бой на её земле (`x:574a00`, биты 1, 2, 4).
+    fn involved(&self, b: &Battle, k: usize) -> bool {
+        b.attacker_kingdom == Some(k)
+            || b.defender_kingdom == Some(k)
+            || self.province(b.province).and_then(|p| p.owner) == Some(k)
+            || (b.attackers.iter().chain(&b.defenders))
+                .any(|x| self.armies.get(*x).is_some_and(|x| x.owner == Some(k)))
+    }
+
     /// Код нынешнего приказа (`+0xcc`, ставит `x:5699c0`, разбирает `x:56af00`): 1 — поход, 2 — на армию,
-    /// 0x1c — в город, 0x21 — грабёж, 0x2e — осада, 0x33 — штурм, 0x36 — посадка; стоит или в лагере — 0.
-    fn order_code(&self, a: &Army) -> u32 {
+    /// 0x1c — в город, 0x21 — грабёж, 0x2e — осада, 0x2f — на подмогу, 0x33 — штурм, 0x34 — на выручку
+    /// осаждённым, 0x36 — посадка; стоит или в лагере — 0.
+    pub(crate) fn order_code(&self, a: &Army) -> u32 {
         if !a.is_marching() {
             return 0;
         }
-        // идущий на подмогу — приказ 0x2f, а не обычный поход
-        if self.combat.joining.iter().any(|x| x.0 == a.id) {
-            return 0x2f;
+        // идущий на подмогу — приказ 0x2f, а не обычный поход; к осаждённым — 0x34 (`x:708a90`, Q36)
+        if let Some(j) = self.combat.joining.iter().find(|x| x.0 == a.id) {
+            let siege = (self.armies.battles.get(&j.1)).is_some_and(|b| b.kind == BattleKind::Siege);
+            return if siege && j.2 == Side::Defender {
+                0x34
+            } else {
+                0x2f
+            };
         }
         match a.target {
             Some(Target::Province(p)) if self.province(p).and_then(|x| x.owner) == a.owner => 0x1c,

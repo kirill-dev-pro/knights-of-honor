@@ -19,7 +19,7 @@
 //! Армия по карте не идёт — мир стоит: она появляется на поле через столько, сколько шла бы (`x:56af00`,
 //! состояние 9; `x:55fac0`).
 
-use super::army::{ARMY_STEP_MS, Army, ArmyId, ArmyState, BattleId, BattleKind, MPX, Side, Target};
+use super::army::{ARMY_STEP_MS, Army, ArmyId, ArmyState, BattleId, MPX, Side, Target};
 use super::army_map::dist_mpx;
 use super::battle::{Coming, LeadChoice, side_index};
 use super::rng::{SimRng, Stream};
@@ -33,7 +33,8 @@ pub const HELPERS_MAX: usize = 2;
 /// Шаг боя (по 100 мс), на котором решают помощники игрока, и их вероятность, % (`x:57c280`).
 pub const HELP_PLAYER_TICK: u64 = 200;
 pub const HELP_PLAYER_PCT: i64 = 70;
-/// Бой в поле и у лагеря считает шаги с десятой секунды, грабёж и штурм — сразу (`x:57f610`).
+/// Шаги считаются с десятой секунды (`x:57f610`). Сразу — только у осады и грабежа без защитников (типы 1–3),
+/// а их не ведут: пришёл защитник — и это уже прорыв (5) или бой в зоне (8).
 pub const HELP_GRACE_TICKS: u64 = 100;
 
 impl SimWorld {
@@ -161,7 +162,7 @@ impl SimWorld {
 
     /// Подмога к бою, на который смотрит игрок; зовётся каждый шаг, решает раз в секунду.
     fn hold_help(&mut self, t: &SimTables, bid: BattleId) {
-        self.hold_arrivals(bid);
+        self.hold_arrivals(t, bid);
         if self.diplomacy.ai_paused || self.combat.sealed.contains(&bid) {
             return;
         }
@@ -176,15 +177,11 @@ impl SimWorld {
             Some(rt) => rt.tick,
             None => f.round as u64 * self.combat.rules.round_ms / ARMY_STEP_MS,
         };
-        let grace = match b.kind {
-            BattleKind::TownAssault | BattleKind::Plunder => 0,
-            _ => HELP_GRACE_TICKS,
-        };
-        if !tick.is_multiple_of(10) || tick < grace {
+        if !tick.is_multiple_of(10) || tick < HELP_GRACE_TICKS {
             return;
         }
-        let tick = tick - grace;
-        let (pos, province, kind) = (b.pos, b.province, b.kind);
+        let tick = tick - HELP_GRACE_TICKS;
+        let (pos, province) = (b.pos, b.province);
         let kingdoms = [b.attacker_kingdom, b.defender_kingdom];
         let r = HELP_RADIUS * MPX;
         let near: Vec<ArmyId> = (self.armies.armies.values())
@@ -196,10 +193,6 @@ impl SimWorld {
             let Some(side) = self.side_to_help(bid, id) else {
                 continue;
             };
-            // в осаждённый город снаружи не войти
-            if kind == BattleKind::TownAssault && side == Side::Defender {
-                continue;
-            }
             let of_ai = kingdoms[side_index(side)].is_some_and(|k| self.is_ai(k));
             if !self.room_to_help(bid, side) || !of_ai && tick != HELP_PLAYER_TICK {
                 continue;
@@ -253,7 +246,7 @@ impl SimWorld {
     }
 
     /// Дошедшие вступают в бой.
-    fn hold_arrivals(&mut self, bid: BattleId) {
+    fn hold_arrivals(&mut self, t: &SimTables, bid: BattleId) {
         let Some(b) = self.armies.battles.get(&bid) else {
             return;
         };
@@ -266,7 +259,7 @@ impl SimWorld {
             .coming
             .retain(|c| c.battle != bid || c.at_ms > now);
         for c in due {
-            if self.join_battle(bid, c.army, c.side).is_ok()
+            if self.join_battle(t, bid, c.army, c.side).is_ok()
                 && let Some(a) = self.armies.armies.get_mut(&c.army)
             {
                 (a.pos, a.province) = (pos, province);
