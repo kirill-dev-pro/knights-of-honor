@@ -2,6 +2,7 @@
 //   ship    Alt+Shift+/ — король-«Адмирал» на берегу: в походном строю кнопка корабля погашена, из лагеря (Num9)
 //           корабль строится сразу (Num3), армия на воде рядом;
 //   relief  Alt+Shift+, — столица в осаде, наша армия поодаль: «Снять осаду» — доходит, и осада становится боем;
+//   sally   та же осада: «Вылазка» десятью людьми против 220 — проиграна, и город взят (exe x:57b2f0);
 //   leave   Alt+Shift+. — бой в поле: «Отступить» — армия стоит до закрытия боя (около секунды), потом уходит.
 //
 //   python3 web/serve.py 8135 web/dist &
@@ -101,6 +102,15 @@ async function run(scenario) {
       await waitAny(['в бою, TownAssault'], s, 120);
       await page.waitForTimeout(1200);
       await shot('relief_03_battle');
+    } else if (scenario === 'sally') {
+      const s = await scene('Comma');
+      await page.waitForTimeout(1500);
+      await click(584, 384, 700);
+      await shot('sally_01_battle');
+      await waitAny(['взят: вылазка разбита'], s, 120);
+      console.log('  ' + logs.slice(s).find((l) => l.includes('вылазка разбита')).replace(/^.*осада Q17: /, ''));
+      await page.waitForTimeout(1200);
+      await shot('sally_02_town_lost');
     } else {
       const s = await scene('Period');
       await page.waitForTimeout(2500);
@@ -124,7 +134,7 @@ async function run(scenario) {
 }
 
 (async () => {
-  for (const s of only ? [only] : ['ship', 'relief', 'leave']) await run(s);
+  for (const s of only ? [only] : ['ship', 'relief', 'sally', 'leave']) await run(s);
   console.log('ok');
 })().catch((e) => {
   console.error(e.message);
