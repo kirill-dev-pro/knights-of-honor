@@ -556,6 +556,15 @@ pub struct RtSquad {
     /// Обход к флангу врага: сперва эти точки (`x:694bb0`).
     #[serde(default)]
     pub detour: Vec<P>,
+    /// Путь ИИ к врагу в обход чужой силы ([`RtBattle::wary_path`]): точки до следующего пересчёта.
+    #[serde(default)]
+    pub legs: Vec<P>,
+    /// Раньше этого путь заново не ищут.
+    #[serde(default)]
+    pub legs_ms: u64,
+    /// Где стоял враг, когда путь искали.
+    #[serde(default)]
+    pub legs_to: P,
     /// Своя палатка в лагере (место входа).
     #[serde(default)]
     pub tent: Option<P>,
@@ -1068,6 +1077,9 @@ impl RtBattle {
             home: n.pos,
             home_face: n.face,
             detour: Vec::new(),
+            legs: Vec::new(),
+            legs_ms: 0,
+            legs_to: P::default(),
             tent: None,
             camped: false,
             home_up: false,
@@ -1368,6 +1380,7 @@ impl RtBattle {
         };
         s.enemy = None;
         s.detour.clear();
+        s.legs.clear();
         s.charge = 0;
         (s.home, s.home_up) = (to, up);
         s.home_face = face;
@@ -1401,6 +1414,7 @@ impl RtBattle {
         s.next_think = 0;
         if !same {
             s.detour.clear();
+            s.legs.clear();
         }
         s.gait = match (run, ranged) {
             _ if s.stamina <= 0 => GAIT_WALK,
@@ -1429,6 +1443,7 @@ impl RtBattle {
         s.status = Status::Idle;
         s.enemy = None;
         s.detour.clear();
+        s.legs.clear();
         s.gait = GAIT_WALK;
         (s.home, s.home_up) = s.spot();
         s.home_face = s.face;
@@ -1457,6 +1472,7 @@ impl RtBattle {
         s.gait = GAIT_WALK;
         s.enemy = None;
         s.detour.clear();
+        s.legs.clear();
         s.charge = 0;
         s.next_think = 0;
         true
@@ -1589,6 +1605,7 @@ impl RtBattle {
         s.order = Order::None;
         s.enemy = None;
         s.detour.clear();
+        s.legs.clear();
         s.gait = GAIT_RETREAT;
         self.note(i, RtNote::Flee);
     }
@@ -2168,6 +2185,7 @@ impl RtBattle {
         s.order = Order::None;
         s.enemy = None;
         s.detour.clear();
+        s.legs.clear();
         s.charge = 0;
         self.note(i, RtNote::Retreat);
         self.broadcast(
@@ -2412,11 +2430,19 @@ impl RtBattle {
         };
         if contact {
             self.squads[i].detour.clear();
+            self.squads[i].legs.clear();
         }
         if let Some(&p) = self.squads[i].detour.first() {
             self.squads[i].status = Status::Engaging;
             if self.advance(bt, i, (p, false), now, false) {
                 self.squads[i].detour.remove(0);
+            }
+            return;
+        }
+        if !contact && let Some(p) = self.leg(bt, i, e, now) {
+            self.squads[i].status = Status::Engaging;
+            if self.advance(bt, i, (p, false), now, false) {
+                self.squads[i].legs.remove(0);
             }
             return;
         }

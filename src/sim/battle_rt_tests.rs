@@ -501,6 +501,22 @@ fn ai_does_not_target_through_the_enemy_line() {
     assert_eq!(rt.squads[a].order, Order::Attack { squad: line as u16 });
 }
 
+/// Путь ИИ обходит чужую силу (`x:622f50`, `693b40`). Запись `field-idle-2`: тамплиеры идут на маршала игрока за его
+/// строем — вниз вдоль x = 7548 (середина блока 256 px): y = 6384, 6688, 6984 на 10-й, 20-й и 30-й секунде.
+#[test]
+fn ai_path_goes_round_the_enemy_force() {
+    let json = include_str!("../../docs/calibration/battle-rt/field-idle-2.json");
+    let mut rt = vm_setup(json, false, "");
+    let templar = t().army.u("templar");
+    let i = rt.squads.iter().position(|s| s.unit == templar).unwrap();
+    for y in [6384, 6688, 6984] {
+        run(&mut rt, 100, |_| false);
+        let p = rt.squads[i].pos;
+        assert_eq!(p.x / PX, 7548);
+        assert!((p.y / PX - y).abs() < 40, "{} вместо {y}", p.y / PX);
+    }
+}
+
 /// Свои отряды, идущие на одного врага, не запирают друг друга (затор до правки `collide`).
 #[test]
 fn converging_friends_do_not_jam() {
@@ -1515,7 +1531,7 @@ fn vm_battle(
             && seed == 1
             && k % 100 == 0
         {
-            for &n in tr {
+            for &n in tr.iter().filter(|&&n| n < rt.squads.len()) {
                 let of = |i: usize| rt.squads.len() - 1 - i;
                 let i = of(n);
                 let s = &rt.squads[i];

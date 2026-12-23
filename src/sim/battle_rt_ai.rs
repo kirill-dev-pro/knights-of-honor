@@ -86,6 +86,10 @@ const DANGER: i64 = 500 * PX;
 const SALLY: i64 = 24;
 /// Как близко к лестничникам собирается пехота.
 const GATHER: i64 = 300 * PX;
+/// Блок грубой сетки путей и сетки сил, px (`x:641fa0`, `572290`).
+const BLOCK: i64 = 256;
+/// За сколько блоков сила отряда сходит на нет (`x:867b08`).
+const FORCE_FADE: i64 = 6;
 
 impl RtBattle {
     pub(super) fn ai(&mut self, env: &RtEnv, now: u64) {
@@ -598,7 +602,12 @@ impl RtBattle {
     fn road(&self, i: usize, j: usize) -> i64 {
         let s = &self.squads[i];
         let (mut at, mut l) = (s.pos, 0);
-        for &p in &s.detour {
+        let way = if s.detour.is_empty() {
+            &s.legs
+        } else {
+            &s.detour
+        };
+        for &p in way {
             l += at.dist(p);
             at = p;
         }
@@ -638,7 +647,8 @@ impl RtBattle {
     fn ai_attack(&mut self, env: &RtEnv, i: usize, j: usize, now: u64) {
         let bt = env.bt;
         let u = bt.rt(self.squads[i].unit);
-        let gap = match self.squads[i].detour.is_empty() {
+        let s = &self.squads[i];
+        let gap = match s.detour.is_empty() && s.legs.is_empty() {
             true => self.gap(i, j),
             false => self.road(i, j),
         };
@@ -664,6 +674,155 @@ impl RtBattle {
         if !charge && self.squads[i].gait != GAIT_CHARGE && self.squads[i].detour.is_empty() {
             self.squads[i].detour = self.flank(bt, i, j, now);
         }
+    }
+
+    /// Очередная точка пути отряда `i` к врагу `e`; пути нет — ищет новый. `None` — идти прямо.
+    pub(super) fn leg(&mut self, bt: &BattleTables, i: usize, e: usize, now: u64) -> Option<P> {
+        let (s, to) = (&self.squads[i], self.squads[e].pos);
+        // враг ушёл с места — путь к старому не годится
+        let stale = s.legs.is_empty() || s.legs_to.dist(to) > 100 * PX;
+        if stale && now >= s.legs_ms {
+            let legs = self.wary_path(bt, i, e);
+            let s = &mut self.squads[i];
+            (s.legs, s.legs_ms, s.legs_to) = (legs, now + 1000, to);
+        }
+        let s = &mut self.squads[i];
+        // шаг в сторону мимо своих мог провести мимо точки
+        while let [p, q, ..] = s.legs[..]
+            && s.pos.dist(q) < p.dist(q)
+        {
+            s.legs.remove(0);
+        }
+        s.legs.first().copied()
+    }
+
+    /// Сила врагов стороны `side` в блоке (`x:6a8fa0`, `6a8f00`): у каждого целиком в пределах его дальности, дальше
+    /// убывает с квадратом расстояния до [`FORCE_FADE`] блоков.
+    fn threat(foes: &[(i64, i64, i64, i64)], x: i64, y: i64) -> i64 {
+        let fade = FORCE_FADE * FORCE_FADE;
+        let part = |&(fx, fy, reach, force): &(i64, i64, i64, i64)| {
+            let d = (fx - x).pow(2) + (fy - y).pow(2);
+            let share = match d {
+                _ if d == 0 || d <= reach => 100,
+                _ if d < fade => (reach - d) * 100 / (fade - reach) + 100,
+                _ => 0,
+            };
+            share * force / 100
+        };
+        foes.iter().map(part).sum::<i64>().min(1000)
+    }
+
+    /// Путь отряда ИИ к врагу (`x:693b40` → `6250c0`): от 512 до 3000 px — по серединам блоков в 256 px, где шаг в
+    /// блок с чужой силой не меньше нынешней стоит в сила / 250 раз дороже (`x:622f50`): отряды обходят строй
+    /// врага и заходят с открытой стороны. Дальше 1500 px путь ищут лишь на 1000 px вперёд, потом заново.
+    /// Дальше 3000 px силы не смотрят. Оригинал ищет так же и в городе, и через реку; у нас там — прямо.
+    pub(super) fn wary_path(&self, bt: &BattleTables, i: usize, e: usize) -> Vec<P> {
+        let (s, t) = (&self.squads[i], &self.squads[e]);
+        let d = s.pos.dist(t.pos) / PX;
+        let dry = !self.in_water(s.pos) && !self.in_water(t.pos);
+        if s.player || s.up || t.up || self.wall.is_some() || !dry || !(513..=3000).contains(&d) {
+            return vec![];
+        }
+        let reach = if d > 1499 { d - 1000 } else { 0 };
+        let block = |p: P| (p.x / PX / BLOCK, p.y / PX / BLOCK);
+        let foes: Vec<_> = self
+            .squads
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.side != s.side && o.targetable())
+            .map(|(k, o)| {
+                let (x, y) = block(o.pos);
+                let r = match bt.rt(o.unit).max_range {
+                    0 => 0,
+                    r => r / BLOCK + 1,
+                };
+                (x, y, r * r, self.force(bt, k))
+            })
+            .collect();
+        let (w, h) = (self.size.x / PX / BLOCK + 1, self.size.y / PX / BLOCK + 1);
+        let mid = |x: i64, y: i64| P::px(x * BLOCK + 124, y * BLOCK + 124);
+        // середина блока или ближайшее к ней свободное место в нём
+        let who = self.pass_of(bt, i);
+        let zone = self.ground().map_or(0, |n| n.zone((s.pos, false), who));
+        let spot = |x: i64, y: i64| -> Option<P> {
+            let p = mid(x, y);
+            if self.clamp(p) != p {
+                return None;
+            }
+            match self.ground() {
+                None => Some(p),
+                Some(n) => n
+                    .near((p, false), who, zone, None)
+                    .filter(|&q| block(q) == (x, y) && !self.in_water(q)),
+            }
+        };
+        let id = |x: i64, y: i64| (y * w + x) as usize;
+        let (from, goal) = (block(s.pos), block(t.pos));
+        let left = |x: i64, y: i64| mid(x, y).dist(t.pos) / PX;
+        let mut cost = vec![i64::MAX; (w * h) as usize];
+        let mut back = vec![(0, 0); (w * h) as usize];
+        let mut heap = std::collections::BinaryHeap::new();
+        cost[id(from.0, from.1)] = 0;
+        heap.push(std::cmp::Reverse((left(from.0, from.1) / 8, 0, from)));
+        let mut end = None;
+        while let Some(std::cmp::Reverse((_, g, (x, y)))) = heap.pop() {
+            if (x, y) == goal || reach > 0 && (x, y) != from && left(x, y) <= reach {
+                end = Some((x, y));
+                break;
+            }
+            if g > cost[id(x, y)] {
+                continue;
+            }
+            let here = Self::threat(&foes, x, y);
+            for (dx, dy) in [
+                (1, -1),
+                (0, -1),
+                (-1, -1),
+                (-1, 0),
+                (-1, 1),
+                (0, 1),
+                (1, 1),
+                (1, 0),
+            ] {
+                let (a, b) = (x + dx, y + dy);
+                if a < 0 || b < 0 || a >= w || b >= h {
+                    continue;
+                }
+                if (a, b) != goal && spot(a, b).is_none() {
+                    continue;
+                }
+                let mut c = if dx * dy != 0 { 45 } else { 32 };
+                let there = Self::threat(&foes, a, b);
+                if there > 0 && there >= here {
+                    c = c * there / 250;
+                }
+                if g + c < cost[id(a, b)] {
+                    cost[id(a, b)] = g + c;
+                    back[id(a, b)] = (x, y);
+                    heap.push(std::cmp::Reverse((g + c + left(a, b) / 8, g + c, (a, b))));
+                }
+            }
+        }
+        let Some(mut at) = end else {
+            return vec![];
+        };
+        let mut way = Vec::new();
+        while at != from {
+            if at != goal {
+                way.extend(spot(at.0, at.1));
+            }
+            at = back[id(at.0, at.1)];
+        }
+        way.reverse();
+        // точки на одной прямой — одна
+        let mut out: Vec<P> = Vec::new();
+        for (k, &p) in way.iter().enumerate() {
+            let straight = k > 0 && way.get(k + 1).is_some_and(|&q| q - p == p - way[k - 1]);
+            if !straight {
+                out.push(p);
+            }
+        }
+        out
     }
 
     /// Силы вокруг отряда в [`BattleTables::nearby_range`] px по сторонам [`quarter`]: врага и своих
