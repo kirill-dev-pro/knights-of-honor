@@ -263,16 +263,21 @@ function session(page, logs, out) {
   await page.waitForTimeout(1200);
   await cursorAt(420, 300, 'deploy');
   await shot('21_battle_deploy');
-  // realtime-бой (Q28): камера к стене — ЛКМ по середине миникарты, все отряды — A; стена проходит посреди окна
+  // realtime-бой (Q28): камера к воротам — место из журнала (поля городов разные, середина миникарты бывает внутри
+  // города, без стены в окне), ЛКМ по миникарте; все отряды — A
+  await waitLog('бой Q28: ворота', s1, 60);
+  const gate = logs.join('\n').match(/бой Q28: ворота (\d+) (\d+) из (\d+)/);
+  const [gx, gy] = [1, 2].map((i) => (gate[i] / gate[3]) * 2 - 1);
+  const [mx, my] = [Math.round(909 + gx * 108), Math.round(703 + gy * 54)];
   await key('Space', 900);
   await waitLog('бой Q16: бой начат', s1, 20);
-  await click(909, 703, 900);
+  await click(mx, my, 900);
   await key('KeyA', 400);
   // пауза (P): курсоры над стеной и врагом снимаются на стоящем поле
   await key('KeyP', 600);
-  await shotCursor('22_battle_gate_assault', ['assault'], [512, 100, 512, 600], 16);
+  await shotCursor('22_battle_gate_assault', ['assault'], [320, 100, 704, 600], 32);
   // враг (защитники за стеной): меч, у стрелка или машины — стрелы
-  const enemy = await shotCursor('23_battle_enemy', ['sword', 'arrows'], [600, 90, 940, 620], 24);
+  const enemy = await shotCursor('23_battle_enemy', ['sword', 'arrows'], [80, 90, 940, 620], 24);
   // один отряд значком (мечники, лучники) — пока над врагом не встанет курсор другого рода
   if (enemy) {
     for (const x of [400, 505, 540, 575, 610]) {
@@ -286,7 +291,7 @@ function session(page, logs, out) {
   }
   // стена: целый участок — лестницы, разрушенный (пролом) — перелезть
   await key('KeyA', 400);
-  await shotCursor('24_battle_wall_ladders', ['ladders'], [512, 84, 512, 630], 12);
+  await shotCursor('24_battle_wall_ladders', ['ladders'], [80, 84, 940, 630], 32);
   // пролом: снять паузу до первого разрушенного участка (×10), снова пауза — над проломом «перелезть»
   const b0 = logs.length;
   await key('KeyP', 300);
@@ -294,9 +299,10 @@ function session(page, logs, out) {
   for (let i = 0; i < 240 && !has('пролом в стене', s1) && !has('бой Q15: исход', b0); i++) await page.waitForTimeout(250);
   await key('NumpadMultiply', 300);
   await key('KeyP', 600);
-  for (const dy of [0, -14, 14, -28, 28]) {
-    await click(909, 703 + dy, 700);
-    if (await shotCursor('24b_battle_breach_climb', ['climb'], [512, 84, 512, 630], 12)) break;
+  // от ворот вдоль стены в обе стороны
+  for (const [dx, dy] of [[0, 0], [4, -5], [4, 5], [10, -8], [10, 8]]) {
+    await click(mx + dx, my + dy, 700);
+    if (await shotCursor('24b_battle_breach_climb', ['climb'], [80, 84, 940, 630], 32)) break;
   }
 
   await page.close();
@@ -372,9 +378,12 @@ function session(page, logs, out) {
   if (bad.length) console.log('ошибки консоли:\n' + bad.join('\n'));
   console.log('курсоры за прогон: ' + seen.join(', '));
   console.log('найдены на карте: ' + JSON.stringify(found));
+  // долг кадров — не «зелёный» прогон: курсор, которого нет, роняет смоук
+  const lost = ['deploy', 'siege', 'assault', 'ladders', 'climb', 'sword', 'arrows', 'plunder'].filter((k) => !seen.includes(k));
   console.log(logs.filter((l) => /Q25: |курсоры:|осада Q17: (осада|штурм)|бой Q16: (свиток|боевой вид|бой начат)/.test(l)).join('\n'));
   console.log('HD: ' + hdScale.join(' | '));
   await browser.close();
+  if (lost.length) throw new Error('курсоры не найдены: ' + lost.join(', '));
 })().catch((e) => {
   console.error(e);
   process.exit(1);

@@ -122,6 +122,13 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await click(370, 700, 600);
   await shot('06_battle_melee');
   // 7. исход: табличка исхода Q15 поверх карты
+  // мы стоим без приказов, и бой изредка не кончается сам: последний отряд врага с моралью 4 без конца подходит и
+  // отходит (Q36, 3 боя из 60) — тогда «Отступить»
+  for (let i = 0; i < 90 * 4 && !has('бой Q15: исход', b0); i++) await page.waitForTimeout(250);
+  if (!has('бой Q15: исход', b0)) {
+    console.log('бой не кончился за 90 с — отступаем');
+    await click(275, 728, 400);
+  }
   await waitLog('бой Q15: исход', b0, 240);
   await key('NumpadMultiply', 200);
   await page.waitForTimeout(900);
