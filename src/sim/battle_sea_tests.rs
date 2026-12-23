@@ -145,7 +145,7 @@ fn set_power(w: &mut SimWorld, id: BattleId, own: i64) {
 fn great_nation_defends_at_sea() {
     let (mut w, _, _, id) = sea_battle(&["swordsman"; 4], &["swordsman"; 4]);
     let bonus = w.ai_difficulty(t()).great_nation_defence_bonus;
-    let guard = |w: &SimWorld, s| w.sea_guard_pct(t(), &w.armies.battles[&id], s);
+    let guard = |w: &SimWorld, s| w.side_guard_pct(t(), &w.armies.battles[&id], s);
     set_power(&mut w, id, 1_000);
     // игрок (нападает) великим не считается, ИИ на первом месте — да
     assert_eq!(w.armies.battles[&id].attacker_kingdom, w.player);

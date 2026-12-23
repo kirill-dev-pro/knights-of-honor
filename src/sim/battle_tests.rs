@@ -9,8 +9,8 @@ use super::army::{
 use super::army_tests::{add_squads, army_events, kt, war_line};
 use super::army_world::ArmyError;
 use super::battle::{
-    Density, FState, FormKind, Formation, LeadChoice, MoraleKind, Note, Src, TimedMod, charge_pct,
-    kill_eff, level_chance,
+    Density, FState, FormKind, Formation, LeadChoice, MoraleKind, Note, ROUT_MS, Src, TimedMod,
+    charge_pct, kill_eff, level_chance,
 };
 use super::save::SaveGame;
 use super::tables::SimTables;
@@ -288,7 +288,9 @@ fn squads_flee_at_four_and_surrender_at_zero() {
     w.combat.fights.insert(id, f);
     w.advance(t, 100);
     let f = &w.combat.fights[&id];
-    assert_eq!(f.fighters[i].state, FState::Fled);
+    assert_eq!(f.fighters[i].state, FState::Fighting, "с поля не ушёл");
+    assert!(f.fighters[i].routed());
+    assert_eq!(f.fighters[i].rout_until, w.armies.time_ms + ROUT_MS);
     assert_eq!(f.fighters[j].state, FState::Surrendered);
     assert!(f.notes.iter().any(|(_, n)| matches!(
         n,
@@ -525,15 +527,19 @@ fn assault_from_starving_siege_breaks_defender_morale() {
         w.advance(t, 100);
         (w, k, paris, id)
     };
-    // −6: голодный гарнизон на 4 — бежит в первом же раунде, город взят
-    let (w, k, paris, id) = run(true);
-    assert!(!w.armies.battles.contains_key(&id));
+    // −6: голодный гарнизон на 4 — дрогнул в первом же раунде и бьётся вполсилы, город взят
+    let (mut w, k, paris, id) = run(true);
+    let f = &w.combat.fights[&id];
+    let garrison = |x: &&super::battle::Fighter| matches!(x.src, Src::Garrison(..));
+    assert!(f.fighters.iter().filter(garrison).all(|x| x.routed()));
+    let secs = run_battle(&mut w, t, id, 300);
+    assert!(secs < 300, "{secs}");
     let r = w.combat.reports.last().unwrap();
     assert_eq!(
         (r.kind, r.winner),
         (BattleKind::TownAssault, Side::Attacker)
     );
-    assert!(r.conquered && r.sides[1].fled > 0);
+    assert!(r.conquered);
     assert_eq!(w.provinces[paris as usize - 1].owner, Some(k));
     // −4: гарнизон на 6 держится
     let (w, _, _, id) = run(false);
@@ -546,7 +552,7 @@ fn assault_from_starving_siege_breaks_defender_morale() {
     assert!(!g.is_empty());
     assert!(
         g.iter()
-            .all(|x| x.state == FState::Fighting && x.morale == 6)
+            .all(|x| x.state == FState::Fighting && !x.routed() && x.morale == 6)
     );
 }
 
@@ -836,7 +842,7 @@ fn stand_ground_holds_when_morale_low() {
         "мораль упала: {}",
         f.fighters[3].morale
     );
-    assert_eq!(f.fighters[3].state, FState::Fled, "отряд бежит");
+    assert!(f.fighters[3].routed(), "отряд бежит");
     // «Стоять насмерть» (G): тот же отряд стоит
     let id2 = field_pair(&mut w, t, cap, a, b, "swordsman", "swordsman");
     w.advance(t, 100);
@@ -852,7 +858,96 @@ fn stand_ground_holds_when_morale_low() {
     );
     w.advance(t, 1000);
     let f = &w.combat.fights[&id2];
-    assert_eq!(f.fighters[3].state, FState::Fighting, "стоит насмерть");
+    assert!(!f.fighters[3].routed(), "стоит насмерть");
+}
+
+/// Бегство по морали временное (`x:69c3e0`, `x:5768e0`, `x:6926f0`, `x:691f00`): бежавший не бьёт, но остаётся
+/// целью и держит сторону в бою; удар врукопашную возвращает его раньше минуты.
+#[test]
+fn rout_is_temporary() {
+    let (mut w, _, _, cap, _, a, b) = war_line();
+    let t = t();
+    let id = field_pair(&mut w, t, cap, a, b, "swordsman", "swordsman");
+    w.advance(t, 100);
+    // гвардию — прочь: бьются отряды 1 и 3
+    let fight = |w: &SimWorld| w.combat.fights[&id].clone();
+    {
+        let f = w.combat.fights.get_mut(&id).unwrap();
+        f.round = 10;
+        f.fighters[0].men = 1;
+        f.fighters[2].men = 1;
+        f.fighters[0].state = FState::Left;
+        f.fighters[2].state = FState::Left;
+        f.fighters[3].rout_until = w.armies.time_ms + ROUT_MS;
+    }
+    let b_ = w.armies.battles[&id].clone();
+    let plan = w.plan_strikes(t, &b_, &fight(&w));
+    assert_eq!(plan.len(), 1, "бьёт один");
+    assert_eq!((plan[0].by, plan[0].at), (1, 3), "бежавший — цель");
+    // стрела бегства не снимает, удар врукопашную — снимает, даже если никого не убил
+    let now = w.armies.time_ms;
+    for (ranged, left) in [(true, ROUT_MS), (false, 0)] {
+        let mut f = fight(&w);
+        let mut s = plan[0];
+        s.ranged = ranged;
+        w.resolve_strikes(t, &b_, &mut f, &[s], 1);
+        assert_eq!(f.fighters[3].rout_until, now + left);
+        assert_eq!(w.plan_strikes(t, &b_, &f).len(), 2 - ranged as usize);
+    }
+    // никто не бьёт — сторона беглецов не разбита, через минуту они снова в строю
+    w.combat.fights.get_mut(&id).unwrap().fighters[1].rout_until = now + 2 * ROUT_MS;
+    w.advance(t, ROUT_MS - 2_000);
+    let f = fight(&w);
+    assert!(f.fighters[3].routed());
+    assert_eq!(f.fighters[3].men, f.fighters[3].men0);
+    w.advance(t, 5_000);
+    let f = fight(&w);
+    assert!(!f.fighters[3].routed());
+    assert!(f.fighters[1].men < f.fighters[1].men0, "снова бьёт");
+}
+
+/// Великая держава ИИ держит удар лучше и в бою карты; игрок в пятёрке места не занимает.
+#[test]
+fn great_nation_defends_in_rounds() {
+    let (mut w, us, foe, cap, _, a, b) = war_line();
+    let t = t();
+    w.player = Some(us);
+    let id = field_pair(&mut w, t, cap, a, b, "swordsman", "swordsman");
+    w.advance(t, 100);
+    let bonus = w.ai_difficulty(t).great_nation_defence_bonus;
+    assert!(bonus > 0);
+    // четверо ИИ и игрок сильнее: противник пятый среди ИИ — ещё великий
+    let n = w.kingdoms.len();
+    let others: Vec<usize> = (0..n).filter(|&k| k != foe && w.is_ai(k)).collect();
+    let rank = |w: &mut SimWorld, stronger: usize| {
+        let r = &mut w.diplomacy.power.ratings;
+        *r = vec![0; n];
+        r[us] = 9_000;
+        r[foe] = 100;
+        for &k in &others[..stronger] {
+            r[k] = 1_000;
+        }
+    };
+    let hit = |w: &SimWorld, by, at| {
+        let s = super::battle_world::Strike {
+            by,
+            at,
+            ranged: false,
+            rank_pct: 100,
+        };
+        w.strike_chance(t, &w.armies.battles[&id], &w.combat.fights[&id], &s, None)
+    };
+    rank(&mut w, 5);
+    let (plain, back) = (hit(&w, 1, 3), hit(&w, 3, 1));
+    rank(&mut w, 4);
+    let (b_, near) = (w.armies.battles[&id].clone(), hit(&w, 1, 3));
+    assert_eq!(w.side_guard_pct(t, &b_, Side::Defender), bonus);
+    assert_eq!(w.side_guard_pct(t, &b_, Side::Attacker), 0, "игрок — нет");
+    assert!(
+        (near * (100 + bonus) / 100 - plain).abs() <= 3,
+        "{near} из {plain}"
+    );
+    assert_eq!(hit(&w, 3, 1), back);
 }
 
 #[test]

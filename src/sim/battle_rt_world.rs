@@ -688,19 +688,9 @@ impl SimWorld {
             _ => 0,
         };
         // бьём по великой державе — слабее: слагаемое её обороны
-        let foe = match x.side {
-            Side::Attacker => b.defender_kingdom,
-            // у бунтовщиков здесь держава, против которой восстали
-            Side::Defender => b.attacker_kingdom.filter(|_| !self.rebels(&b.attackers)),
-        };
-        let guard = foe.map_or(0, |k| self.great_nation_defence_bonus(t, k));
+        let guard = self.side_guard_pct(t, b, other(x.side));
         c.kind_pct = (100 + c.kind_pct) * 100 / (100 + guard) - 100;
         c
-    }
-
-    fn rebels(&self, ids: &[ArmyId]) -> bool {
-        ids.iter()
-            .any(|&id| self.armies.get(id).is_some_and(|a| a.rebel.is_some()))
     }
 
     // -----------------------------------------------------------------------------------------

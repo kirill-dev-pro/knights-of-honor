@@ -16,8 +16,8 @@ use super::army_map::dist_mpx;
 use super::army_world::ArmyError;
 use super::battle::{
     ArmyMod, BattleReport, Density, Edge, FState, Fight, FightArmy, Fighter, FormKind, Formation,
-    LeadChoice, MoraleKind, Note, REPORTS_CAP, SideReport, Src, TimedMod, charge_pct, level_chance,
-    other, side_index,
+    LeadChoice, MoraleKind, Note, REPORTS_CAP, ROUT_MS, SideReport, Src, TimedMod, charge_pct,
+    level_chance, other, side_index,
 };
 use super::battle_sea::SEA_ROUND_MS;
 use super::court::RoyalRole;
@@ -512,6 +512,7 @@ impl SimWorld {
                 joined_round: f.round,
                 formation: Formation::default(),
                 shock: 0,
+                rout_until: 0,
             };
             if a.guard > 0 {
                 f.fighters
@@ -553,6 +554,7 @@ impl SimWorld {
                             joined_round: f.round,
                             formation: Formation::default(),
                             shock: 0,
+                            rout_until: 0,
                         });
                     }
                 }
@@ -576,6 +578,7 @@ impl SimWorld {
                     joined_round: f.round,
                     formation: Formation::default(),
                     shock: 0,
+                    rout_until: 0,
                 });
             }
         }
@@ -608,6 +611,7 @@ impl SimWorld {
                         joined_round: f.round,
                         formation: Formation::default(),
                         shock: 0,
+                        rout_until: 0,
                     });
                 }
             }
@@ -908,6 +912,15 @@ impl SimWorld {
             }
             let (side, unit, army) = (x.side, x.unit, x.src.army());
             let ev = |k: MoraleKind| bt.ev(k);
+            // бегство кончилось (минута прошла или отряд достали врукопашную). Мораль сверяют раз в секунду, удары —
+            // дважды (`x:56b6d0`, `x:57f610`): половина настигнутых успевает ответить до новой сверки
+            let again = x.routed();
+            if again && x.rout_until <= now {
+                if m > bt.levels.surrender && !(f.round as usize + i).is_multiple_of(2) {
+                    continue;
+                }
+                x.rout_until = 0;
+            }
             if m <= bt.levels.surrender {
                 x.state = FState::Surrendered;
                 f.notes.push((f.round, Note::Surrendered { side, unit }));
@@ -930,11 +943,15 @@ impl SimWorld {
                     until_ms: now + se.time_ms,
                 });
             } else if m <= bt.levels.retreat
+                && !x.routed()
                 // «Стоять насмерть» (G, Q16): отказ от отступления — бегства нет, сдача есть
                 && !x.formation.stand_ground
             {
-                x.state = FState::Fled;
-                f.notes.push((f.round, Note::Fled { side, unit }));
+                x.rout_until = now + ROUT_MS;
+                // тот же отряд дрогнул снова — в ход боя второй раз не пишем
+                if !again {
+                    f.notes.push((f.round, Note::Fled { side, unit }));
+                }
                 let (ff, fe) = (ev(MoraleKind::FleeFriend), ev(MoraleKind::FleeEnemy));
                 mods.push(TimedMod {
                     kind: MoraleKind::FleeFriend,
@@ -954,7 +971,7 @@ impl SimWorld {
         }
         f.mods.extend(mods);
         f.mods.retain(|m| m.until_ms > now);
-        // гвардия бежала или сдалась — маршал уходит (в плен при сдаче), его армия бежит
+        // гвардия сдалась — маршал в плену, его армия бежит
         let mut rng = SimRng::stream(
             self.seed,
             Stream::Battle,
@@ -966,13 +983,8 @@ impl SimWorld {
                 continue;
             }
             let guard = f.fighters.iter().find(|x| x.src == Src::Guard(a.army));
-            let fate = match guard.map(|g| g.state) {
-                Some(FState::Surrendered) => Some(Fate::Captured),
-                Some(FState::Fled) => Some(Fate::Survives),
-                _ => None,
-            };
-            if let Some(fate) = fate {
-                self.marshal_falls(t, &mut f, ai, fate, now);
+            if guard.is_some_and(|g| g.state == FState::Surrendered) {
+                self.marshal_falls(t, &mut f, ai, Fate::Captured, now);
             }
         }
         // 2. конец боя?
@@ -1073,11 +1085,14 @@ impl SimWorld {
     /// Кто кого бьёт в этом раунде: ближний бой по «полосам» (k-й отряд — k-й цели врага, лишние —
     /// во фланг ×1,1 и тыл ×1,2), стрелки — по самому многочисленному врагу; стрелки под ударом —
     /// врукопашную. В раунды сближения бьют только стрелки (на переправе атакующий на плотах не стреляет).
-    fn plan_strikes(&self, t: &SimTables, b: &Battle, f: &Fight) -> Vec<Strike> {
+    pub(crate) fn plan_strikes(&self, t: &SimTables, b: &Battle, f: &Fight) -> Vec<Strike> {
         let bt = &t.battle;
         let at = &t.army;
         let melee_phase = f.round >= self.approach_rounds(b);
+        let now = self.armies.time_ms;
+        // бежавший по морали — цель, но сам не бьёт (`x:5768e0`: время удара впереди; `x:6926f0`: статус цели не важен)
         let fighting = |i: &usize| f.fighters[*i].state == FState::Fighting;
+        let strikes = |i: &usize| fighting(i) && f.fighters[*i].rout_until <= now;
         let is_ranged = |i: usize| {
             let x = &f.fighters[i];
             !x.src.targetable() || (bt.unit(x.unit).ranged && at.def(x.unit).ctk_ranged > 0)
@@ -1103,7 +1118,7 @@ impl SimWorld {
                 (Vec::new(), targets.clone())
             };
             let strikers: Vec<usize> = (0..f.fighters.len())
-                .filter(fighting)
+                .filter(strikes)
                 .filter(|&i| {
                     let x = &f.fighters[i];
                     x.side == side && !is_ranged(i) && at.def(x.unit).ctk_melee > 0
@@ -1140,7 +1155,7 @@ impl SimWorld {
                 });
             }
         }
-        for i in (0..f.fighters.len()).filter(fighting) {
+        for i in (0..f.fighters.len()).filter(strikes) {
             if !is_ranged(i) {
                 continue;
             }
@@ -1222,6 +1237,8 @@ impl SimWorld {
             }
             c = c * (100 + pct) / 100;
         }
+        // великая держава держит удар лучше
+        c = c * 100 / (100 + self.side_guard_pct(t, b, tg.side));
         let ua = bt.unit(a.unit);
         let ut = bt.unit(tg.unit);
         let forest = b.terrain == Terrain::Forest;
@@ -1322,7 +1339,7 @@ impl SimWorld {
 
     /// Бросить удары (каждый боец отряда — один бросок `Random(0..999) < шанс`), вычесть убитых
     /// одновременно. Возвращает армии, чья гвардия перебита в этом раунде (маршал пал).
-    fn resolve_strikes(
+    pub(crate) fn resolve_strikes(
         &self,
         t: &SimTables,
         b: &Battle,
@@ -1331,6 +1348,7 @@ impl SimWorld {
         salt: u64,
     ) -> Vec<usize> {
         let bt = &t.battle;
+        let now = self.armies.time_ms;
         let mut rng = SimRng::stream(
             self.seed,
             Stream::Battle,
@@ -1356,6 +1374,11 @@ impl SimWorld {
             }
             if charge.is_some() {
                 f.fighters[s.by].charged = true;
+            }
+            // удар врукопашную, даже мимо, возвращает бегущих в бой (`x:691f00`)
+            let hit = &mut f.fighters[s.at];
+            if !s.ranged && hit.rout_until > now {
+                hit.rout_until = now;
             }
             if k > 0 {
                 // клин (W, Q16): конница ломает мораль цели
@@ -1647,7 +1670,7 @@ impl SimWorld {
                     .fighters
                     .iter()
                     .filter(mine)
-                    .filter(|x| x.state == FState::Fled)
+                    .filter(|x| x.state == FState::Fled || x.routed())
                     .count() as u32,
                 surrendered: f
                     .fighters

@@ -598,7 +598,8 @@ pub struct CombatRules {
     /// `APPROACH`: раундов сближения, когда бьют только стрелки (на переправе — `river_approach`).
     pub approach_rounds: u32,
     pub river_approach_rounds: u32,
-    /// `BATTLE_MAX`: дольше этого бой не идёт — атакующий отходит, побеждает защитник.
+    /// `BATTLE_MAX`: дольше этого бой не идёт — атакующий отходит, побеждает защитник. В оригинале предела нет
+    /// (`x:57b2f0`), это страховка: бегство на [`ROUT_MS`] растягивает бой.
     pub max_ms: u64,
     /// `MARSHAL_CAPTURE`: гвардия перебита — маршал в плену с этим шансом %, иначе погиб.
     pub capture_pct: i64,
@@ -674,7 +675,7 @@ impl Default for CombatRules {
             round_ms: 1000,
             approach_rounds: 2,
             river_approach_rounds: 4,
-            max_ms: 120_000,
+            max_ms: 600_000,
             capture_pct: 50,
             outnumber_1_pct: 150,
             outnumber_2_pct: 200,
@@ -855,12 +856,16 @@ impl Default for Formation {
     }
 }
 
+/// Бегство по морали длится столько, если отряд не вернут в бой раньше (`x:69c3e0`).
+pub const ROUT_MS: u64 = 60_000;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum FState {
     #[default]
     Fighting,
-    /// Мораль ≤ `retreat` (4): бежит с поля, в бою больше не участвует, люди целы.
+    /// Ушёл с поля: маршал пал, армия разбежалась — в бою больше не участвует, люди целы. Бегство по морали —
+    /// временное, см. [`Fighter::rout_until`].
     Fled,
     /// Мораль ≤ `surrender` (0): сдался — отряд потерян.
     Surrendered,
@@ -896,6 +901,17 @@ pub struct Fighter {
     /// Слом морали клином (Wedge): ≤ 0, каждый раунд восстанавливается на 1.
     #[serde(default)]
     pub shock: i64,
+    /// Бегство по морали (статус 6 оригинала, `x:69c3e0`): до этой мс отряд не бьёт, но остаётся на поле — целью и
+    /// в счёте своей стороны. Удар врукопашную возвращает его в строй раньше (`x:691f00`). 0 — не бежит.
+    #[serde(default)]
+    pub rout_until: u64,
+}
+
+impl Fighter {
+    /// Бежит по морали, но с поля не ушёл.
+    pub fn routed(&self) -> bool {
+        self.state == FState::Fighting && self.rout_until > 0
+    }
 }
 
 /// Временная поправка морали стороны (события `battle` / `range` из `morale.csv`).

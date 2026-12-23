@@ -2182,13 +2182,7 @@ fn scene_hud(
             ),
         };
         p.text(line, "arial_10", SOFT, 10, 712, 190.0, Align::Left);
-        let st = match x.state {
-            FState::Fighting => "",
-            FState::Fled => "бежит",
-            FState::Surrendered => "сдался",
-            FState::Dead => "перебит",
-            FState::Left => "ушёл",
-        };
+        let st = super::battle_ui::state_ru(x);
         if let Some(s) = rsel.filter(|_| st.is_empty()) {
             p.text(
                 format!("{} / {} · {}", s.alive, s.n0, rt_view::status_label(s)),

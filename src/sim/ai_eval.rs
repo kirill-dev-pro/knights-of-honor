@@ -4,7 +4,7 @@
 use crate::data::politmap::ProvinceId;
 
 use super::ai::{AiDifficulty, realm_mod};
-use super::army::{Army, Squad};
+use super::army::{Army, Battle, Side, Squad};
 use super::diplomacy::Personality;
 use super::tables::{BonusSite, SimTables};
 use super::world::SimWorld;
@@ -146,22 +146,37 @@ impl SimWorld {
     /// Скрытая прибавка обороны (`great_nation_defence_bonus`, %) державе `k`, если это ИИ из пятёрки сильнейших
     /// (`x:65ef00`, поле +0x324): в любом бою, где бы он ни шёл, — её отряды получают удар × 100 / (100 + %)
     /// (`x:574030`, `x:5722f0`).
+    ///
+    /// Место считают среди живых держав ИИ: игрок в пятёрке места не занимает, как бы силён ни был.
     pub fn great_nation_defence_bonus(&self, t: &SimTables, k: usize) -> i64 {
         if !self.is_ai(k) {
             return 0;
         }
         let r = &self.diplomacy.power.ratings;
-        let mine = r.get(k).copied().unwrap_or(0);
-        let above = r
-            .iter()
-            .enumerate()
-            .filter(|&(o, &v)| o != k && v > mine)
+        let of = |k: usize| r.get(k).copied().unwrap_or(0);
+        let above = (0..self.kingdoms.len())
+            .filter(|&o| o != k && of(o) > of(k) && self.is_ai(o))
             .count();
         if above < 5 {
             self.ai_difficulty(t).great_nation_defence_bonus
         } else {
             0
         }
+    }
+
+    /// Прибавка обороны стороны `side` боя `b`, %: удар по ней делится на `1 + %`. Один множитель на все бои —
+    /// раунды карты, море и боевой вид.
+    pub fn side_guard_pct(&self, t: &SimTables, b: &Battle, side: Side) -> i64 {
+        let k = match side {
+            // у бунтовщиков здесь держава, против которой восстали
+            Side::Attacker => b.attacker_kingdom.filter(|_| {
+                !b.attackers
+                    .iter()
+                    .any(|&id| self.armies.get(id).is_some_and(|a| a.rebel.is_some()))
+            }),
+            Side::Defender => b.defender_kingdom,
+        };
+        k.map_or(0, |k| self.great_nation_defence_bonus(t, k))
     }
 
     /// Ценность постройки для мирного развития: выход за такт по всем местам (золото × (50 + Жадность)/50)

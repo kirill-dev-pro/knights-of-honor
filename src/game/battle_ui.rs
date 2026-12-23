@@ -112,8 +112,9 @@ fn fate_ru(f: Fate, king: bool) -> &'static str {
     }
 }
 
-fn state_ru(s: FState) -> &'static str {
-    match s {
+pub(super) fn state_ru(x: &Fighter) -> &'static str {
+    match x.state {
+        FState::Fighting if x.routed() => "бежит",
         FState::Fighting => "",
         FState::Fled => "бежит",
         FState::Surrendered => "сдался",
@@ -594,7 +595,10 @@ fn follow_battles(
         .and_then(|a| a.in_battle())
         && *auto_opened != Some(bid)
         && (w.combat.lead.get(&bid) == Some(&LeadChoice::Watch)
-            || w.armies.battles.get(&bid).is_some_and(|b| b.kind.auto_only()))
+            || w.armies
+                .battles
+                .get(&bid)
+                .is_some_and(|b| b.kind.auto_only()))
     {
         *auto_opened = Some(bid);
         view.battle = Some(bid);
@@ -761,7 +765,8 @@ fn battle_input(
     if !buttons.just_pressed(MouseButton::Left) {
         return;
     }
-    let (Some(v), Some(tables), Some(mut world)) = (pointer.at(Place::Center), tables, world) else {
+    let (Some(v), Some(tables), Some(mut world)) = (pointer.at(Place::Center), tables, world)
+    else {
         return;
     };
     let (x, y) = (v.x, v.y);
@@ -1136,7 +1141,7 @@ fn row(
     x0: i32,
     y: i32,
 ) {
-    let active = x.state == FState::Fighting;
+    let active = x.state == FState::Fighting && !x.routed();
     p.text(
         fighter_label(t, x),
         "arial_10",
@@ -1171,7 +1176,7 @@ fn row(
             );
         }
     }
-    let st = state_ru(x.state);
+    let st = state_ru(x);
     if !st.is_empty() {
         p.text(st, "arial_10", RED, x0 + 186, y + 2, 72.0, Align::Center);
     }
