@@ -272,7 +272,8 @@ impl SimWorld {
         } else {
             &b.attackers
         };
-        let now = self.armies.time_ms;
+        // время мира, а не боя: память переживёт бой
+        let now = self.armies.time_ms - self.combat.shift;
         let foes: Vec<ArmyId> = foes
             .iter()
             .copied()

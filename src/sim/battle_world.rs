@@ -71,6 +71,10 @@ impl SimWorld {
         self.combat
             .joining
             .retain(|&(_, b, _)| alive.contains_key(&b));
+        self.combat.held.retain(|b, _| alive.contains_key(b));
+        self.combat
+            .coming
+            .retain(|c| alive.contains_key(&c.battle));
         for a in self.armies.armies.values_mut() {
             if a.in_battle().is_none() {
                 a.squads.retain(|s| s.men > 0);
@@ -283,23 +287,35 @@ impl SimWorld {
         if a.in_battle().is_some() {
             return Err(ArmyError::InBattle);
         }
-        let b = &self.armies.battles[&bid];
-        let d = dist_mpx(a.pos, b.pos);
+        let d = dist_mpx(a.pos, self.armies.battles[&bid].pos);
         if d > self.combat.rules.reinforce_radius * MPX {
             return Err(ArmyError::NoPath);
         }
-        let near = self.armies.rules.meet_radius * MPX * 3;
-        if d <= near {
-            self.join_battle(bid, army, side)
-        } else {
-            let p = b.province;
-            self.march(t, army, Target::Province(p))?;
-            self.combat.joining.push((army, bid, side));
-            Ok(())
-        }
+        self.march_to_battle(t, bid, army, side)
     }
 
-    fn join_battle(&mut self, bid: BattleId, army: ArmyId, side: Side) -> Result<(), ArmyError> {
+    /// Армия идёт к бою и вступает за `side`, дойдя (рядом — сразу): приказ игрока «Подкрепления» и ИИ
+    /// (exe — приказ 0x2f, `a_fight.s`). Другой приказ по дороге подмогу отменяет.
+    pub(crate) fn march_to_battle(
+        &mut self,
+        t: &SimTables,
+        bid: BattleId,
+        army: ArmyId,
+        side: Side,
+    ) -> Result<(), ArmyError> {
+        let b = self.armies.battles.get(&bid).ok_or(ArmyError::NoBattle)?;
+        let a = self.armies.get(army).ok_or(ArmyError::NoArmy)?;
+        if dist_mpx(a.pos, b.pos) <= self.armies.rules.meet_radius * MPX * 3 {
+            return self.join_battle(bid, army, side);
+        }
+        let to = Target::Point(b.province, b.pos);
+        self.march(t, army, to)?;
+        self.combat.joining.retain(|j| j.0 != army);
+        self.combat.joining.push((army, bid, side));
+        Ok(())
+    }
+
+    pub(crate) fn join_battle(&mut self, bid: BattleId, army: ArmyId, side: Side) -> Result<(), ArmyError> {
         self.reinforce(bid, army, side)?;
         let b = self.armies.battles.get_mut(&bid).unwrap();
         if side == Side::Defender && b.kind == BattleKind::Plunder {
@@ -310,7 +326,7 @@ impl SimWorld {
         Ok(())
     }
 
-    /// Армии на подходе: дошли до боя (или до провинции боя) — вступают.
+    /// Армии на подходе: дошли до боя — вступают; свернувшие с дороги больше не подмога.
     fn combat_joining(&mut self, _t: &SimTables, bid: BattleId) {
         let Some(pos) = self.armies.battles.get(&bid).map(|b| b.pos) else {
             return;
@@ -332,8 +348,12 @@ impl SimWorld {
                 self.combat.joining.retain(|j| j.0 != a);
                 continue;
             }
-            if dist_mpx(x.pos, pos) <= near || !x.is_marching() {
+            if dist_mpx(x.pos, pos) <= near {
                 let _ = self.join_battle(bid, a, side);
+            } else if !x.is_marching()
+                || !matches!(x.target, Some(Target::Point(_, at)) if at == pos)
+            {
+                self.combat.joining.retain(|j| j.0 != a);
             }
         }
     }
@@ -348,6 +368,15 @@ impl SimWorld {
             .ok_or(ArmyError::NoArmy)?
             .in_battle()
             .ok_or(ArmyError::NoBattle)?;
+        self.in_battle_time(bid, |w| w.retreat_from(t, bid, army))
+    }
+
+    fn retreat_from(
+        &mut self,
+        t: &SimTables,
+        bid: BattleId,
+        army: ArmyId,
+    ) -> Result<(), ArmyError> {
         self.note_fled(bid, army);
         if !self.combat.rules.live || !self.combat.fights.contains_key(&bid) {
             return self.retreat(t, army);
@@ -1464,6 +1493,8 @@ impl SimWorld {
     /// опыт маршалов (в очередь `pending_xp`), поправки морали победителям, отчёт, затем
     /// `finish_battle` Q14 (судьбы маршалов, взятие города, грабёж, счастье провинции, отход).
     pub(crate) fn fight_finish(&mut self, t: &SimTables, bid: BattleId, winner: Side) {
+        let secs = self.battle_secs(bid);
+        self.settle_hold(bid);
         let Some(b) = self.armies.battles.get(&bid).cloned() else {
             self.combat.fights.remove(&bid);
             return;
@@ -1739,7 +1770,7 @@ impl SimWorld {
             province: b.province,
             winner,
             ended_ms: now,
-            secs: now.saturating_sub(b.started_ms) / 1000,
+            secs,
             sides,
             happiness,
             conquered,

@@ -61,6 +61,7 @@ pub mod army_map;
 pub mod army_nav;
 pub mod army_world;
 pub mod battle;
+pub mod battle_hold;
 pub mod battle_nav;
 pub mod battle_rt;
 pub mod battle_rt_world;
@@ -120,6 +121,8 @@ mod ai_sea_tests;
 mod ai_tests;
 #[cfg(test)]
 mod army_tests;
+#[cfg(test)]
+mod battle_hold_tests;
 #[cfg(test)]
 mod battle_rt_tests;
 #[cfg(test)]

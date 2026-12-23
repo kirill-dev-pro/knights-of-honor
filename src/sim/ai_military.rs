@@ -460,8 +460,6 @@ impl SimWorld {
         let level = Self::ai_order_level(a, now);
         let invading = matches!(mission, Mission::Invade { .. });
         let abroad = ashore && self.hostile_province(Some(k), None, here);
-        let friend = |o: Option<usize>| o.is_some_and(|o| o == k || self.allied(k, o));
-
         // подкрепление боёв в этой провинции
         let r = d.reinforce_radius * MPX;
         for b in self.armies.battles.values() {
@@ -472,11 +470,11 @@ impl SimWorld {
             {
                 continue;
             }
-            let side = if friend(b.attacker_kingdom) {
-                Side::Attacker
-            } else if friend(b.defender_kingdom) {
-                Side::Defender
-            } else {
+            // своим, пока на стороне меньше двух армий (`x:573c70`, `x:574ec0`, Q34)
+            let Some(side) = self
+                .side_to_help(b.id, id)
+                .filter(|&s| self.room_to_help(b.id, s))
+            else {
                 continue;
             };
             // от кого недавно ушли, против тех не помогаем (`x:704fd0`, Q32)
@@ -857,8 +855,11 @@ impl SimWorld {
         let ashore = !a.at_sea;
         let res = match act {
             MarshalAct::Reinforce(b, side) => {
+                if marching && self.combat.joining.contains(&(id, b, side)) {
+                    return;
+                }
                 self.ai.stats.reinforcements += 1;
-                self.reinforce(b, id, side)
+                self.march_to_battle(t, b, id, side)
             }
             MarshalAct::Plunder(p, z) => {
                 if same(Target::Zone(p, z)) {

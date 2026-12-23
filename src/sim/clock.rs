@@ -104,10 +104,16 @@ impl SimClock {
     /// Прошло `real_ms` реального времени: двигает игровое время с учётом скорости и паузы и
     /// возвращает, сколько экономических тактов наступило.
     pub fn advance_real(&mut self, real_ms: u64) -> u64 {
+        self.advance_game(self.scaled(real_ms))
+    }
+
+    /// Сколько игрового времени проходит за `real_ms` при нынешних скорости и паузе.
+    pub fn scaled(&self, real_ms: u64) -> u64 {
         if self.paused {
-            return 0;
+            0
+        } else {
+            real_ms * self.speed_pct() as u64 / 100
         }
-        self.advance_game(real_ms * self.speed_pct() as u64 / 100)
     }
 
     /// Двигает игровое время (уже с учётом скорости). Возвращает число наступивших тактов.

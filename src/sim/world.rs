@@ -804,6 +804,12 @@ impl SimWorld {
     /// Армии (Q14) шагают по [`super::army::ARMY_STEP_MS`] вперемешку с тактами: до конца каждого
     /// такта, затем такт, затем до текущего игрового времени — шаг не зависит от нарезки кадров.
     pub fn advance(&mut self, t: &SimTables, real_ms: u64) -> u64 {
+        // Q34, «Боевая пауза»: мир стоит, пока игрок ведёт бой в боевом виде
+        if let Some(bid) = self.battle_held() {
+            self.hold_advance(t, bid, self.clock.scaled(real_ms));
+            self.endgame_observe(t);
+            return 0;
+        }
         let n = self.clock.advance_real(real_ms);
         self.ticks_with_armies(t, n);
         n

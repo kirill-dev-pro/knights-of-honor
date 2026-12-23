@@ -950,6 +950,18 @@ impl SimWorld {
     /// Поход к цели: путь по суше (скалы, море — в обход; для ИИ чужая земля — только на войне);
     /// на море — по воде к рейду или вражескому кораблю (Q32).
     pub fn march(&mut self, _t: &SimTables, army: ArmyId, target: Target) -> Result<(), ArmyError> {
+        let hops = self.way_to(army, target)?;
+        let a = self.armies.armies.get_mut(&army).unwrap();
+        a.path = hops;
+        a.target = Some(target);
+        a.state = ArmyState::Marching;
+        a.fleeing = false;
+        a.in_town = false;
+        Ok(())
+    }
+
+    /// Дорога армии к цели; ошибка — туда нельзя или нет пути.
+    pub(crate) fn way_to(&self, army: ArmyId, target: Target) -> Result<Vec<Hop>, ArmyError> {
         let a = self.army_ready(army)?;
         let (owner, rebel) = (a.owner, a.rebel);
         let map = self.army_map.0.clone();
@@ -987,13 +999,14 @@ impl SimWorld {
             _ => {}
         }
         let end_pt = end_pt.ok_or(ArmyError::NoPath)?;
-        let hops: Vec<Hop> = if a.at_sea {
+        if a.at_sea {
             if !map.is_coastal(dest) {
                 return Err(ArmyError::NotCoastal);
             }
             // к берегу — на рейд, к чужому кораблю — прямо к нему (Q30)
             let pt = match target {
                 Target::Army(_) => end_pt,
+                Target::Point(_, at) if self.sea_battle_at(at) => end_pt,
                 _ => map.berth_of(dest).unwrap_or(end_pt),
             };
             let way = match &map.water {
@@ -1001,23 +1014,22 @@ impl SimWorld {
                 None => vec![pt],
             };
             let last = way.len() - 1;
-            (way.into_iter().enumerate())
+            Ok((way.into_iter().enumerate())
                 .map(|(i, pt)| Hop {
                     to: if i == last { dest } else { a.province },
                     pt,
                     link: LinkKind::Sea,
                 })
-                .collect()
+                .collect())
         } else {
-            self.land_hops(a, dest, end_pt, matches!(target, Target::Point(..) | Target::Quay(_)))?
-        };
-        let a = self.armies.armies.get_mut(&army).unwrap();
-        a.path = hops;
-        a.target = Some(target);
-        a.state = ArmyState::Marching;
-        a.fleeing = false;
-        a.in_town = false;
-        Ok(())
+            let field = matches!(target, Target::Point(..) | Target::Quay(_));
+            self.land_hops(a, dest, end_pt, field)
+        }
+    }
+
+    /// Идёт ли в этой точке морской бой: подмога плывёт прямо к нему, а не на рейд (Q34).
+    fn sea_battle_at(&self, at: [i64; 2]) -> bool {
+        (self.armies.battles.values()).any(|b| b.kind == BattleKind::Sea && b.pos == at)
     }
 
     /// Путь по суше до точки `end_pt` провинции `dest`: по сетке, а где её нет — от замка к замку.
@@ -1591,6 +1603,7 @@ impl SimWorld {
         winner: Side,
         fates: &[(ArmyId, Fate)],
     ) -> Result<(), ArmyError> {
+        self.settle_hold(battle);
         let b = self
             .armies
             .battles
@@ -2097,6 +2110,7 @@ impl SimWorld {
         if live {
             // Q15: забыть бои, которые закрылись мимо боя (отступление, приказ), и довести подкрепления
             self.combat_gc();
+            self.hold_released(t);
         }
         let ids: Vec<BattleId> = self.armies.battles.keys().copied().collect();
         for id in ids {
@@ -2155,8 +2169,10 @@ impl SimWorld {
             }
             if live {
                 // Q15: живой бой вместо заглушки
-                self.combat_step(t, id);
-                self.ai_retreats(t, id);
+                self.in_battle_time(id, |w| {
+                    w.combat_step(t, id);
+                    w.ai_retreats(t, id);
+                });
             } else if let Some(after) = self.armies.rules.auto_resolve_ms
                 && now >= b.started_ms + after
             {

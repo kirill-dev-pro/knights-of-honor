@@ -632,6 +632,7 @@ impl SimWorld {
         let Some(saved) = self.sieges.works.get_mut(&bid).and_then(|w| w.sally.take()) else {
             return false;
         };
+        self.settle_hold(bid);
         let Some(b) = self.armies.battles.get_mut(&bid) else {
             return false;
         };

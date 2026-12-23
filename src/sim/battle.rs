@@ -1085,6 +1085,15 @@ pub struct BattleReport {
     pub plundered: bool,
 }
 
+/// Армия на пути к бою, пока мир стоит: `at_ms` — когда дойдёт, по времени боя.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Coming {
+    pub army: ArmyId,
+    pub battle: BattleId,
+    pub side: Side,
+    pub at_ms: u64,
+}
+
 /// Бой Q15 в мире (`SimWorld::combat`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1095,6 +1104,19 @@ pub struct Combat {
     pub edges: BTreeMap<ArmyId, Edge>,
     /// Армии на подходе подкреплением: (армия, бой, сторона).
     pub joining: Vec<(ArmyId, BattleId, Side)>,
+    /// Подмога к бою, ради которого стоит мир: появится на поле в свой час (Q34, `battle_hold`).
+    pub coming: Vec<Coming>,
+    /// На сколько мс бой ушёл вперёд мира, пока мир стоял («Боевая пауза», Q34).
+    pub held: BTreeMap<BattleId, u64>,
+    /// Бой, на который смотрит игрок: мир стоит (`SimWorld::battle_held`). Ставит вид, не сохраняется.
+    #[serde(skip)]
+    pub hold: Option<BattleId>,
+    /// Остаток времени до следующего шага боя, пока мир стоит, мс.
+    #[serde(skip)]
+    pub hold_carry: u64,
+    /// Сдвиг времени внутри шага боя (`SimWorld::in_battle_time`); между шагами — 0.
+    #[serde(skip)]
+    pub shift: u64,
     /// Опыт маршалам ждёт `KnightTables` (`refresh_battle_edges`): (держава, рыцарь, опыт).
     pub pending_xp: Vec<(usize, KnightId, u32)>,
     /// Последние исходы (новые в конце).
