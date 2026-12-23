@@ -63,6 +63,7 @@ pub fn debug_q32(
         })
     } else if keys.just_pressed(KeyCode::KeyK) {
         field(w, &tables, &knights).map(|(own, foe, bid)| {
+            w.battle_lead(bid, LeadChoice::Watch);
             selected.0 = Some(own);
             view.battle = Some(bid);
             open.open(WinKind::Army);
@@ -114,7 +115,7 @@ fn watch(w: &SimWorld, f: &mut Follow, cam: &mut MapCam) {
     f.at_sea = a.at_sea;
 }
 
-fn squads(t: &SimTables, unit: &str, n: usize) -> Vec<Squad> {
+pub(super) fn squads(t: &SimTables, unit: &str, n: usize) -> Vec<Squad> {
     let u = t.army.unit(unit);
     u.map(|u| vec![Squad::full(&t.army, u); n])
         .unwrap_or_default()
@@ -145,7 +146,8 @@ fn king_army(
     led.or_else(|| w.create_army(t, kt, k, king, p).ok())
 }
 
-fn field(
+/// Бой в поле рядом с армией игрока: девять отрядов мечников против слабой армии короля соседа.
+pub(super) fn field(
     w: &mut SimWorld,
     t: &SimTables,
     kt: &KnightTables,
@@ -176,7 +178,6 @@ fn field(
     let bid = w
         .request_battle(t, BattleKind::OpenField, p, vec![own], vec![foe])
         .map_err(|e| err_text(&e))?;
-    w.battle_lead(bid, LeadChoice::Watch);
     Ok((own, foe, bid))
 }
 

@@ -1495,9 +1495,8 @@ fn rt_draw(
     };
     let setup = data.world.period(session.period);
     let cam = scene.cam;
-    let anim_ms = w.clock.game_ms;
-    // между тиками: доля пройденного шага
-    let into = w.clock.game_ms.saturating_sub(w.armies.time_ms).min(100);
+    // часы вида (мир может стоять, Q34) и доля шага, пройденная между тиками
+    let (anim_ms, into) = w.battle_view_ms(bid);
     let back = (100 - into) as i64;
     let deployed = scene.phase == Phase::Fight;
     let now = if deployed {

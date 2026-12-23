@@ -39,7 +39,7 @@ use super::text::{Align, BitmapText};
 use super::ui::{OpenWindows, UiPointer, UiWindow, WinKind};
 use crate::data::particles::ParticleSheet;
 use crate::data::screens::IRect;
-use crate::sim::army::{Battle, BattleId, BattleKind, Side, Terrain, Weather};
+use crate::sim::army::{ArmyId, Battle, BattleId, BattleKind, Side, Terrain, Weather};
 use crate::sim::battle::{Density, FState, FormKind, LeadChoice, Src};
 use crate::sim::battle_rt::Order;
 use crate::sim::battle_rt_world::RtOrder;
@@ -408,7 +408,7 @@ impl Plugin for BattleViewPlugin {
             .init_resource::<Offer>()
             .init_resource::<SceneHits>()
             .add_systems(Startup, (spawn_windows, view_art))
-            .add_systems(Update, view_art_json)
+            .add_systems(Update, (view_art_json, hold_world, help_news))
             .add_systems(
                 Update,
                 (debug_scene, scene_offer, scene_input, lead_clicks)
@@ -429,6 +429,59 @@ impl Plugin for BattleViewPlugin {
                     .after(scene_sync),
             );
     }
+}
+
+/// «Боевая пауза» с экрана новой партии (Q34): пока открыт боевой вид, мир стоит, идёт только этот бой.
+fn hold_world(
+    scene: Res<Scene>,
+    campaign: Res<super::campaign::Campaign>,
+    world: Option<ResMut<SimWorldRes>>,
+) {
+    let Some(mut world) = world else { return };
+    let hold = scene.battle.filter(|_| campaign.battle_pause);
+    if world.0.combat.hold != hold {
+        world.0.combat.hold = hold;
+        let what = if hold.is_some() { "стоит" } else { "идёт" };
+        info!("бой Q34: мир {what}, время мира {} мс", world.clock.game_ms);
+    }
+}
+
+/// К бою, который ведёт игрок, подошла армия (Q34) — строка вида и журнал.
+fn help_news(
+    mut scene: ResMut<Scene>,
+    world: Option<Res<SimWorldRes>>,
+    mut seen: Local<Option<(BattleId, Vec<ArmyId>, usize)>>,
+) {
+    let b = (world.as_ref()).and_then(|w| w.armies.battles.get(&scene.battle?));
+    let (Some(w), Some(b)) = (&world, b) else {
+        *seen = None;
+        return;
+    };
+    let now: Vec<ArmyId> = b.attackers.iter().chain(&b.defenders).copied().collect();
+    let coming = w.combat.coming.len();
+    if let Some((bid, old, n)) = &*seen
+        && *bid == b.id
+    {
+        if coming > *n
+            && let Some(c) = w.combat.coming.last()
+        {
+            info!("бой Q34: армия {} идёт в бой {} ({:?})", c.army, b.id, c.side);
+        }
+        for &id in now.iter().filter(|x| !old.contains(x)) {
+            let ours = |ids: &[ArmyId]| {
+                ids.contains(&id)
+                    && (ids.iter().filter_map(|&x| w.armies.get(x))).any(|x| x.owner == w.player)
+            };
+            scene.msg = if ours(&b.attackers) || ours(&b.defenders) {
+                "Подошло подкрепление!"
+            } else {
+                "К врагу подошло подкрепление!"
+            }
+            .into();
+            info!("бой Q34: армия {id} вступила в бой {}", b.id);
+        }
+    }
+    *seen = Some((b.id, now, coming));
 }
 
 fn view_art(mut commands: Commands, assets: Res<AssetServer>) {

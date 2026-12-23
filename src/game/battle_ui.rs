@@ -952,7 +952,7 @@ fn rebuild_panel(
     if b.kind == BattleKind::Sea {
         p.sea_back(&assets);
     }
-    let secs = w.armies.time_ms.saturating_sub(b.started_ms) / 1000;
+    let secs = w.battle_secs(b.id);
     p.text(
         format!("{} — {}", kind_ru(b.kind), province_name(&data, b.province)),
         "mon_cor_18",
