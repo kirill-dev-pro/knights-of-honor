@@ -1047,8 +1047,8 @@ fn rebuild_panel(
             );
         }
     }
-    // перевес сторон или запас осады
-    let bar_y = 74 + max_rows as i32 * ROW_H + 18;
+    // перевес сторон или запас осады — между строкой «… ещё N» и кнопками (BATTLE.h − 34)
+    let bar_y = 74 + max_rows as i32 * ROW_H + 13;
     let bw = BATTLE.w - 20;
     if let Some(s) = b.siege.as_ref() {
         let eta = match w.siege_eta_ms(b.id) {
@@ -1077,9 +1077,9 @@ fn rebuild_panel(
         } else {
             bw / 2
         };
-        p.fill(Color::BLACK, 9, bar_y - 1, bw + 2, 12);
-        p.fill(ATT, 10, bar_y, aw, 10);
-        p.fill(DEF, 10 + aw, bar_y, bw - aw, 10);
+        p.fill(Color::BLACK, 9, bar_y - 1, bw + 2, 10);
+        p.fill(ATT, 10, bar_y, aw, 8);
+        p.fill(DEF, 10 + aw, bar_y, bw - aw, 8);
     }
     if !works.is_empty() {
         p.text(

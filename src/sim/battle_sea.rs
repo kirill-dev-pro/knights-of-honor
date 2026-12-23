@@ -121,6 +121,30 @@ impl SimWorld {
         .fold(100, |pct, bonus| pct * (100 + bonus) / 100)
     }
 
+    /// Множитель урона по стороне: её «великая держава» делит удары врага на `1 + бонус` (`x:5722f0`: числитель
+    /// бьющего / знаменатель + `+0x84` / `+0x88`). Великие — пятёрка ИИ с высшей Силой, игрок в счёт не идёт
+    /// (`x:65ef00`); бонус — `great_nation_defence_bonus` сложности (0 / 10 / 20). Условия «своя земля» из
+    /// пояснения в `difficulty.in2` код боя не проверяет.
+    pub fn sea_guard_pct(&self, t: &SimTables, b: &Battle, side: Side) -> i64 {
+        let k = match side {
+            Side::Attacker => b.attacker_kingdom,
+            Side::Defender => b.defender_kingdom,
+        };
+        let Some(k) = k.filter(|&k| self.is_ai(k)) else {
+            return 0;
+        };
+        let r = &self.diplomacy.power.ratings;
+        let of = |k: usize| r.get(k).copied().unwrap_or(0);
+        let above = (0..self.kingdoms.len())
+            .filter(|&o| o != k && self.is_ai(o) && of(o) > of(k))
+            .count();
+        if above < 5 {
+            self.ai_difficulty(t).great_nation_defence_bonus
+        } else {
+            0
+        }
+    }
+
     /// Такт морского боя: удары обеих сторон и потери разом. `only` — бьют лишь эту армию (она отступает).
     /// Возвращает номера армий, чья гвардия перебита (маршал пал), как `resolve_strikes` суши.
     pub(crate) fn sea_strikes(
@@ -141,10 +165,8 @@ impl SimWorld {
             Stream::Battle,
             (f.battle as u64) << 24 ^ salt.wrapping_mul(0x9e37) ^ 0x5ea0,
         );
-        let pct = [
-            self.sea_side_pct(b, f, Side::Attacker),
-            self.sea_side_pct(b, f, Side::Defender),
-        ];
+        let pct = [Side::Attacker, Side::Defender]
+            .map(|s| self.sea_side_pct(b, f, s) * 100 / (100 + self.sea_guard_pct(t, b, other(s))));
         let target = |x: &Fighter| x.state == FState::Fighting && x.men > 0 && x.src.targetable();
         // отряды армий, которые ещё дерутся, в порядке списка (гвардия — первая)
         let crews: Vec<(ArmyId, Side, Vec<usize>)> = f

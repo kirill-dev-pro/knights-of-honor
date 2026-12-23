@@ -130,6 +130,82 @@ fn admiral_multiplies_side_damage() {
     assert_eq!(pct(&w, Side::Attacker), 100);
 }
 
+/// Сила держав: у сторон боя `own`, у прочих ИИ — 100 (стороны выше или ниже пятёрки великих).
+fn set_power(w: &mut SimWorld, id: BattleId, own: i64) {
+    let b = &w.armies.battles[&id];
+    let sides = [b.attacker_kingdom, b.defender_kingdom];
+    let n = w.kingdoms.len();
+    w.diplomacy.power.ratings.resize(n, 0);
+    for (k, r) in w.diplomacy.power.ratings.iter_mut().enumerate() {
+        *r = if sides.contains(&Some(k)) { own } else { 100 };
+    }
+}
+
+#[test]
+fn great_nation_defends_at_sea() {
+    let (mut w, _, _, id) = sea_battle(&["swordsman"; 4], &["swordsman"; 4]);
+    let bonus = w.ai_difficulty(t()).great_nation_defence_bonus;
+    let guard = |w: &SimWorld, s| w.sea_guard_pct(t(), &w.armies.battles[&id], s);
+    set_power(&mut w, id, 1_000);
+    // игрок (нападает) великим не считается, ИИ на первом месте — да
+    assert_eq!(w.armies.battles[&id].attacker_kingdom, w.player);
+    assert_eq!(guard(&w, Side::Attacker), 0);
+    assert_eq!(guard(&w, Side::Defender), bonus);
+    set_power(&mut w, id, 0);
+    assert_eq!(guard(&w, Side::Defender), 0);
+}
+
+/// Бои из живой игры (`KoH.exe` 1.05.1532, `docs/calibration/q30/`): отряды сторон, кто победил, сколько людей у
+/// него осталось, когда кончились потери. Поправок у сторон нет.
+#[test]
+fn recorded_battles_match() {
+    type Rec = (&'static [u32], &'static [u32], Side, u32, u64);
+    let recs: [Rec; 2] = [
+        (
+            &[18, 30, 30, 20, 20, 30, 30, 30, 30],
+            &[40; 7],
+            Side::Defender,
+            151,
+            78_000,
+        ),
+        (
+            &[40; 5],
+            &[29, 20, 30, 30, 30, 20, 20, 20, 40],
+            Side::Defender,
+            131,
+            72_700,
+        ),
+    ];
+    for (att, def, winner, left, end) in recs {
+        let (mut men_sum, mut ms_sum) = (0, 0);
+        const N: u64 = 12;
+        for seed in 0..N {
+            let (mut w, a, b, id) =
+                sea_battle(&vec!["swordsman"; att.len()], &vec!["swordsman"; def.len()]);
+            w.seed = 1_000 + seed;
+            set_power(&mut w, id, 0);
+            for (x, crews) in [(a, att), (b, def)] {
+                let x = w.armies.armies.get_mut(&x).unwrap();
+                assert_eq!(x.guard, 10);
+                for (s, &m) in x.squads.iter_mut().zip(crews) {
+                    s.men = m;
+                }
+            }
+            ms_sum += run_out(&mut w, id);
+            let r = w.combat.reports.last().unwrap();
+            assert_eq!(r.winner, winner);
+            men_sum += men(&w) as u64;
+        }
+        let (men, ms) = ((men_sum / N) as u32, ms_sum / N);
+        println!("{men} за {ms} мс; в игре {left} за {end}");
+        assert!(men.abs_diff(left) <= 20, "осталось {men}, в игре {left}");
+        assert!(
+            ms.abs_diff(end) <= 12_000,
+            "кончился на {ms} мс, в игре {end}"
+        );
+    }
+}
+
 #[test]
 fn stronger_fleet_wins_and_stays_at_sea() {
     let (mut w, a, _, id) = sea_battle(&["swordsman"; 8], &["swordsman"; 3]);
