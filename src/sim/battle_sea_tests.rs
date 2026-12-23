@@ -3,7 +3,7 @@
 
 use super::army::{ArmyId, ArmyState, BattleId, BattleKind, Side};
 use super::army_tests::{add_squads, war_line};
-use super::battle::{Edge, FState, LeadChoice, side_index};
+use super::battle::{Edge, FState, LeadChoice, MoraleKind, TimedMod, side_index};
 use super::battle_sea::{Hull, SEA_GRACE_MS, SEA_UNITS, ship_eff, spread, squad_damage};
 use super::rng::{SimRng, Stream};
 use super::save::SaveGame;
@@ -153,6 +153,39 @@ fn long_sea_battle_has_no_timeout() {
     run_ms(&mut w, 9_000);
     let f = &w.combat.fights[&id];
     assert!(f.fighters.iter().all(|x| x.state == FState::Fighting));
+}
+
+#[test]
+fn crews_never_flee_or_surrender_at_sea() {
+    let (mut w, a, b, id) = sea_battle(&["swordsman"; 4], &["swordsman"; 4]);
+    // мораль ниже порога сдачи: на суше отряды сложили бы оружие сразу
+    run_ms(&mut w, 100);
+    for side in [Side::Attacker, Side::Defender] {
+        w.combat.fights.get_mut(&id).unwrap().mods.push(TimedMod {
+            kind: MoraleKind::FleeFriend,
+            side,
+            army: None,
+            value: -20,
+            until_ms: u64::MAX,
+        });
+    }
+    let mut low = false;
+    while let Some(f) = w.combat.fights.get(&id) {
+        let ok = |s| matches!(s, FState::Fighting | FState::Dead);
+        assert!(f.fighters.iter().all(|x| ok(x.state)));
+        low |= f
+            .fighters
+            .iter()
+            .any(|x| x.morale <= t().battle.levels.surrender);
+        w.advance(t(), 100);
+    }
+    assert!(low, "мораль должна была упасть до порога сдачи");
+    // бой до последнего: у проигравшего никого
+    assert!(
+        [a, b]
+            .iter()
+            .any(|&x| w.armies.get(x).is_none_or(|x| x.men() == 0))
+    );
 }
 
 #[test]

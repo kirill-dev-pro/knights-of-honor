@@ -902,6 +902,10 @@ impl SimWorld {
             if x.state != FState::Fighting || !x.src.targetable() {
                 continue;
             }
+            // с корабля не бегут и не сдаются: на море мораль ничего не решает (Q30, `x:698cf0`)
+            if b.kind == BattleKind::Sea {
+                continue;
+            }
             let (side, unit, army) = (x.side, x.unit, x.src.army());
             let ev = |k: MoraleKind| bt.ev(k);
             if m <= bt.levels.surrender {
