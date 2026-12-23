@@ -1416,21 +1416,17 @@ fn battle_maps_come_from_the_templates() {
 // сверка с живым боем в VM (`docs/calibration/battle-rt/`, `tools/mem/battle_rt_fixture.py`)
 // ---------------------------------------------------------------------------------------------
 
-/// Армии живого боя на голом поле: 0 — ИИ, 1 — игрок, который не даёт приказов.
-fn vm_battle(
-    json: &str,
-    siege: bool,
-    seed: u64,
-    ticks: u64,
-) -> (RtBattle, Vec<[i64; 3]>, Vec<[i64; 3]>) {
-    let track: Option<Vec<usize>> = std::env::var("KOH_TRACK")
-        .ok()
-        .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
+/// Армии живого боя: 0 — ИИ, 1 — игрок, который не даёт приказов. Поле голое, если карта не названа.
+fn vm_setup(json: &str, siege: bool, map: &str) -> RtBattle {
     let v: serde_json::Value = serde_json::from_str(json).expect("запись боя");
     let int = |x: &serde_json::Value| x.as_i64().unwrap_or(0);
     let bt = &t().battle;
     let mut rt = RtBattle::new(10240);
     rt.diamond = true;
+    if !map.is_empty() {
+        rt.map = map.into();
+        rt.nav_sync();
+    }
     if siege {
         rt.map = "castle_arab_1".into();
         let c = castle(&rt.map).unwrap();
@@ -1479,6 +1475,22 @@ fn vm_battle(
             rt.set_post(bt, i, at, out);
         }
     }
+    rt
+}
+
+fn vm_battle(
+    json: &str,
+    siege: bool,
+    seed: u64,
+    ticks: u64,
+) -> (RtBattle, Vec<[i64; 3]>, Vec<[i64; 3]>) {
+    let track: Option<Vec<usize>> = std::env::var("KOH_TRACK")
+        .ok()
+        .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
+    let v: serde_json::Value = serde_json::from_str(json).expect("запись боя");
+    let int = |x: &serde_json::Value| x.as_i64().unwrap_or(0);
+    let bt = &t().battle;
+    let mut rt = vm_setup(json, siege, "");
     let row = |x: &serde_json::Value| [int(&x[0]), int(&x[1]), int(&x[2])];
     let vm: Vec<[i64; 3]> = v["curve"]
         .as_array()
@@ -1595,6 +1607,136 @@ fn vm_curves() {
                 .map(|r| format!("{:4} {:4}", r.2[k][1], r.2[k][2]))
                 .collect();
             println!("{at:3} | {ai:4} {own:4} | {}", us.join(" | "));
+        }
+    }
+}
+
+/// `cargo test field_remainder -- --ignored --nocapture`: чем поле расходится с VM — разброс зёрен, обходы,
+/// повороты, удары в бок и тыл, настоящие карты. Замер Q33, 20 зёрен.
+#[test]
+#[ignore = "печатает замер остатка поля"]
+fn field_remainder() {
+    let second = include_str!("../../docs/calibration/battle-rt/field-idle-2.json");
+    let bt = &t().battle;
+    let maps = ["field_1", "field_16", "field_20_plain", "field_5"];
+    for (name, json, at) in [
+        ("поле 1", VM_FIELD_1, [850, 1250]),
+        ("поле 2", second, [800, 1000]),
+    ] {
+        println!(
+            "{name}: люди ИИ / игрока на {}-й и {}-й с",
+            at[0] / 10,
+            at[1] / 10
+        );
+        for mode in 0..3 {
+            let mut men: [[Vec<i64>; 2]; 2] = Default::default();
+            // то же через 30 с после первой потери: сдвиг начала боя сюда не входит
+            let mut since: [Vec<i64>; 2] = Default::default();
+            let (mut first, mut detours, mut leaps, mut leap_px) = (0, 0, 0, 0);
+            let mut from = [[0u64; 4]; 2];
+            for seed in 1..=20u64 {
+                let map = if mode == 2 {
+                    maps[seed as usize % 4]
+                } else {
+                    ""
+                };
+                let mut rt = vm_setup(json, false, map);
+                let count = |rt: &RtBattle, side: Side| -> i64 {
+                    let on = rt
+                        .squads
+                        .iter()
+                        .filter(|s| s.side == side && s.status.active());
+                    on.map(|s| s.alive as i64).sum()
+                };
+                let full = [Side::Attacker, Side::Defender].map(|s| count(&rt, s));
+                let (mut gone, mut hit) = ([false; 2], None);
+                for k in 0..=at[1].max(1300) {
+                    let now = [Side::Attacker, Side::Defender].map(|s| count(&rt, s));
+                    if hit.is_none() && now != full {
+                        hit = Some(k);
+                        first += k;
+                    }
+                    if hit.is_some_and(|h| k == h + 300) {
+                        since[0].push(now[0]);
+                        since[1].push(now[1]);
+                    }
+                    if let Some(n) = at.iter().position(|&x| x == k) {
+                        men[n][0].push(now[0]);
+                        men[n][1].push(now[1]);
+                    }
+                    let was: Vec<_> = rt.squads.iter().map(|s| (s.pos, s.detour.len())).collect();
+                    let time = rt.now();
+                    rt.step(&RtEnv {
+                        bt,
+                        seed,
+                        battle: 1,
+                        forest: false,
+                        height: 0,
+                    });
+                    if mode == 1 {
+                        rt.squads.iter_mut().for_each(|s| s.detour.clear());
+                    }
+                    for (s, &(pos, len)) in rt.squads.iter().zip(&was) {
+                        if s.side == Side::Attacker {
+                            detours += (len == 0 && s.detour.len() == 2) as u32;
+                            let d = s.pos.dist(pos) / PX;
+                            leaps += (d > 40) as u32;
+                            leap_px += if d > 40 { d } else { 0 };
+                        }
+                        // раз в секунду: откуда бьют того, с кем дерутся врукопашную
+                        let near = s.enemy.map(|e| &rt.squads[e as usize]);
+                        if let Some(e) = near
+                            && k % 10 == 0
+                            && s.status.active()
+                            && s.contact_ms > 0
+                            && time.saturating_sub(s.contact_ms) < 1000
+                            && s.pos.dist(e.pos) < 200 * PX
+                        {
+                            let q = quarter(s.pos - e.pos, e.face) as usize;
+                            from[(s.side == Side::Defender) as usize][q] += s.alive as u64;
+                        }
+                    }
+                    for (a, g) in gone.iter_mut().enumerate() {
+                        let army = a as ArmyId + 1;
+                        let fallen = rt.squads.iter().any(|s| {
+                            s.guard
+                                && s.army == Some(army)
+                                && !s.status.active()
+                                && s.status != Status::Fleeing
+                        });
+                        if fallen && !*g {
+                            *g = true;
+                            rt.army_leaves(army);
+                        }
+                    }
+                }
+            }
+            let show = |v: &mut Vec<i64>| {
+                v.sort_unstable();
+                let mean = v.iter().sum::<i64>() / v.len() as i64;
+                format!("{mean} ({}…{}…{})", v[0], v[v.len() / 2], v[v.len() - 1])
+            };
+            let [a, b] = &mut men;
+            println!(
+                "  {}: {} / {}; {} / {}; +30 с {} / {}",
+                ["как есть", "без обходов", "на картах"][mode],
+                show(&mut a[0]),
+                show(&mut a[1]),
+                show(&mut b[0]),
+                show(&mut b[1]),
+                show(&mut since[0]),
+                show(&mut since[1]),
+            );
+            let pct = |q: [u64; 4]| q.map(|x| x * 100 / q.iter().sum::<u64>().max(1));
+            println!(
+                "    первая потеря {} с, обходов {} и рывков {} (по {} px) на бой, ИИ бьёт фронт/тыл/лево/право {:?} %, игрок {:?} %",
+                first / 200,
+                detours / 20,
+                leaps / 20,
+                leap_px / leaps.max(1) as i64,
+                pct(from[0]),
+                pct(from[1]),
+            );
         }
     }
 }
