@@ -238,6 +238,8 @@ struct BattleNews {
     seen_report: u64,
     /// Имена маршалов боёв игрока (павшие уходят из двора — имя нужно табличке).
     names: BTreeMap<(usize, KnightId), String>,
+    /// Отряды боёв игрока, бегущие сейчас (журнал консоли: бегство временное, Q31).
+    routed: BTreeSet<(BattleId, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -494,7 +496,7 @@ pub fn fighter_label(t: &crate::sim::SimTables, x: &Fighter) -> String {
 // отладочный бой, слежение, вести
 // ---------------------------------------------------------------------------------------------
 
-/// Shift+B: мятежники у своей армии и бой с ними (смоук Q15).
+/// Shift+B: мятежники у своей армии и бой с ними (смоук Q15); с Ctrl — королю выданы отряды, силы равны (Q31).
 #[allow(clippy::too_many_arguments)]
 fn debug_battle(
     keys: Res<ButtonInput<KeyCode>>,
@@ -545,7 +547,12 @@ fn debug_battle(
         famous: false,
         patron: None,
     };
-    let Some(r) = w.spawn_rebel_army(&tables, prov, DEBUG_REBELS, tag) else {
+    let even = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    if even {
+        super::battle_view::debug_squads(w, &tables, id);
+    }
+    let n = if even { 6 } else { DEBUG_REBELS };
+    let Some(r) = w.spawn_rebel_army(&tables, prov, n, tag) else {
         view.msg = "Мятежники не встали (нет отрядов края).".into();
         return;
     };
@@ -663,6 +670,28 @@ fn follow_battles(
             });
         }
         if let Some(f) = w.combat.fights.get(&bid) {
+            for (i, x) in f.fighters.iter().enumerate() {
+                let was = news.routed.contains(&(bid, i));
+                if x.routed() != was {
+                    let what = match (was, x.state) {
+                        (false, _) => "бежит",
+                        (_, FState::Fighting) => "снова в строю",
+                        _ => "выбыл",
+                    };
+                    let ours = if x.side == side { "наш" } else { "чужой" };
+                    info!(
+                        "бой Q31: {bid}, {ours} отряд {i} — {what} на {}-й с; бойцов {}, мораль {}",
+                        f.round,
+                        x.men,
+                        x.morale
+                    );
+                    if was {
+                        news.routed.remove(&(bid, i));
+                    } else {
+                        news.routed.insert((bid, i));
+                    }
+                }
+            }
             for (_, n) in f.notes.iter().skip(read.unwrap_or(0)) {
                 if let Note::MarshalFell {
                     side: s,
@@ -696,6 +725,7 @@ fn follow_battles(
     }
     let alive: BTreeSet<BattleId> = w.armies.battles.keys().copied().collect();
     news.known.retain(|b, _| alive.contains(b));
+    news.routed.retain(|(b, _)| alive.contains(b));
     // новые отчёты
     if w.combat.next_report > news.seen_report {
         let new = (w.combat.next_report - news.seen_report) as usize;

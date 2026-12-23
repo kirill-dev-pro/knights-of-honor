@@ -965,6 +965,27 @@ fn rebuild_lead(
 // отладочный бой в боевом виде
 // ---------------------------------------------------------------------------------------------
 
+/// Маршал с одной гвардией — в бою смотреть не на что: отладке выдаём по отряду каждого рода войск.
+pub(super) fn debug_squads(
+    w: &mut crate::sim::SimWorld,
+    tables: &crate::sim::SimTables,
+    id: crate::sim::army::ArmyId,
+) {
+    if let Some(x) = w.armies.armies.get_mut(&id)
+        && x.squads.is_empty()
+    {
+        x.squads = ["swordsman", "spearman", "archer", "archer", "cavalry"]
+            .iter()
+            .filter_map(|u| tables.army.unit(u))
+            .map(|u| crate::sim::army::Squad::full(&tables.army, u))
+            .collect();
+        info!(
+            "бой Q16: отладка — королю выдано отрядов {}",
+            x.squads.len()
+        );
+    }
+}
+
 /// Shift+G: мятежники у своей армии и бой сразу в боевом виде (как Shift+B для панели Q15);
 /// с Alt — на переправе, с Ctrl — у лагеря мятежников. Shift+' — самый большой бой в поле: по 18 отрядов
 /// (две полные армии) на сторону, замер кадров.
@@ -1012,20 +1033,7 @@ fn debug_scene(
     if let Some(x) = w.armies.armies.get_mut(&r) {
         x.pos = [pos[0] + 60 * crate::sim::army::MPX, pos[1]];
     }
-    // маршал с одной гвардией — в бою смотреть не на что: отладке выдаём по отряду каждого рода войск
-    if let Some(x) = w.armies.armies.get_mut(&id)
-        && x.squads.is_empty()
-    {
-        x.squads = ["swordsman", "spearman", "archer", "archer", "cavalry"]
-            .iter()
-            .filter_map(|u| tables.army.unit(u))
-            .map(|u| crate::sim::army::Squad::full(&tables.army, u))
-            .collect();
-        info!(
-            "бой Q16: отладка — королю выдано отрядов {}",
-            x.squads.len()
-        );
-    }
+    debug_squads(w, &tables, id);
     if big {
         for a in [id, r] {
             let Some(x) = w.armies.armies.get_mut(&a) else {

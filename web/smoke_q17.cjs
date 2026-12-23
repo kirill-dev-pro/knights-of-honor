@@ -186,22 +186,25 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   }
   // 7. исход: табличка исхода Q15 — «Город взят — взятие власти»
   await waitLog(done, s1, 60);
+  // часы карты — на паузу сразу: пока сценарий ходит по табличкам и ищет провинцию, страт-слой успевал отдать её
+  // другому (бывало: Германия аннексирует Шампань) — проверка владельца ловила чужое событие
+  await key('KeyP', 200);
+  const own = logs.slice(s1).find((l) => l.includes(done));
+  if (!own.includes('Победа')) throw new Error(`свой штурм не удался: ${own}`);
   await key('NumpadMultiply', 200);
   await page.waitForTimeout(900);
   await shot('08_outcome_plaque');
-  const s2 = logs.length;
   await click(272 + 240, 170 + 330 - 24, 900); // «Хорошо»
   await page.waitForTimeout(1500);
   // взятый город поднимает лоялистов (Q18): их бой — «Наблюдать», чтобы свиток не закрывал карту
-  if (has('бой Q16: свиток', s2)) {
+  let loyal;
+  const watch = async () => {
+    const m = logs.slice(s1).map((l) => l.match(/бой Q16: свиток (\d+) — «Веду сам»/)).filter((x) => x && x[1] !== bid);
+    if (loyal || !m.length) return;
+    loyal = m[0][1];
     await click(312 + 212 + 70, 220 + 250 + 18, 900);
-    await waitLog('бой Q15: исход', s2, 60);
-    // табличка встаёт не в тот же кадр, что строка исхода: «Хорошо» — с запасом
-    await page.waitForTimeout(2000);
-    // лоялисты напали на армию игрока: табличка «Победа!» / «Поражение» сходится с «Победил:»
-    await shot('08b_loyalists_plaque');
-    await click(272 + 240, 170 + 330 - 24, 1500);
-  }
+  };
+  await watch();
   await page.mouse.move(...at(900, 600));
   await page.waitForTimeout(900);
   await shot('09_authority_map');
@@ -230,6 +233,22 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   // 8. полит-карта (F10): взятая провинция — фиолетовая «взятия власти» со штриховкой цветом Франции
   await key('F10', 1500);
   await shot('10_authority_polit');
+
+  await key('F10', 900);
+
+  // 9. часы дальше: бой с лоялистами
+  await key('KeyP', 1500);
+  await watch();
+  if (loyal) {
+    await key('NumpadMultiply', 200);
+    await waitLog(`бой Q15: исход ${loyal} `, s1, 90);
+    await key('NumpadMultiply', 200);
+    // табличка встаёт не в тот же кадр, что строка исхода: «Хорошо» — с запасом
+    await page.waitForTimeout(2000);
+    // лоялисты напали на армию игрока: табличка «Победа!» / «Поражение» сходится с «Победил:»
+    await shot('08b_loyalists_plaque');
+    await click(272 + 240, 170 + 330 - 24, 1500);
+  }
 
   if (process.env.SMOKE_LOGS) console.log(logs.join('\n'));
   const bad = logs.filter((l) => /pageerror|panicked|error:/.test(l));
