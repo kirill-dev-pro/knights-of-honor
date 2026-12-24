@@ -713,13 +713,18 @@ fn employ(
     at: Option<ProvinceId>,
 ) -> Result<(), String> {
     let r = match c {
-        Cand::Hire => w.hire_knight(t, kt, k, prof, 0, at).map(|_| ()),
+        Cand::Hire => w.hire_knight(t, kt, k, prof, 0, at),
         Cand::Royal(r) => match royal(w, k, r) {
-            Seat::Reserve(i) => w.assign_royal(t, k, i, prof).map(|_| ()),
+            Seat::Reserve(i) => w.assign_royal(t, k, i, prof),
             _ => return Ok(()),
         },
     };
-    r.map_err(|e| action_error_ru(&e))
+    let id = r.map_err(|e| action_error_ru(&e))?;
+    // полководец выходит у города выбранной провинции, а не у столицы, как стартовый
+    if let (Profession::Marshal, Some(p)) = (prof, at) {
+        let _ = w.create_army(t, kt, k, id, p);
+    }
+    Ok(())
 }
 
 fn mission(
