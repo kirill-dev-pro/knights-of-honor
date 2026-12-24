@@ -141,6 +141,10 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   // король стоит у ворот (Q38, `x:5fb4f0`): нанимать — войти в город, ПКМ по замку
   await click(430, 290, 3000, 'right');
   await key('Tab', 1200);
+  // склад на старте пуст (Q40), а отряду нужна еда: 20 секунд на ×10 (Numpad * — туда и обратно)
+  await key('NumpadMultiply', 150);
+  await page.waitForTimeout(20000);
+  await key('NumpadMultiply', 150);
   await click(573, 660, 1200);
   for (const x of [591, 591, 591, 683]) await click(x, 434, 700);
   await click(759, 620, 600); // закрыть найм

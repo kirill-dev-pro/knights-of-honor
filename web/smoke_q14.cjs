@@ -1,7 +1,8 @@
 // Smoke армий (Q14) в headless Chromium → кадры docs/smoke/q14/: старт кампании за Францию (меню, как
-// web/smoke_start.cjs), армия короля у столицы (Tab), найм маршала при дворе (K) — его армия встаёт у столицы, окно найма (вкладки, цены, серые /
-// красные причины), найм 2–3 отрядов, поход (Numpad 7 + ПКМ по провинции в нескольких переходах), армия идёт
-// по провинциям с фигурками отрядов, путь отмечен точками. Запуск как у web/smoke.cjs (PWCORE, CHROME, URL;
+// web/smoke_q15.cjs), армия маршала у ворот столицы (Tab), вход в город (ПКМ по замку), окно «Нанять армию» с
+// подсказкой, покупка четырёх отрядов, найм второго маршала на верхней панели (место → «нанять рыцаря» → полководец →
+// провинция), поход (Numpad 7 + ПКМ): армия идёт по провинциям, путь отмечен точками. Склад города на старте пуст
+// (Q40), поэтому до найма ждём еду на скорости ×10. Запуск как у web/smoke.cjs (PWCORE, CHROME, ANGLE, URL;
 // SMOKE_LOGS=1 — консоль):
 //
 //   URL=http://127.0.0.1:8080/ node web/smoke_q14.cjs docs/smoke/q14
@@ -11,9 +12,9 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   const out = process.argv[2] || '.';
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    args: [`--use-angle=${process.env.ANGLE || 'swiftshader'}`, '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1 });
   const logs = [];
   page.on('console', (m) => logs.push(m.type() + ': ' + m.text()));
   page.on('pageerror', (e) => logs.push('pageerror: ' + e.message));
@@ -33,8 +34,8 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await waitLog('армии: граф карты');
   await page.waitForTimeout(2500);
 
-  // экран 1024×768 по центру окна 1280×900: смещение (128, 66)
-  const off = { x: 128, y: 66 };
+  // окно 1024×768: панели пристыкованы к краям окна (4bab91c)
+  const off = { x: 0, y: 0 };
   const at = (x, y) => [off.x + x, off.y + y];
   const shot = (name) => page.screenshot({ path: `${out}/${name}.png`, clip: { x: off.x, y: off.y, width: 1024, height: 768 } });
   const click = async (x, y, wait = 600, button = 'left') => {
@@ -47,8 +48,7 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   };
   const mid = (x, y, w, h) => [x + w / 2, y + h / 2];
 
-  // 0. старт кампании как у игрока (web/smoke_start.cjs): «Один игрок» → «Европа» → Франция
-  //    (Средневековье: семь своих провинций подряд, есть куда идти по своей земле) → «Играть»
+  // 0. старт кампании: «Один игрок» → «Европа» → Франция → «Играть»
   await click(890, 271, 900);
   await click(880, 271, 1500);
   await click(400, 370, 900);
@@ -56,72 +56,58 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await click(...mid(861, 687, 126, 53), 600);
   await waitLog('карта партии', before);
   await page.waitForTimeout(2500);
-  // окно двора (132, 104); окно найма (560, 300); панель армии (0, 617)
-  const court = (x, y) => [132 + x, 104 + y];
-  const rec = (x, y) => [560 + x, 300 + y];
-  const panel = (x, y) => [x, 617 + y];
-  const row = (i) => rec(214 + 104, 68 + 26 * i + 12);
 
-  await key('p', 300); // пауза: кадры сравнимы
-
-  // 1. Tab — армия короля у столицы, панель армии (портрет, гвардия, обоз, приказы)
+  // 1. Tab — армия маршала у ворот столицы, панель армии
   await key('Tab', 1200);
-  await shot('01_king_army_panel');
+  await shot('01_army_at_gates');
 
-  // 2. двор: нанять маршала (вторая кнопка — кандидат 2) → у столицы встаёт вторая армия
-  await key('k', 900);
-  await click(...court(24 + 110, 470 + 12), 900);
-  await click(...court(280 + 150 + 49, 170 + 59), 500);
-  await click(...court(280 + 80, 464 + 12), 900);
-  await key('Escape', 500);
-  // копим золото на отряды: 8× на время GOLD_WAIT_MS
-  await key('p', 200);
-  for (let i = 0; i < 4; i++) await key(']', 150);
-  await page.waitForTimeout(Number(process.env.GOLD_WAIT_MS || 60000));
-  await key('p', 300);
-  for (let i = 0; i < 4; i++) await key('[', 100);
-  await key('Tab', 1200); // король → армия нового маршала
-  await shot('02_marshal_army_at_capital');
+  // 2. ПКМ по замку — армия входит; ждём еду на складе (на старте он пуст), панель города с армией
+  await click(430, 290, 3000, 'right');
+  await key('Tab', 1200);
+  await key('NumpadMultiply', 150);
+  await page.waitForTimeout(Number(process.env.FOOD_WAIT_MS || 30000));
+  await key('NumpadMultiply', 150);
+  await key('p', 300); // пауза: кадры сравнимы
+  await shot('02_army_in_town');
 
-  // 3. окно найма: вкладки, цены, причины (подсказка у первой строки)
-  await click(...panel(190 + 33, 12 + 12), 900);
-  await page.mouse.move(...at(...row(0)));
+  // 3. «Вербовать войска»: подсказка отряда, покупка, отряды в армии
+  await click(573, 660, 1200);
+  await page.mouse.move(...at(591, 434));
   await page.waitForTimeout(700);
-  await shot('03_recruit_kingdom_tab');
-  await click(...rec(214 + 53 + 25, 44 + 10), 700);
-  await page.mouse.move(...at(...row(0)));
+  await shot('03_recruit_dialog');
+  for (const x of [591, 591, 591, 683]) await click(x, 434, 700);
+  await page.mouse.move(...at(900, 300));
   await page.waitForTimeout(700);
-  await shot('04_recruit_local_tab');
+  await shot('04_recruited_squads');
+  await click(759, 620, 600); // закрыть найм
 
-  // 4. нанять 3 отряда (строки списка «Край»); затем «Особые»
-  for (const i of (process.env.ROWS || '0,0,0').split(',').map(Number)) {
-    await click(...row(i), 700);
-  }
-  await page.mouse.move(...at(...panel(193 + 20, 92 + 20)));
-  await page.waitForTimeout(700);
-  await shot('05_recruited_squads');
-  await click(...rec(214 + 106 + 25, 44 + 10), 700);
-  await page.mouse.move(...at(...row(0)));
-  await page.waitForTimeout(700);
-  await shot('06_recruit_special_tab');
-  await click(...rec(402 + 14, 226 + 14), 600); // закрыть найм
+  // 4. второй маршал: пустое место двора → «нанять рыцаря» → полководец → провинция
+  await click(333, 55, 700);
+  await shot('05_court_members');
+  await click(405, 111, 700);
+  await shot('06_court_posts');
+  await click(241, 112, 700);
+  await shot('07_marshal_place');
+  await click(321, 152, 900); // первая провинция списка — Анжу: полководец выходит у её города
+  await key('Tab', 1200);
+  await shot('08_second_marshal');
 
-  // 5. поход: карта мельче (− × 7; армия в центре), Numpad 7, ПКМ по Анжу — два перехода по своей земле
-  //    (Шампань → Орлеан → Анжу; TARGET — точка экрана); путь — точки у замков
+  // 5. поход по своей земле: первая армия (Tab), карта мельче, Numpad 7, ПКМ — путь точками; армия выходит из города
+  await key('Tab', 1200);
   for (let i = 0; i < 7; i++) await key('Minus', 150);
   await page.waitForTimeout(500);
   await key('Numpad7', 400);
   const [tx, ty] = (process.env.TARGET || '111,544').split(',').map(Number);
   await click(tx, ty, 800, 'right');
-  await shot('07_march_ordered_path');
+  await shot('09_march_ordered_path');
   for (let i = 0; i < 6; i++) await key('Equal', 150); // крупнее: фигурки отрядов видны
   await key('p', 200);
-  await key(']', 150); // ×2
-  for (let s = 1; s <= 3; s++) {
+  await key('BracketRight', 150); // ×2
+  for (let s = 1; s <= 2; s++) {
     await page.waitForTimeout(Number(process.env.STEP_MS || 4000));
-    await key('Tab', 250); // армия маршала → король → снова маршал: камера на походе
+    await key('Tab', 250); // первая армия → вторая → снова первая: камера на походе
     await key('Tab', 700);
-    await shot(`${String(7 + s).padStart(2, '0')}_marching_${s}`);
+    await shot(`${9 + s}_marching_${s}`);
   }
   await key('p', 300);
 
