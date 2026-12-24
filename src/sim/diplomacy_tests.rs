@@ -775,11 +775,12 @@ fn trade_ends_with_a_grudge() {
     w.open_trade_route(t(), en, fr, id, mode).unwrap();
     let rel = w.relation(en, fr);
     let stars = w.king_talent(en, super::family::Talent::Diplomacy);
+    let cost = dt().merchant_recall_rel(stars);
+    // подсказка приказа предупреждает о том же (`x:4f6c50`)
+    assert_eq!(w.merchant_recall_cost(t(), en, id), Some((fr, cost)));
     w.stop_trade(t(), en, id).unwrap();
-    assert_eq!(
-        w.relation(en, fr) as i64,
-        rel as i64 + dt().merchant_recall_rel(stars)
-    );
+    assert_eq!(w.relation(en, fr) as i64, rel as i64 + cost);
+    assert_eq!(w.merchant_recall_cost(t(), en, id), None);
     let rel = w.relation(en, fr) as i64;
     let profit = w.trade_profit(t(), fr, en);
     w.break_trade(t(), en, fr).unwrap();

@@ -755,16 +755,22 @@ impl SimWorld {
         -self.trade_profit(t, b, a) * DiplTables::from_sim(t).rel_trade_break / 10
     }
 
-    /// Купец `id` отозван с пути (`x:62dbf0`): партнёр обижен на игрока, тем меньше, чем искуснее в дипломатии
-    /// его король (`TPKS0…3`). ИИ отзывает своих даром.
+    /// Во что обойдётся игроку отзыв купца `id` с пути (`x:62dbf0`): партнёр и на сколько он обидится — тем меньше,
+    /// чем искуснее в дипломатии король (`TPKS0…3`). `None` — не торгует, даром или держава ИИ.
+    pub fn merchant_recall_cost(
+        &self,
+        t: &SimTables,
+        k: usize,
+        id: KnightId,
+    ) -> Option<(usize, i64)> {
+        let partner = (self.kingdoms[k].routes.iter().find(|r| r.merchant == id))?.partner;
+        let v = DiplTables::from_sim(t).merchant_recall_rel(self.king_talent(k, Talent::Diplomacy));
+        (self.player == Some(k) && v != 0).then_some((partner, v))
+    }
+
+    /// Купец `id` отозван с пути (`x:62dbf0`).
     pub(crate) fn merchant_recalled(&mut self, t: &SimTables, k: usize, id: KnightId) {
-        let route = self.kingdoms[k].routes.iter().find(|r| r.merchant == id);
-        let Some(partner) = route.map(|r| r.partner) else {
-            return;
-        };
-        if self.player == Some(k) {
-            let stars = self.king_talent(k, Talent::Diplomacy);
-            let v = DiplTables::from_sim(t).merchant_recall_rel(stars);
+        if let Some((partner, v)) = self.merchant_recall_cost(t, k, id) {
             self.diplomacy.relations.add(k, partner, v);
         }
         self.kingdoms[k].routes.retain(|r| r.merchant != id);

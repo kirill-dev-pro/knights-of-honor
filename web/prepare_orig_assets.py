@@ -169,14 +169,17 @@ def parse(path):
 
 def texts():
     out = {}
-    # `newsf` — поздние дополнения: только ключи, которых нет в основных таблицах
-    for d in TABLE_DIRS + ('newsf',):
-        base = set(out) if d == 'newsf' else ()
+    # `newsf` и `newpatch1` — поздние дополнения: только ключи, которых нет в основных таблицах (из патча — подсказки)
+    late = ('newsf', 'newpatch1')
+    for d in TABLE_DIRS + late:
+        base = set(out) if d in late else ()
         for p in sorted(glob.glob(os.path.join(TEXTS, d, '*'))):
             name = os.path.basename(p)
             if not re.search(r'\.(ini|txt|in2)$', name, re.I) or name.startswith('all AI') or 'layout' in name or name.startswith(('dump', 'mp')):
                 continue
             table = os.path.splitext(name)[0].split(';')[0].strip().lower()
+            if d == 'newpatch1' and table != 'ui_help':
+                continue
             for k, v in parse(p):
                 v = v.replace('\\n', '\n').strip().strip('"')
                 if v and '%s;%s' % (table, k) not in base:

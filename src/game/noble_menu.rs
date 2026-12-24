@@ -1256,7 +1256,13 @@ fn draw_orders(c: &mut Canvas<Act>, cx: &Cx, who: Who, list: &[(String, bool)]) 
         let r = IRect::new(6 + 36 * i as i32, 14, 33, 33);
         let act = Act::Order(o.clone());
         c.button(&format!("noble/actions/{o}"), r, 4, false, *on, act, || {
-            cx.order_tip(o, kn, |n, k| match (n, who) {
+            // отзыв купца, от которого портятся отношения, — с предупреждением (`x:4f6c50`)
+            let anger = (id.filter(|_| o == "stop_trade"))
+                .and_then(|id| cx.w.merchant_recall_cost(cx.t, cx.k, id));
+            let key = if anger.is_some() { "stop_trade_rel" } else { o };
+            cx.order_tip(key, kn, |n, k| match (n, who) {
+                ("RELATION", _) => anger.map(|a| a.1.to_string()),
+                ("TKINGDOM", _) => anger.map(|a| cx.names.kingdom(a.0, k)),
                 ("COST", Who::Knight(id)) => Some(cost_line(cx, id, o)),
                 ("PARAM", Who::Prisoner(i)) => {
                     let p = &cx.w.kingdoms[cx.k].court.prisoners[i];
