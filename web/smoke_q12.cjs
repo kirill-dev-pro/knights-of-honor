@@ -90,8 +90,11 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await key('p', 400);
   await key('c', 1200);
   const n = logs.length;
+  const gave = () => logs.slice(n).some((l) => l.includes('вера: Donate') && l.includes('принято'));
   await click(...win(96, 213), 1200);
-  const donated = logs.slice(n).some((l) => l.includes('вера: Donate') && l.includes('принято'));
+  // идёт крестовый поход — в окне лишняя строка, кнопка на строку ниже
+  if (!gave()) await click(...win(96, 229), 1200);
+  const donated = gave();
   logs.slice(n).filter((l) => l.includes('вера:')).forEach((l) => console.log(l));
   await hover(...win(600, 500), 600);
   await shot('05_donated_to_pope');
