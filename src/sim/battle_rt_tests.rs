@@ -1756,3 +1756,120 @@ fn field_remainder() {
         }
     }
 }
+
+/// Игрок стоит без приказов против четырёх отрядов бунтовщиков (проба Q36): бой `seed`.
+fn idle_against_rebels(seed: u64) -> (SimWorld, BattleId) {
+    let t = t();
+    let (mut w, k, _, cap, _, a, _) = war_line();
+    w.seed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    w.combat.rules.live = true;
+    w.player = Some(k);
+    add_squads(&mut w, a, &["militia"; 4]);
+    let tag = RebelTag {
+        against: k,
+        loyalist: false,
+        famous: false,
+        patron: None,
+    };
+    let r = w.spawn_rebel_army(t, cap, 4, tag).unwrap();
+    w.refresh_battle_edges(kt());
+    let id = w
+        .request_battle(t, BattleKind::OpenField, cap, vec![a], vec![r])
+        .unwrap();
+    w.battle_lead(id, LeadChoice::Lead);
+    w.combat.hold = Some(id);
+    w.advance(t, 100);
+    w.fight_deploy(id);
+    (w, id)
+}
+
+/// Проба: сколько длится бой с бунтовщиками, если игрок не отдаёт приказов (200 боёв, предел 3000 с).
+#[test]
+#[ignore]
+fn idle_battles_length() {
+    let mut all: Vec<_> = (0..200)
+        .map(|seed| {
+            let (mut w, id) = idle_against_rebels(seed);
+            (finish(&mut w, id, 3000), seed)
+        })
+        .collect();
+    all.sort();
+    eprintln!("секунды, посев: {all:?}");
+}
+
+/// Те же бои, что прежде не кончались: 0, 25, 29, 51 — отход от одного касания; 139 — двое бойцов застряли в
+/// чужом строю и держали отряд; 178 и 113 — ИИ без конца менял цель; 192 — стрелки встали там, откуда не
+/// достают; 293 — центр отряда шагал в угол дома и назад.
+#[test]
+fn idle_battles_end() {
+    for seed in [0, 25, 29, 51, 139, 178, 113, 192, 293] {
+        let (mut w, id) = idle_against_rebels(seed);
+        let s = finish(&mut w, id, 2000);
+        assert!(s < 2000, "посев {seed}: бой не кончился");
+    }
+}
+
+/// Отряд `i` перебит на месте.
+fn wipe(rt: &mut RtBattle, i: usize) {
+    for m in rt.men_of(i) {
+        rt.men[m].act = Act::Gone;
+    }
+    rt.squads[i].alive = 0;
+    rt.squads[i].status = Status::Dead;
+}
+
+#[test]
+fn army_without_a_marshal_falls_with_its_first_squad() {
+    // (чей отряд перебит, кончился ли бой): у бунтовщиков головной и второй, у игрока с маршалом — первый
+    for (k, over) in [(5, true), (6, false), (1, false)] {
+        let (mut w, id) = idle_against_rebels(1);
+        let rebels = w.armies.battles[&id].defenders[0];
+        wipe(
+            w.combat.fights.get_mut(&id).unwrap().rt.as_mut().unwrap(),
+            k,
+        );
+        assert_eq!(finish(&mut w, id, 10) < 10, over, "отряд {k}");
+        if over {
+            // остальные три ушли живыми, бой сам не начинается снова
+            assert_eq!(w.armies.get(rebels).unwrap().squads.len(), 3);
+            w.advance(t(), 5000);
+            assert!(w.armies.get(rebels).unwrap().in_battle().is_none());
+        }
+    }
+}
+
+#[test]
+fn low_morale_alone_is_no_retreat() {
+    // `x:69cc80`: отходят, лишь если за последние 2 с кого-то убили; касания мало
+    let mut rt = RtBattle::new(4000);
+    squad(&mut rt, Side::Attacker, "swordsman", 30, 1000, 2000);
+    let b = squad(&mut rt, Side::Defender, "swordsman", 30, 1700, 2000);
+    rt.squads[b].ctx.morale = t().battle.levels.retreat;
+    run(&mut rt, 40, |_| false);
+    rt.squads[b].contact_ms = rt.now();
+    run(&mut rt, 20, |_| false);
+    assert!(rt.squads[b].morale <= t().battle.levels.retreat);
+    assert!(!noted(&rt, b, RtNote::Retreat));
+    let now = rt.now();
+    rt.squads[b].losses.push(now);
+    run(&mut rt, 11, |_| false);
+    assert!(noted(&rt, b, RtNote::Retreat));
+}
+
+#[test]
+fn archers_step_closer_to_a_thinned_enemy() {
+    // центры в дальности (700), а живы у врага лишь двое в заднем ряду: стоять без выстрела нельзя
+    let mut rt = RtBattle::new(4000);
+    let a = squad(&mut rt, Side::Attacker, "archer", 20, 1000, 2000);
+    let b = squad(&mut rt, Side::Defender, "militia", 40, 1670, 2000);
+    let mut men: Vec<_> = rt.men_of(b).collect();
+    men.sort_by_key(|&m| -rt.men[m].pos.x);
+    for &m in &men[2..] {
+        rt.men[m].act = Act::Gone;
+    }
+    rt.squads[b].alive = 2;
+    rt.squads[b].stand = true;
+    rt.order_attack(&t().battle, a, b, false);
+    run(&mut rt, 100, |r| !r.shots.is_empty());
+    assert!(!rt.shots.is_empty(), "{:?}", rt.squads[a].status);
+}

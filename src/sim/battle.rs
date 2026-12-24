@@ -1028,6 +1028,18 @@ pub enum LeadChoice {
 }
 
 impl Fight {
+    /// Армия без маршала (бунтовщики, ополчение), у которой перебит первый отряд, стороны не держит:
+    /// `x:57b2f0` смотрит на людей головного отряда. Сдавшийся головной людей не теряет — не в счёт.
+    pub fn headless(&self, army: ArmyId) -> bool {
+        self.armies
+            .iter()
+            .any(|a| a.army == army && a.marshal.is_none())
+            && self
+                .fighters
+                .iter()
+                .any(|x| x.src == Src::Squad(army, 0) && x.state == FState::Dead)
+    }
+
     pub fn side_men(&self, s: Side) -> u32 {
         self.fighters
             .iter()

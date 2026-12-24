@@ -4,6 +4,9 @@
 use super::super::battle_nav::{Castle, PieceKind, castle};
 use super::*;
 
+/// Столько цель, выглянувшая из-за чужого строя, ещё не годна ([`RtBattle::screen`]).
+const SHUT_MS: u64 = 5000;
+
 /// Вид задачи (`x:867b0c`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Task {
@@ -352,7 +355,7 @@ impl RtBattle {
                 let afloat = self.in_water(s.pos);
                 let holds = self.defends == Some(s.side) && !self.sally && !afloat;
                 let far = holds && self.gap(i, j) > u.max_range.max(500) * PX && !city;
-                !far && !self.screened(i, j)
+                !far && s.screens.iter().all(|x| x.0 != j as u16)
             }
             Task::Gate(_) => !attack || !u.ranged && !u.siege,
             Task::Tower(_) => !u.mounted && (!attack || open),
@@ -374,6 +377,9 @@ impl RtBattle {
             .collect();
         if mine.is_empty() {
             return;
+        }
+        for &i in &mine {
+            self.screen(i, now);
         }
         let machines = self
             .squads
@@ -554,14 +560,32 @@ impl RtBattle {
         best
     }
 
-    /// Цель за чужим строем (`x:6a7e80`, `6aab40`): в 200…1500 px на прямой к ней (шаг 100) другой вражеский
-    /// отряд ближе 300 px и ближе самой цели.
+    /// Цели за чужим строем (`x:6a7e80`, `6aab40`): в 200…1500 px на прямой к ней (шаг 100) другой вражеский
+    /// отряд ближе 300 px и ближе самой цели. Однажды закрытая (набор `+0x1dc`) закрыта и до 3000 px, пока прямая
+    /// не свободна: иначе отряд у самой границы бросает её и берёт снова без конца. По той же причине
+    /// открывшаяся цель годна не сразу, а через [`SHUT_MS`] (решение порта).
+    fn screen(&mut self, i: usize, now: u64) {
+        let s = &self.squads[i];
+        let mut shut = Vec::new();
+        for (j, o) in self.squads.iter().enumerate() {
+            if o.side == s.side || !o.targetable() {
+                continue;
+            }
+            let was = s.screens.iter().find(|x| x.0 == j as u16).map(|x| x.1);
+            let closed = match s.pos.dist(o.pos) / PX {
+                200..=1500 => self.screened(i, j),
+                1501..=3000 => was.is_some() && self.screened(i, j),
+                _ => continue,
+            };
+            let until = if closed { Some(now + SHUT_MS) } else { was };
+            shut.extend(until.filter(|&t| t > now).map(|t| (j as u16, t)));
+        }
+        self.squads[i].screens = shut;
+    }
+
     fn screened(&self, i: usize, j: usize) -> bool {
         let (a, b) = (self.squads[i].pos, self.squads[j].pos);
         let l = a.dist(b);
-        if !(200 * PX..=1500 * PX).contains(&l) {
-            return false;
-        }
         let Some(dir) = (b - a).unit() else {
             return false;
         };

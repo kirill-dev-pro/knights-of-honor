@@ -565,6 +565,9 @@ pub struct RtSquad {
     /// Где стоял враг, когда путь искали.
     #[serde(default)]
     pub legs_to: P,
+    /// Враги за чужим строем и до какого времени ИИ их не берёт (`x:6a7e80`, набор `+0x1dc`).
+    #[serde(default)]
+    pub screens: Vec<(u16, u64)>,
     /// Своя палатка в лагере (место входа).
     #[serde(default)]
     pub tent: Option<P>,
@@ -1080,6 +1083,7 @@ impl RtBattle {
             legs: Vec::new(),
             legs_ms: 0,
             legs_to: P::default(),
+            screens: Vec::new(),
             tent: None,
             camped: false,
             home_up: false,
@@ -2053,7 +2057,10 @@ impl RtBattle {
             .last()
             .is_some_and(|&t| now.saturating_sub(t) < 2000);
         let again = s.status != Status::Retreating;
-        if m <= lv.retreat && !s.stand && again && (recent || s.contact_ms + 5000 > now) {
+        // `x:69cc80`: одного касания мало, нужна свежая потеря — иначе отряд подходит и отходит без конца. В штурме
+        // касание оставлено: без него к 75-й секунде у обороны 97 человек вместо 138, а в записи VM — 180
+        let pressed = self.wall.is_some() && s.contact_ms + 5000 > now;
+        if m <= lv.retreat && !s.stand && again && (recent || pressed) {
             self.retreat(bt, i, now);
         }
     }
@@ -2412,7 +2419,7 @@ impl RtBattle {
         let u = bt.rt(self.squads[i].unit);
         let d = self.squads[e].pos.dist(self.squads[i].pos);
         if u.ranged && self.squads[i].arrows > 0 && !self.squads[i].hold {
-            if d <= u.max_range * PX - 24 * PX {
+            if d <= u.max_range * PX - 24 * PX && self.in_shot(i, e, u.max_range * PX) {
                 // дошёл на дальность — SQ_FIGHTING (`sq_fight`): стрельба тоже утомляет, −1 за тик
                 self.squads[i].status = Status::Fighting;
                 self.squads[i].gait = GAIT_WALK;
@@ -2458,6 +2465,18 @@ impl RtBattle {
         if l > 16 * PX || !level {
             self.advance(bt, i, (to, self.squads[e].up), now, false);
         }
+    }
+
+    /// Хоть один стрелок отряда `i` достаёт кого-то из отряда `e`: центры в дальности, а от поредевшего врага
+    /// остались дальние ряды — подходят ещё, иначе стояли бы без выстрела.
+    fn in_shot(&self, i: usize, e: usize, reach: i64) -> bool {
+        let live = |k: usize| {
+            self.men_of(k)
+                .map(|m| &self.men[m])
+                .filter(|x| x.alive())
+                .map(|x| x.pos)
+        };
+        live(i).any(|p| live(e).any(|q| p.dist(q) <= reach))
     }
 
     /// Прямая от отряда до точки свободна.
@@ -2561,12 +2580,23 @@ impl RtBattle {
             } else {
                 dir_of8(turn8(cur, want))
             };
-            let s = &mut self.squads[i];
-            s.pos = if l <= step {
+            let mut p = if l <= step {
                 way
             } else {
                 s.pos + dir.along(step)
             };
+            // угол дома, задетый краем шага, — вдоль него: с занятой клетки центр шагнул бы назад и так без конца
+            if let Some(n) = self.ground() {
+                let (was, up, who) = (s.pos, s.up, self.pass_of(bt, i));
+                if n.free((was, up), who) && !n.free((p, up), who) {
+                    p = [P::new(p.x, was.y), P::new(was.x, p.y)]
+                        .into_iter()
+                        .find(|&q| q != was && n.free((q, up), who))
+                        .unwrap_or(p);
+                }
+            }
+            let s = &mut self.squads[i];
+            s.pos = p;
             s.moved_ms = now;
             if l > 4 * PX {
                 self.turn(bt, i, face);
@@ -2607,13 +2637,18 @@ impl RtBattle {
         }
     }
 
-    /// Среднее отставание бойцов от мест.
+    /// Среднее отставание бойцов от мест. Один считается не дальше четырёх шагов строя: двое, застрявшие в
+    /// чужом строю, отряд не держат.
     fn lag(&self, i: usize) -> i64 {
         let s = &self.squads[i];
+        let far = 4 * s.spacing as i64 * PX;
         let sum: i64 = self
             .men_of(i)
             .filter(|&m| self.men[m].alive())
-            .map(|m| self.men[m].pos.dist(s.slot_pos(self.men[m].slot as usize)))
+            .map(|m| {
+                let at = s.slot_pos(self.men[m].slot as usize);
+                self.men[m].pos.dist(at).min(far)
+            })
             .sum();
         sum / s.alive.max(1) as i64
     }
