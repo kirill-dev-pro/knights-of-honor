@@ -123,7 +123,7 @@ impl RtBattle {
     }
 
     /// Отряд в городе или на его стене.
-    pub(super) fn in_castle(&self, i: usize) -> bool {
+    pub fn in_castle(&self, i: usize) -> bool {
         let s = &self.squads[i];
         self.wall.is_some() && (s.up || self.ground().is_some_and(|n| n.inside(s.pos)))
     }

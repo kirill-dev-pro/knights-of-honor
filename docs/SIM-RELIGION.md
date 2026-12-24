@@ -32,8 +32,8 @@ UI: `src/game/religion.rs`. Окно «Церковь» открывается �
 | MissionaryFailBase / PerStar / PerKingStar | 75 / 10 / 5 | `convert_fail_pct` |
 | MissionaryKillBase / PerStar / PerKingStar | 80 / 10 / 10 | `convert_kill_pct` |
 | MissionaryAdoptBooksPerNostalgy | 100 | `adopt_cost` |
-| PopConvertTime | 1 800 000 мс | срок лоялистов, «Взять власть» |
-| RealmConvertGold / RealmConvertPiety | 6000 / 1000 | «Взять власть» (`take_authority`) |
+| PopConvertTime | 1 800 000 мс | срок лоялистов (бунт); «взятие власти» короче — 5 минут (`AUTHORITY_MS`, `x:665750`, Q38) |
+| RealmConvertGold / RealmConvertPiety | 6000 / 1000 | «Взять власть» (`take_authority`): золото — за вычетом прошедшего (`x:65c3c0`) |
 | ChangeRelPiety | 1000 | смена государственной веры |
 | ChangeRelNonPaganRealmsNum / PaganRealmsNum | 30 % / 1 | `change_need` |
 | ChangeRelNonPaganGoldPerLevel / PaganGoldPerLevel | 100 / 20 | `change_cost`, × Σ уровней городов |
@@ -68,7 +68,7 @@ UI: `src/game/religion.rs`. Окно «Церковь» открывается �
 | JihadLFE{Min,Max}Time / JihadLFERange | 7–15 с / 700 | воин в поле |
 | JihadMosqueLFE{Min,Max}Time | 60–120 с | воин из мечети |
 
-`cexCathDifRel`, `RealmConvertUpkeep` и `OrthodoxHQTotalIncPerc` (10 %, доход Византии от зависимых)
+`cexCathDifRel` и `OrthodoxHQTotalIncPerc` (10 %, доход Византии от зависимых)
 не используются: из разбора не ясно, на что влияют первые два, а доход по державам считается в экономике
 (хук на потом).
 
@@ -118,7 +118,7 @@ UI: `src/game/religion.rs`. Окно «Церковь» открывается �
 | `FLAG_FOREIGN_CHURCH` | Иноверная церковь, мечеть или собор удорожает обращение так же, как монастырь |
 | `FLAG_ADOPT_CLERIC` | Ассимиляцию, как и обращение, проводит клирик-наместник |
 | `FLAG_ADOPT_CULTURE` | Ассимиляция снимает ностальгию; культура жителей не меняется |
-| `FLAG_AUTHORITY` | «Взять власть» доступно, пока идут лоялисты (`PopConvertTime` = `RRLoyalists`) |
+| — | «Взять власть» — уже не флаг: 5 минут после взятия, и всё это время провинция не даёт ничего (`x:665750`, `x:65d2e0`, Q38) |
 | `FLAG_PAGAN_SPIN` | Откол у язычника: языческие провинции × 10 − 20 × талант |
 | `FLAG_SPIN_OFF` | Откол означает мятеж за независимость; столица не откалывается |
 | `FLAG_ASK_NOW` | После просьбы о прощении счёт проверяется сразу |
