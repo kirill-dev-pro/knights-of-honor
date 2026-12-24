@@ -7,7 +7,7 @@ use super::army::{GARRISON_SLOTS, Squad, UnitId};
 use super::army_world::{RecruitBlock, RecruitInto};
 use super::happiness::TaxRate;
 use super::rng::SimRng;
-use super::tables::{GoodId, Profession, SimTables};
+use super::tables::{GoodId, SimTables};
 use super::world::SimWorld;
 
 /// С такой казны держава выписывает заморский товар (`globals.in2 [AI] exotics_gold_threshold`).
@@ -142,18 +142,17 @@ impl SimWorld {
     }
 
     /// Ход провинций (`x:704640` → `x:703e80`): каждая провинция державы за экономический ход делает что-то одно —
-    /// закладывает постройку (вес 2), пополняет гарнизон (вес 1) или ждёт ([`SimWorld::ai_spend_pct`]).
+    /// закладывает постройку (вес 2) или пополняет гарнизон (вес 1). Есть в exe и третий вариант — ждать и копить, с весом от
+    /// казны и маршалов, — но вес этот в жребий не попадает (`704251`: в ячейке `esp+0x28` всегда 0): ИИ не копит никогда.
     pub(super) fn ai_provinces(&mut self, t: &SimTables, k: usize, now: u64, rng: &mut SimRng) {
         for p in self.kingdoms[k].provinces.clone() {
-            let spend = self.ai_spend_pct(k);
             let build = self.ai_build_pick(t, k, p, rng);
             let garrison = self.ai_garrison_wants(t, k, p, rng);
             let w = [2 * build.is_some() as i64, garrison as i64];
-            let wait = (100 - spend) * (w[0] + w[1]) / spend;
             if w == [0, 0] {
                 continue;
             }
-            match rng.weighted(&[w[0] as u64, w[1] as u64, wait as u64]) {
+            match rng.weighted(&w.map(|x| x as u64)) {
                 0 => {
                     let b = build.expect("вес постройки");
                     if self.start_building(t, p, b).is_ok() {
@@ -172,25 +171,6 @@ impl SimWorld {
                 let _ = self.upgrade_town(t, p);
             }
         }
-    }
-
-    /// Шанс (%), что провинция тратит, а не копит (`x:703e80`): P = 50 + казна × 50 / 7500 (до 100), и
-    /// 100 − (100 − P)^(1/провинций) — чем больше держава, тем смелее каждая. Без маршала и с казной меньше
-    /// дохода + 1000 — 1 %: копят на маршала.
-    pub fn ai_spend_pct(&self, k: usize) -> i64 {
-        let kd = &self.kingdoms[k];
-        let gold = kd.treasury.gold;
-        if kd.court.paid_count(Profession::Marshal) == 0
-            && gold < kd.balance.total + kd.balance.ai_bonus + 1000
-        {
-            return 1;
-        }
-        let keep = 100 - (50 + gold * 50 / 7500).clamp(50, 100);
-        let n = kd.provinces.len().max(1) as u32;
-        // ⌈корень⌉ целыми: игра отбрасывает дробь у «100 − корень»
-        100 - (0..=keep)
-            .find(|r: &i64| r.saturating_pow(n) >= keep)
-            .unwrap_or(keep)
     }
 
     // -----------------------------------------------------------------------------------------
