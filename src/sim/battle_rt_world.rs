@@ -698,7 +698,7 @@ impl SimWorld {
     fn rt_ctx(&self, t: &SimTables, b: &Battle, f: &Fight, i: usize) -> SquadCtx {
         let x = &f.fighters[i];
         let now = self.armies.time_ms;
-        let mut morale = self.morale_standing(t, b, f, i);
+        let mut morale = self.morale_standing(t, b, f, i) + self.morale_chief(t, f, x.side);
         let mut sums = std::collections::BTreeMap::<MoraleKind, i64>::new();
         for m in &f.mods {
             if m.side == x.side && m.until_ms > now && m.army.is_none() {

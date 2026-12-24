@@ -9,8 +9,8 @@ use super::army::{
 use super::army_tests::{add_squads, army_events, kt, war_line};
 use super::army_world::ArmyError;
 use super::battle::{
-    Density, FState, FormKind, Formation, LeadChoice, MoraleKind, Note, ROUT_MS, Src, TimedMod,
-    charge_pct, kill_eff, level_chance,
+    ArmyMod, Density, FState, FormKind, Formation, LeadChoice, MoraleKind, Note, ROUT_MS, Src,
+    TimedMod, charge_pct, kill_eff, level_chance,
 };
 use super::save::SaveGame;
 use super::tables::{Profession, SimTables};
@@ -272,11 +272,13 @@ fn squads_flee_at_four_and_surrender_at_zero() {
     // нетронутый отряд — 10
     assert_eq!(w.fighter_morale(t, &bt, &f, i), 10);
     // −60 % людей → loses −6 → 4: бежит
+    let now = w.armies.time_ms;
     f.fighters[i].men = 12;
+    f.fighters[i].losses.push((now, 18));
     assert_eq!(w.fighter_morale(t, &bt, &f, i), 4);
     // −90 % людей и сдача соседа −2 (range: только своя армия) → 0: сдаётся
     f.fighters[j].men = 3;
-    let now = w.armies.time_ms;
+    f.fighters[j].losses.push((now, 27));
     f.mods.push(TimedMod {
         kind: MoraleKind::SurrenderFriend,
         side: Side::Defender,
@@ -498,10 +500,9 @@ fn starving_siege_ends_in_surrender() {
 #[test]
 fn assault_from_starving_siege_breaks_defender_morale() {
     let t = t();
-    // осада до голода, затем штурм; `starving_worst` — hunger −6 (иначе −4)
-    let run = |worst: bool| {
+    // осада до голода, затем штурм: голод в штурме −4 (−6 — лишь пока идёт осада, `x:5639d0`)
+    let (mut w, k, paris, id) = {
         let (mut w, k, _, _, paris, a, b) = live_war();
-        w.combat.rules.starving_worst = worst;
         w.disband_army(b).unwrap();
         let town = &mut w.provinces[paris as usize - 1].town;
         if !town.has_id(t, "palisade") {
@@ -538,11 +539,11 @@ fn assault_from_starving_siege_breaks_defender_morale() {
         w.advance(t, 100);
         (w, k, paris, id)
     };
-    // −6: голодный гарнизон на 4 — дрогнул в первом же раунде и бьётся вполсилы, город взят
-    let (mut w, k, paris, id) = run(true);
+    // гарнизон на 6: в строю, но держится хуже — город взят
     let f = &w.combat.fights[&id];
-    let garrison = |x: &&super::battle::Fighter| matches!(x.src, Src::Garrison(..));
-    assert!(f.fighters.iter().filter(garrison).all(|x| x.routed()));
+    let mut g = (f.fighters.iter()).filter(|x| matches!(x.src, Src::Garrison(..)));
+    assert!(g.clone().count() > 0);
+    assert!(g.all(|x| x.state == FState::Fighting && !x.routed() && x.morale == 6));
     let secs = run_battle(&mut w, t, id, 300);
     assert!(secs < 300, "{secs}");
     let r = w.combat.reports.last().unwrap();
@@ -552,19 +553,6 @@ fn assault_from_starving_siege_breaks_defender_morale() {
     );
     assert!(r.conquered);
     assert_eq!(w.provinces[paris as usize - 1].owner, Some(k));
-    // −4: гарнизон на 6 держится
-    let (w, _, _, id) = run(false);
-    let f = &w.combat.fights[&id];
-    let g: Vec<_> = f
-        .fighters
-        .iter()
-        .filter(|x| matches!(x.src, Src::Garrison(..)))
-        .collect();
-    assert!(!g.is_empty());
-    assert!(
-        g.iter()
-            .all(|x| x.state == FState::Fighting && !x.routed() && x.morale == 6)
-    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -848,14 +836,49 @@ fn wedge_breaks_morale_and_decays() {
     assert_eq!(f.fighters[3].shock, -1, "слом восстанавливается");
 }
 
+/// Боец `i` только что потерял `n` человек.
+fn lose(w: &mut SimWorld, id: BattleId, i: usize, n: u32) {
+    let now = w.armies.time_ms;
+    let x = &mut w.combat.fights.get_mut(&id).unwrap().fighters[i];
+    x.men -= n;
+    x.losses.push((now, n));
+}
+
+/// Мораль автобоя по `x:691650` и `x:5639d0`: сумма без потолка, потери — лишь за последние 30 с против полного
+/// отряда, перевес — плавно по полным отрядам, вождь в строю сам ничего не добавляет.
+#[test]
+fn round_morale_is_the_one_of_the_exe() {
+    let (mut w, _, _, cap, _, a, b) = war_line();
+    let t = t();
+    let id = field_pair(&mut w, t, cap, a, b, "swordsman", "swordsman");
+    w.advance(t, 100);
+    let b0 = w.armies.battles[&id].clone();
+    let m = |w: &SimWorld| w.fighter_morale(t, &b0, &w.combat.fights[&id], 3);
+    assert_eq!(m(&w), 10, "маршал в строю, база 10");
+    // шесть пунктов сверху: 16 — запас поверх 10
+    w.combat.army_mods.entry(b).or_default().push(ArmyMod {
+        kind: MoraleKind::BattleWon,
+        value: 6,
+        until_ms: u64::MAX,
+    });
+    let now = w.armies.time_ms;
+    let x = |w: &mut SimWorld, at: u64| {
+        w.combat.fights.get_mut(&id).unwrap().fighters[3].losses = vec![(at, 27)];
+    };
+    x(&mut w, now);
+    assert_eq!(m(&w), 7, "16 − 9, а не 10 − 9");
+    w.armies.time_ms = now + 30_000;
+    assert_eq!(m(&w), 10, "через 30 с потери забыты");
+}
+
 #[test]
 fn stand_ground_holds_when_morale_low() {
     let (mut w, _, _, cap, _, a, b) = war_line();
     let t = t();
-    // бегство при морали ≤ 4: потери 95 % роняют мораль ниже порога
+    // бегство при морали ≤ 4: потери двух третей роняют мораль до порога
     let id = field_pair(&mut w, t, cap, a, b, "swordsman", "swordsman");
     w.advance(t, 100);
-    w.combat.fights.get_mut(&id).unwrap().fighters[3].men = 1;
+    lose(&mut w, id, 3, 20);
     w.advance(t, 1000);
     let f = &w.combat.fights[&id];
     assert!(
@@ -867,7 +890,7 @@ fn stand_ground_holds_when_morale_low() {
     // «Стоять насмерть» (G): тот же отряд стоит
     let id2 = field_pair(&mut w, t, cap, a, b, "swordsman", "swordsman");
     w.advance(t, 100);
-    w.combat.fights.get_mut(&id2).unwrap().fighters[3].men = 1;
+    lose(&mut w, id2, 3, 20);
     form(
         &mut w,
         id2,

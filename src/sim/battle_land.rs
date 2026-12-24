@@ -141,7 +141,7 @@ impl SimWorld {
                 y.rout_until = y.rout_until.min(now);
             }
         }
-        Self::settle_damage(t, f, &taken, &shares, rng)
+        Self::settle_damage(t, f, &taken, &shares, now, rng)
     }
 
     /// Гвардия маршала стоит, пока в его армии есть кому драться, кроме неё (`x:55a330`).

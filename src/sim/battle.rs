@@ -611,9 +611,6 @@ pub struct CombatRules {
     pub max_ms: u64,
     /// `MARSHAL_CAPTURE`: гвардия перебита — маршал в плену с этим шансом %, иначе погиб.
     pub capture_pct: i64,
-    /// `OUTNUMBER`: перевес в числе ≥ этого % — ±1, ≥ `outnumber_2_pct` — ±2 (`morale.csv outnumber`).
-    pub outnumber_1_pct: i64,
-    pub outnumber_2_pct: i64,
     /// `TOWERS`: башен у защитника укреплённого лагеря / переправы / города со стенами.
     pub towers: u32,
     /// `WALL_ARROWS`: стрелы по гарнизону на стене — % (exe: цель на стене × 40 %).
@@ -623,8 +620,6 @@ pub struct CombatRules {
     pub mountain_height: i64,
     /// `REINFORCE_RADIUS`: армия ближе этого (мировые px) может прийти подкреплением.
     pub reinforce_radius: i64,
-    /// `HUNGER_STARVING`: у осаждённых в голод — худший край `hunger` (−6), иначе −4.
-    pub starving_worst: bool,
     /// `MARSHAL_XP`: маршал получает опыт боя и убитых своей армии (как отряды).
     pub marshal_xp: bool,
     /// `XP_BOTH_SIDES`: опыт боя получают выжившие обеих сторон.
@@ -634,10 +629,6 @@ pub struct CombatRules {
     pub charge_share_pct: i64,
     /// `GUARD_BEHIND`: гвардия маршала стоит за отрядами — её бьют лишние ударные отряды и после строя.
     pub guard_behind: bool,
-    /// `MORALE_STANDING_CAP`: постоянная часть морали (база, юнит, вожди, вера, голод, перевес, лагерь,
-    /// победы) сначала ограничена 0…10, потери и события боя — поверх: отряд без поправок бежит,
-    /// потеряв 60 % людей, а вожди не делают его бессмертным.
-    pub standing_cap: bool,
     // --- построения и боевой вид (Q16; флаги до калибровки в VM) ---
     /// `SQUARE_CAV`: конница бьёт по квадрату хуже на этот % (руководство с. 41: Square —
     /// основное построение мечников, ломает натиск).
@@ -684,19 +675,15 @@ impl Default for CombatRules {
             river_approach_rounds: 4,
             max_ms: 600_000,
             capture_pct: 50,
-            outnumber_1_pct: 150,
-            outnumber_2_pct: 200,
             towers: 2,
             wall_ranged_pct: 40,
             hill_height: 75,
             mountain_height: 150,
             reinforce_radius: 4000,
-            starving_worst: true,
             marshal_xp: true,
             xp_both_sides: true,
             charge_share_pct: 10,
             guard_behind: true,
-            standing_cap: true,
             square_cav_pct: 30,
             square_flank_pct: 5,
             wedge_charge_pct: 25,
@@ -888,8 +875,11 @@ pub struct Fighter {
     pub src: Src,
     pub unit: UnitId,
     pub men: u32,
-    /// Бойцов при вступлении в бой (для фактора потерь `loses`).
+    /// Бойцов при вступлении в бой.
     pub men0: u32,
+    /// Недавние потери: `(мс, человек)`; для морали — за последние 30 с (`loses`, `x:691650`).
+    #[serde(default)]
+    pub losses: Vec<(u64, u32)>,
     pub level: u8,
     pub state: FState,
     /// Текущая мораль 0…10 (последний раунд).
@@ -1055,6 +1045,17 @@ impl Fight {
                 .fighters
                 .iter()
                 .any(|x| x.src == Src::Squad(army, 0) && x.state == FState::Dead)
+    }
+
+    /// Маршалы стороны `s`, чья гвардия стоит в строю.
+    pub fn chiefs(&self, s: Side) -> impl Iterator<Item = &FightArmy> {
+        self.armies.iter().filter(move |a| {
+            a.side == s
+                && a.marshal.is_some()
+                && !a.fallen
+                && (self.fighters.iter())
+                    .any(|x| x.src == Src::Guard(a.army) && x.state == FState::Fighting)
+        })
     }
 
     /// Стороне `s` есть кем драться (`x:57b2f0`): боец на ногах в армии, не потерявшей голову ([`Self::headless`]).

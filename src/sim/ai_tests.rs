@@ -1293,9 +1293,13 @@ fn invader_orders() {
 #[test]
 #[ignore = "замер, не проверка"]
 fn town_fights() {
-    use super::army::{ArmyId, BattleKind};
+    use super::army::{ArmyId, BattleKind, Side};
+    use super::battle::{FState, Src};
     let env = |k: &str, d: u64| std::env::var(k).map_or(d, |x| x.parse().unwrap());
     let (seeds, mins) = (env("KOH_SEEDS", 5), env("KOH_MIN", 72));
+    // ход штурмов: раз в 3 с оценка и бойцы — штурмующих, гарнизона со стражей, армий в городе
+    type Step = (i64, [u32; 3], u32, u32);
+    let mut runs: std::collections::BTreeMap<_, Vec<Step>> = Default::default();
     for seed in 1..=seeds {
         let mut w = live(Period::High, seed, Difficulty::Normal);
         w.player = w.kingdoms.iter().position(|k| k.key == "England");
@@ -1337,6 +1341,36 @@ fn town_fights() {
                         (b.defender_kingdom == w.player) as u8
                     );
                 }
+                if b.kind == BattleKind::TownAssault
+                    && let Some(f) = w.combat.fights.get(id)
+                {
+                    let men = |side: Side, town: bool| -> u32 {
+                        (f.fighters.iter())
+                            .filter(|x| x.side == side && x.state == FState::Fighting)
+                            .filter(|x| {
+                                !matches!(x.src, Src::Tower(_)) && x.src.army().is_none() == town
+                            })
+                            .map(|x| x.men)
+                            .sum()
+                    };
+                    let gone = |at| {
+                        (f.fighters.iter())
+                            .filter(|x| x.state == at)
+                            .map(|x| x.men)
+                            .sum::<u32>()
+                    };
+                    let row = [
+                        men(Side::Attacker, false),
+                        men(Side::Defender, true),
+                        men(Side::Defender, false),
+                    ];
+                    runs.entry((seed, *id)).or_default().push((
+                        est,
+                        row,
+                        gone(FState::Fled),
+                        gone(FState::Surrendered),
+                    ));
+                }
                 let e = open.entry(*id).or_insert((
                     b.kind,
                     now,
@@ -1369,6 +1403,12 @@ fn town_fights() {
                 );
             }
         }
+    }
+    for ((seed, _), v) in runs {
+        let v: Vec<_> = (v.iter())
+            .map(|(e, [a, g, d], x, y)| format!("{e}:{a}/{g}+{d}~{x},{y}"))
+            .collect();
+        eprintln!("ход {seed} {}", v.join(" "));
     }
 }
 

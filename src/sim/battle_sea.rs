@@ -154,7 +154,7 @@ impl SimWorld {
                 }
             }
         }
-        Self::settle_damage(t, f, &taken, &shares, &mut rng)
+        Self::settle_damage(t, f, &taken, &shares, self.armies.time_ms, &mut rng)
     }
 
     /// Потери такта разом: убитых от накопленного урона делим между бившими по доле. Возвращает номера армий, чья
@@ -164,6 +164,7 @@ impl SimWorld {
         f: &mut Fight,
         taken: &[u64],
         shares: &[Vec<(usize, u64)>],
+        now: u64,
         rng: &mut SimRng,
     ) -> Vec<usize> {
         let xp = &t.battle.xp;
@@ -186,6 +187,7 @@ impl SimWorld {
             }
             let x = &mut f.fighters[at];
             x.men -= dead;
+            x.losses.push((now, dead));
             if x.men > 0 {
                 continue;
             }
