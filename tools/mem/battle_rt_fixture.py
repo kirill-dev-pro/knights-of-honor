@@ -2,12 +2,13 @@
 
   python3 battle_rt_fixture.py start.bin [rest.bin ...] > docs/calibration/battle-rt/NAME.json
 
-The first sample gives both armies (type, men, level, morale, position, facing by the army axis; `target` is the index
-of the enemy squad or null), the last created squad first: the memory order is not the creation order, and the AI takes
+The first sample gives both armies (type, men, level, morale, position; `face` in degrees, y down; `target` is the index
+of the enemy squad or null), the last created squad first. A recording made with `-Wait 1` starts while the armies are
+still being made: its first 600 ms are skipped (morale is final from about 200 ms) but count: nobody moves yet. Creation order: the memory order is not the creation order, and the AI takes
 its tasks by the latter. The whole
 recording gives the curve [game seconds since the first sample, men of army A, men of army B].
 """
-import json, sys
+import json, math, struct, sys
 from battle_rt import samples
 
 TYPES = {1: 'militia', 2: 'knight', 3: 'knight guard', 4: 'castle guard', 6: 'ladderman', 7: 'swordsman', 8: 'archer',
@@ -23,18 +24,20 @@ TYPES = {1: 'militia', 2: 'knight', 3: 'knight guard', 4: 'castle guard', 6: 'la
 
 
 def main():
-    armies, squads, curve, t0, last, home = [], [], [], None, -10**9, {}
+    armies, squads, curve, t0, last, home, fresh = [], [], [], None, -10**9, {}, None
     for path in sys.argv[1:]:
         for _, g, sq, _ in samples(path):
             if t0 is None:
-                t0 = g
+                if fresh is None: fresh = g < 600
+                if fresh and g < 600: continue
+                t0 = 0 if fresh else g
                 armies = sorted({s.army for s in sq if s.army})
                 made = sorted(sq, key=lambda s: -s.h)
                 at = {s.h: i for i, s in enumerate(made)}
                 for s in made:
                     home[s.a] = armies.index(s.army)
                     squads.append(dict(army=armies.index(s.army), unit=TYPES[s.type], men=s.n, level=s.lvl & 255,
-                                       morale=s.morale, marshal=s.type in (2, 3), x=s.x, y=s.y, layer=s.k,
+                                       morale=s.morale, marshal=s.type in (2, 3), x=s.x, y=s.y, face=-round(math.degrees(struct.unpack_from('<f', s.b, 0x60)[0])), layer=s.k,
                                        target=at.get(s.enemy)))
             if g - last < 5000: continue
             last = g; men = [0, 0]

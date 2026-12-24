@@ -77,7 +77,8 @@ struct Cand {
     held: Option<usize>,
     /// Делал то же на прошлом круге.
     was: bool,
-    d: i64,
+    /// Квадрат расстояния между серединами, px².
+    d2: i64,
 }
 
 /// Кучка — отряды армии вокруг первого, px.
@@ -228,20 +229,19 @@ impl RtBattle {
             return so.guard;
         }
         if o.shoots != n.shoots {
-            return !n.shoots || n.d >= 200 * PX;
+            return !n.shoots || n.d2 >= 200 * 200;
         }
         let e = Some(j as u16);
         let rush = |s: &RtSquad| s.gait == GAIT_CHARGE && s.enemy == e;
         if rush(so) != rush(sn) {
             return rush(sn);
         }
-        let sq = |d: i64| (d / PX) * (d / PX);
-        let (a, b) = (sq(o.d), sq(n.d));
+        let (a, b) = (o.d2, n.d2);
         if (a - b).abs() > 1_000_000 {
             return b < a;
         }
         let duel = |c: &Cand| self.duel(bt, c.i, j, c.shoots).unwrap_or(0);
-        let rank = |c: &Cand, s: &RtSquad| (duel(c), s.enemy == e, s.alive, s.stamina / 100);
+        let rank = |c: &Cand, s: &RtSquad| (duel(c), s.enemy == e, s.morale, s.stamina / 100);
         match rank(n, sn).cmp(&rank(o, so)) {
             std::cmp::Ordering::Equal => b < a,
             x => x == std::cmp::Ordering::Greater,
@@ -266,7 +266,7 @@ impl RtBattle {
         }
         match t {
             Task::Squad(j) => self.fitter(bt, j, o, n),
-            _ => n.d < o.d,
+            _ => n.d2 < o.d2,
         }
     }
 
@@ -391,10 +391,11 @@ impl RtBattle {
                 .is_some_and(|w| !w.ladders.is_empty() && !w.scaled());
         // раздача (`x:6a8470`): задача набирает отряды до квоты — сперва ничьих, потом прежних своих, потом
         // ближних. Первые ([`Quota`]) уходят из общего списка, остальные — запас: их может забрать следующая задача
-        // список отрядов у оригинала собран с последнего (`x:6ab210`), а порядок в очереди от него зависит
-        let mut pool: Vec<usize> = mine.iter().rev().copied().collect();
+        // очередь зависит от порядка просмотра: у оригинала это порядок армии (`x:6ab210`)
+        let mut pool: Vec<usize> = mine.clone();
         let mut task: Vec<Option<Task>> = vec![None; self.squads.len()];
         let mut assigned = 0;
+        let slung = self.calm == 0 || self.tick >= UNSLUNG_TICKS;
         let mut seen = [0usize; 5];
         let mut held: Vec<Option<usize>> = vec![None; self.squads.len()];
         let mut lists: Vec<usize> = Vec::new();
@@ -408,8 +409,9 @@ impl RtBattle {
                 continue;
             }
             let melee = matches!(t, Task::Tower(_) | Task::Gate(_));
-            let shoots =
-                |i: usize| bt.rt(self.squads[i].unit).ranged && self.squads[i].arrows > 0 && !melee;
+            let shoots = |i: usize| {
+                bt.rt(self.squads[i].unit).ranged && self.squads[i].arrows > 0 && !melee && slung
+            };
             let mut can: Vec<Cand> = Vec::new();
             for &i in &pool {
                 let u = bt.rt(self.squads[i].unit);
@@ -418,15 +420,15 @@ impl RtBattle {
                     continue;
                 }
                 let s = &self.squads[i];
-                let (was, d) = match t {
+                let (was, to) = match t {
                     Task::Squad(j) => {
                         if self.duel(bt, i, j, far).is_none() {
                             continue;
                         }
-                        (s.duty == Some(j as u16), self.gap(i, j))
+                        (s.duty == Some(j as u16), self.squads[j].pos)
                     }
                     Task::Gate(p) | Task::Tower(p) | Task::Ladders(p) | Task::Breach(p) => {
-                        (s.home.dist(p) < 100 * PX, s.pos.dist(p))
+                        (s.home.dist(p) < 100 * PX, p)
                     }
                 };
                 let c = Cand {
@@ -435,7 +437,10 @@ impl RtBattle {
                     last: s.guard as u8 * 2 + s.regroup as u8,
                     held: held[i],
                     was,
-                    d,
+                    d2: {
+                        let (x, y) = ((to.x - s.pos.x) / PX, (to.y - s.pos.y) / PX);
+                        x * x + y * y
+                    },
                 };
                 let at = can.iter().position(|o| self.sooner(bt, t, o, &c));
                 // последнего отряда у задачи не отнимают, и занятый встаёт не дальше, чем их там останется
@@ -459,6 +464,12 @@ impl RtBattle {
                 }
             }
             lists.push(can.len());
+            #[cfg(test)]
+            if std::env::var("KOH_DBG").is_ok() {
+                let l = self.squads.len() - 1;
+                let Task::Squad(j) = t else { continue };
+                println!("DBG t{} {} : {:?}", self.tick, l - j, can.iter().map(|c| l - c.i).collect::<Vec<_>>());
+            }
             let mut n = [0; 2];
             for Cand { i, shoots, .. } in can {
                 let r = shoots as usize;
@@ -478,6 +489,10 @@ impl RtBattle {
                 Some(Task::Squad(j)) => Some(j as u16),
                 _ => None,
             };
+        }
+        // фаза 0: задачи розданы, приказов ещё нет
+        if self.tick < self.calm {
+            return;
         }
         let front: Vec<usize> = mine
             .iter()
@@ -696,10 +711,6 @@ impl RtBattle {
         let bt = env.bt;
         let u = bt.rt(self.squads[i].unit);
         let s = &self.squads[i];
-        let gap = match s.detour.is_empty() && s.legs.is_empty() {
-            true => self.gap(i, j),
-            false => self.road(i, j),
-        };
         // ждёт, пока пехота не подойдёт: в VM конница стоит до 42-й секунды боя (`field-idle-2`) и трогается вся разом
         if self.waits_for_slow(bt, i, j) {
             if self.squads[i].order != Order::None {
@@ -709,11 +720,11 @@ impl RtBattle {
         }
         let same = self.squads[i].order == Order::Attack { squad: j as u16 };
         let fresh = !same || self.squads[i].status == Status::Idle;
-        // натиск: до контакта меньше 15 с нынешним ходом (`x:629070`), выносливость > 749, не стрелок; в VM пехота
-        // срывается с 470 px, конница — с 650
+        // натиск: до контакта меньше 15 с нынешним ходом (`x:629070`), выносливость > 749, не стрелок; в VM
+        // (`field-start-1`, `-2`) пехота срывается с 440…540 px, конница — с 480…950
         let charge = !u.ranged
             && self.squads[i].stamina > 749
-            && gap < (u.walk * 15).min(650) * PX
+            && self.march_ms(bt, i, j) <= 15_000
             && self.squads[i].gait != GAIT_CHARGE
             && now.saturating_sub(self.squads[i].contact_ms) > 5000;
         if fresh || charge {
@@ -727,8 +738,22 @@ impl RtBattle {
     /// Очередная точка пути отряда `i` к врагу `e`; пути нет — ищет новый. `None` — идти прямо.
     pub(super) fn leg(&mut self, bt: &BattleTables, i: usize, e: usize, now: u64) -> Option<P> {
         let (s, to) = (&self.squads[i], self.squads[e].pos);
-        // враг ушёл с места — путь к старому не годится
-        let stale = s.legs.is_empty() || s.legs_to.dist(to) > 100 * PX;
+        // враг ушёл с места — путь к старому не годится: тем дальше, чем дальше до него самого (`x:622b00`, `622500`)
+        let slack = match s.pos.dist(to) / PX {
+            0..8 => 0,
+            8..32 => 8,
+            32..128 => 16,
+            128..512 => 64,
+            512..1024 => 128,
+            1024..1536 => 256,
+            1536..2048 => 512,
+            _ => 1024,
+        };
+        let u = bt.rt(s.unit);
+        let reach = if u.ranged && s.arrows > 0 { u.max_range } else { 0 };
+        let gone = s.legs_to - to;
+        let stale = s.legs.is_empty()
+            || gone.x.abs().max(gone.y.abs()) >= slack * PX && gone.norm() > reach * PX;
         if stale && now >= s.legs_ms {
             let legs = self.wary_path(bt, i, e);
             let s = &mut self.squads[i];
@@ -766,15 +791,16 @@ impl RtBattle {
         foes.iter().map(part).sum::<i64>().min(1000)
     }
 
-    /// Путь отряда ИИ к врагу (`x:693b40` → `6250c0`): от 512 до 3000 px — по серединам блоков в 256 px, где шаг в
+    /// Путь отряда ИИ к врагу (`x:693b40` → `6250c0`): дальше 512 px — по серединам блоков в 256 px, где шаг в
     /// блок с чужой силой не меньше нынешней стоит в сила / 250 раз дороже (`x:622f50`): отряды обходят строй
     /// врага и заходят с открытой стороны. Дальше 1500 px путь ищут лишь на 1000 px вперёд, потом заново.
-    /// Дальше 3000 px силы не смотрят. Оригинал ищет так же и в городе, и через реку; у нас там — прямо.
+    /// Дальше 3000 px силы не смотрят, но путь тот же, по блокам: в VM (`field-start-1`) строй идёт рядами сетки.
+    /// Оригинал ищет так же и в городе, и через реку; у нас там — прямо.
     pub(super) fn wary_path(&self, bt: &BattleTables, i: usize, e: usize) -> Vec<P> {
         let (s, t) = (&self.squads[i], &self.squads[e]);
         let d = s.pos.dist(t.pos) / PX;
         let dry = !self.in_water(s.pos) && !self.in_water(t.pos);
-        if s.player || s.up || t.up || self.wall.is_some() || !dry || !(513..=3000).contains(&d) {
+        if s.player || s.up || t.up || self.wall.is_some() || !dry || d <= 512 {
             return vec![];
         }
         let reach = if d > 1499 { d - 1000 } else { 0 };
@@ -783,7 +809,7 @@ impl RtBattle {
             .squads
             .iter()
             .enumerate()
-            .filter(|(_, o)| o.side != s.side && o.targetable())
+            .filter(|(_, o)| d <= 3000 && o.side != s.side && o.targetable())
             .map(|(k, o)| {
                 let (x, y) = block(o.pos);
                 let r = match bt.rt(o.unit).max_range {
@@ -797,6 +823,10 @@ impl RtBattle {
         let mid = |x: i64, y: i64| P::px(x * BLOCK + 124, y * BLOCK + 124);
         // середина блока или ближайшее к ней свободное место в нём
         let who = self.pass_of(bt, i);
+        // без сил сперва пробуют прямую до самой цели (`x:645620`, `63f080`)
+        if d > 3000 && self.ground().is_none_or(|n| n.straight(s.pos, t.pos, who)) {
+            return vec![t.pos];
+        }
         let zone = self.ground().map_or(0, |n| n.zone((s.pos, false), who));
         let spot = |x: i64, y: i64| -> Option<P> {
             let p = mid(x, y);
@@ -817,9 +847,11 @@ impl RtBattle {
         let mut back = vec![(0, 0); (w * h) as usize];
         let mut heap = std::collections::BinaryHeap::new();
         cost[id(from.0, from.1)] = 0;
-        heap.push(std::cmp::Reverse((left(from.0, from.1) / 8, 0, from)));
+        // при равной оценке первым раскрывают найденный последним (`x:571800`): от этого, где путь сворачивает наискось
+        let mut born = 0i64;
+        heap.push(std::cmp::Reverse((left(from.0, from.1) / 8, born, 0, from)));
         let mut end = None;
-        while let Some(std::cmp::Reverse((_, g, (x, y)))) = heap.pop() {
+        while let Some(std::cmp::Reverse((_, _, g, (x, y)))) = heap.pop() {
             if (x, y) == goal || reach > 0 && (x, y) != from && left(x, y) <= reach {
                 end = Some((x, y));
                 break;
@@ -853,7 +885,9 @@ impl RtBattle {
                 if g + c < cost[id(a, b)] {
                     cost[id(a, b)] = g + c;
                     back[id(a, b)] = (x, y);
-                    heap.push(std::cmp::Reverse((g + c + left(a, b) / 8, g + c, (a, b))));
+                    born -= 1;
+                    let f = g + c + left(a, b) / 8;
+                    heap.push(std::cmp::Reverse((f, born, g + c, (a, b))));
                 }
             }
         }
@@ -937,5 +971,12 @@ impl RtBattle {
         // к флангу не пройти — идут прямо
         let dry = way.iter().all(|&p| !self.in_water(p) && self.sees(i, p));
         if dry { way } else { vec![] }
+    }
+}
+
+#[cfg(test)]
+impl RtBattle {
+    pub fn tmp_duel(&self, bt: &BattleTables, i: usize, j: usize, far: bool) -> Option<i64> {
+        self.duel(bt, i, j, far && bt.rt(self.squads[i].unit).ranged)
     }
 }

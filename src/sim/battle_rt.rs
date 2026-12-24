@@ -844,6 +844,9 @@ pub struct RtBattle {
     pub axis: P,
     /// ИИ этой стороны держит место, пока враг не подойдёт (штурм, лагерь, переправа).
     pub defends: Option<Side>,
+    /// До этого тика ИИ приказов не даёт: фаза 0 боя, [`CALM_TICKS`] (`x:57f610`).
+    #[serde(default)]
+    pub calm: u64,
     /// ИИ города решился на вылазку (`x:6a9bd0`, флаг 0x400).
     #[serde(default)]
     pub sally: bool,
@@ -877,6 +880,10 @@ pub struct RtEnv<'a> {
 }
 
 const NOTES_CAP: usize = 64;
+/// Фаза 0 боя (`x:57f610`): первые 10 с ИИ стоит — в VM (`field-start-1`) первые приказы на 10,2-й секунде.
+pub const CALM_TICKS: u64 = 100;
+/// Столько в начале боя стрелки ещё не стреляют (`x:6929e0`, отметка `+0xf0` = 0), и ИИ раздаёт их как ближних.
+const UNSLUNG_TICKS: u64 = 30;
 
 // ---------------------------------------------------------------------------------------------
 // сетка соседей
@@ -968,6 +975,7 @@ impl RtBattle {
             rafts: Vec::new(),
             axis: P::new(DIR, 0),
             defends: None,
+            calm: 0,
             sally: false,
             notes: Vec::new(),
             ended: None,
@@ -1023,7 +1031,7 @@ impl RtBattle {
     }
 
     /// Как ходит отряд `i`.
-    fn pass_of(&self, bt: &BattleTables, i: usize) -> Pass {
+    pub(super) fn pass_of(&self, bt: &BattleTables, i: usize) -> Pass {
         let s = &self.squads[i];
         if self.in_water(s.pos) {
             return Pass::Raft;

@@ -13,6 +13,7 @@
   data/battle_pass.json     непроходимые клетки 32 px полей (дома, скалы, озёра — `.pass`): серии по строкам
   data/battle_water.json    переправа: клетки воды 32 px (серии), места высадки [вода x, y, суша x, y]
   data/battle_castles.json  кольца стен шаблонов `castle assault`: центр, куски [вид, сторона, x, y]
+  data/battle_fine.json     те же клетки по 8 px, как в игре, и земля выше 176 — только открытые поля: по ним ищут прямой путь
   data/battle_tents.json    палатки лагерей: [маршальская, x, y] — вход (`entry` из `tents/*.pass`), от середины поля
   battle/castle.png|json    атлас кусков стены: ступени разрушения, зубцы, створки ворот — частокол / камень / вал
   battle/flags.png|flags_w  знамёна отрядов: полотнище и 31 узор (столбцы 40 px) × 15 кадров, _w — вес перекраски
@@ -262,6 +263,12 @@ def runs(fine):
     return series(g)
 
 
+def high(t, n):
+    """Клетки 8 px, куда не взойти: высота вершины (terrain.dt b2) от 0xB0 (`x:639ec0`, `61a000`)."""
+    v = np.arange(n) // 4
+    return (t[..., 2] >= 0xB0)[np.ix_(v, v)]
+
+
 def series(g):
     """Маска → длины серий «нет, да, нет…» по строкам."""
     res, cur, left = [], False, 0
@@ -459,7 +466,7 @@ def main():
 
     # --- объекты
     odefs, passes = object_defs()
-    names, lost, per, cells, rings, camps, waters = {}, {}, {}, {}, {}, {}, {}
+    names, lost, per, cells, rings, camps, waters, exact = {}, {}, {}, {}, {}, {}, {}, {}
     for m, d in drawn:
         res = []
         fine = np.zeros((m['size'] // 8, m['size'] // 8), bool)
@@ -481,6 +488,8 @@ def main():
                 names[oid] = names.get(oid, 0) + 1
         per[m['slug']] = res
         cells[m['slug']] = runs(fine)
+        if m['kind'] == 'open field':
+            exact[m['slug']] = series(fine | high(grids[m['slug']][1], len(fine)))
         if m['kind'] == 'river crossing':
             k = CELL // 8
             busy = fine.reshape(len(fine) // k, k, -1, k).any((1, 3))
@@ -490,6 +499,7 @@ def main():
         elif m['kind'].endswith('camp attack'):
             camps[m['slug']] = tents(os.path.join(d, 'structs.ini'), m['size'], passes)
     json.dump(cells, open(out('data/battle_pass.json'), 'w'), separators=(',', ':'))
+    json.dump(exact, open(out('data/battle_fine.json'), 'w'), separators=(',', ':'))
     json.dump(waters, open(out('data/battle_water.json'), 'w'), separators=(',', ':'))
     json.dump(rings, open(out('data/battle_castles.json'), 'w'), separators=(',', ':'))
     json.dump(camps, open(out('data/battle_tents.json'), 'w'), separators=(',', ':'))

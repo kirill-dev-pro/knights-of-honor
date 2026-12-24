@@ -1508,7 +1508,10 @@ fn vm_setup(json: &str, siege: bool, map: &str) -> RtBattle {
                 tower: false,
                 engine: ai && int(&s["morale"]) == 0,
                 pos: P::px(int(&s["x"]), int(&s["y"])),
-                face: P::new(if ai != siege { -DIR } else { DIR }, 0),
+                face: match s["face"].as_f64().map(f64::to_radians) {
+                    Some(a) => P::new((a.cos() * DIR as f64) as i64, (a.sin() * DIR as f64) as i64),
+                    None => P::new(if ai != siege { -DIR } else { DIR }, 0),
+                },
                 ctx: SquadCtx {
                     morale: int(&s["morale"]),
                     ..Default::default()
@@ -2083,4 +2086,99 @@ fn the_leap_follows_the_whole_path() {
     run(&mut rt, 1, |_| false);
     let far = rt.squads[i].pos.dist(p + on.along(100 * PX));
     assert!(far < 20 * PX, "{}", far / PX);
+}
+
+/// ВРЕМЕННО (Q39): дорожки боя по записи из KOH_FIX в KOH_OUT/NAME_seed.txt
+#[test]
+#[ignore]
+fn tmp_track() {
+    use std::fmt::Write;
+    let json = std::fs::read_to_string(std::env::var("KOH_FIX").unwrap()).unwrap();
+    let out = std::env::var("KOH_OUT").unwrap();
+    let map = std::env::var("KOH_MAP").unwrap_or_default();
+    let bt = &t().battle;
+    let seeds: u64 = std::env::var("KOH_N").map_or(2, |x| x.parse().unwrap());
+    for seed in 1..=seeds {
+        let mut rt = vm_setup(&json, false, &map);
+        rt.calm = CALM_TICKS;
+        let mut s = String::new();
+        let mut gone = [false; 2];
+        for k in 0..1700 {
+            if k % 5 == 0 {
+                write!(s, "{}|", k as f64 / 10.).unwrap();
+                let n = rt.squads.len();
+                for (i, q) in rt.squads.iter().enumerate() {
+                    let st = if q.status.active() { format!("{:?}", q.status) } else { "X".into() };
+                    write!(s, "{},{},{},{},{},{},{},{},{:?} ", n - 1 - i, (q.side == Side::Attacker) as u8, st, q.alive, q.pos.x / PX, q.pos.y / PX, q.enemy.map_or(-1, |e| (n - 1 - e as usize) as i32), q.stamina, q.gait).unwrap();
+                }
+                s.push('\n');
+            }
+            rt.step(&RtEnv { bt, seed, battle: 1, forest: false, height: 0 });
+            for (a, g) in gone.iter_mut().enumerate() {
+                let army = a as ArmyId + 1;
+                let fallen = rt.squads.iter().any(|s| s.guard && s.army == Some(army) && !s.status.active() && s.status != Status::Fleeing);
+                if fallen && !*g {
+                    *g = true;
+                    rt.army_leaves(army);
+                }
+            }
+        }
+        std::fs::write(format!("{out}_{seed}.txt"), s).unwrap();
+    }
+}
+
+/// ВРЕМЕННО (Q39): на какой карте прямые свободны/закрыты, как в записи
+#[test]
+#[ignore]
+fn tmp_maps() {
+    let dir = std::env::var("KOH_OUT").unwrap();
+    for (f, free, shut) in [
+        ("f1", vec![], vec![(0, 28), (1, 29), (4, 16), (5, 18), (6, 31), (8, 31), (9, 30), (11, 31)]),
+        ("f2", vec![(3, 31), (0, 31), (1, 31), (7, 31), (8, 31), (4, 16), (9, 16)], vec![(5, 28), (10, 18), (11, 30), (14, 31), (6, 27), (2, 30)]),
+    ] {
+        let json = std::fs::read_to_string(format!("{dir}/{f}.json")).unwrap();
+        let mut res = vec![];
+        for m in battle_maps() {
+            let rt = vm_setup(&json, false, &m.slug);
+            let Some(n) = rt.ground() else { continue };
+            let last = rt.squads.len() - 1;
+            let ok = |&(a, b): &(usize, usize)| {
+                let (a, b) = (last - a, last - b);
+                n.clear(rt.squads[a].pos, rt.squads[b].pos, false, rt.pass_of(&t().battle, a))
+            };
+            let x = free.iter().filter(|p| ok(p)).count();
+            let y = shut.iter().filter(|p| !ok(p)).count();
+            res.push((x + y, x, y, m.slug.clone()));
+        }
+        res.sort();
+        res.reverse();
+        println!("{f} из {}: {:?}", free.len() + shut.len(), &res[..8.min(res.len())]);
+    }
+}
+
+/// ВРЕМЕННО (Q39): первая раздача задач
+#[test]
+#[ignore]
+fn tmp_first() {
+    let bt = &t().battle;
+    let dir = std::env::var("KOH_OUT").unwrap();
+    for (f, map) in [("f1", "field_3"), ("f2", "field_18_plain"), ("a", ""), ("b", ""), ("d1", ""), ("d2", "")] {
+        let json = std::fs::read_to_string(format!("{dir}/{f}.json")).unwrap();
+        let mut rt = vm_setup(&json, false, map);
+        rt.calm = CALM_TICKS;
+        let last = rt.squads.len() - 1;
+        for far in [false, true] {
+            let m: Vec<Vec<i64>> = (0..16).map(|i| (16..32).map(|j| rt.tmp_duel(bt, last - i, last - j, far).unwrap_or(-9999)).collect()).collect();
+            println!("DUEL {f} {far} {m:?}");
+        }
+        println!("RNG {f} {:?}", (0..32).map(|i| bt.rt(rt.squads[last - i].unit).ranged as u8).collect::<Vec<_>>());
+        for _ in 0..99 {
+            rt.step(&RtEnv { bt, seed: 1, battle: 1, forest: false, height: 0 });
+            if rt.tick % 10 == 0 {
+                let last = rt.squads.len() - 1;
+                let d: Vec<usize> = (0..15).map(|i| rt.squads[last - i].duty.map_or(0, |e| last - e as usize)).collect();
+                println!("ROUND {f} {} {:?}", rt.tick, d);
+            }
+        }
+    }
 }

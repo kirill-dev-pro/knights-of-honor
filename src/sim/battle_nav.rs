@@ -12,6 +12,8 @@ use super::battle_rt::{DIR, OpeningKind, P, PX, Wall};
 
 /// Клетка проходимости.
 pub const CELL: i64 = 32 * PX;
+/// Клетка проходимости оригинала (`x:63a580`): [`Nav::straight`].
+const FINE: i64 = 8 * PX;
 /// Кусок стены (`grid_size`), px.
 pub const PIECE: i64 = 48;
 
@@ -324,6 +326,26 @@ fn mask(slug: &str) -> Option<&'static [bool]> {
     .map(Vec::as_slice)
 }
 
+/// Занятые клетки открытых полей по [`FINE`] px, как в оригинале: концы серий «нет, да, нет…» по строкам.
+fn fine(slug: &str) -> &'static [u32] {
+    static V: OnceLock<BTreeMap<String, Vec<u32>>> = OnceLock::new();
+    V.get_or_init(|| {
+        let mut raw: BTreeMap<String, Vec<u32>> =
+            serde_json::from_str(include_str!("../../web/assets/data/battle_fine.json"))
+                .expect("battle_fine.json");
+        for runs in raw.values_mut() {
+            let mut end = 0;
+            for r in runs {
+                end += *r;
+                *r = end;
+            }
+        }
+        raw
+    })
+    .get(slug)
+    .map_or(&[], Vec::as_slice)
+}
+
 /// К куску стены подойдёшь с обеих сторон: дома к нему не прижаты.
 pub fn bare(slug: &str, p: &Piece) -> bool {
     let Some(m) = mask(slug) else { return true };
@@ -362,6 +384,8 @@ pub struct Nav {
     inner: Vec<bool>,
     /// Места высадки: вода, суша; пусто — реки нет.
     pub landings: &'static [(P, P)],
+    /// [`fine`]; пусто — сетки нет.
+    fine: &'static [u32],
 }
 
 /// Дальше скольких клеток не ищем свободное место рядом.
@@ -397,6 +421,7 @@ impl Nav {
             zone: Default::default(),
             inner: Vec::new(),
             landings: &[],
+            fine: fine(slug),
         };
         if let Some(w) = water(slug) {
             g.landings = &w.landings;
@@ -576,6 +601,47 @@ impl Nav {
         let d = b - a;
         let n = d.x.abs().max(d.y.abs()) / (8 * PX) + 1;
         (0..=n).all(|k| self.free((P::new(a.x + d.x * k / n, a.y + d.y * k / n), up), who))
+    }
+
+    /// Прямой путь по земле, как его пробует оригинал (`x:63f080`): отрезок по клеткам 8 px, и при шаге наискось
+    /// свободна должна быть ещё и клетка сбоку. Одно дерево на дороге — и отряд идёт в обход, по блокам.
+    pub fn straight(&self, a: P, b: P, who: Pass) -> bool {
+        if self.fine.is_empty() {
+            return self.clear(a, b, false, who);
+        }
+        let n = self.n * CELL / FINE;
+        let cell = |p: P| (p.x.div_euclid(FINE), p.y.div_euclid(FINE));
+        let ok = |(x, y): (i64, i64)| {
+            let i = (y * n + x) as u32;
+            (0..n).contains(&x)
+                && (0..n).contains(&y)
+                && self.fine.partition_point(|&e| e <= i) % 2 == 0
+        };
+        let ((x, y), (tx, ty)) = (cell(a), cell(b));
+        let (dx, dy) = ((tx - x).abs(), (ty - y).abs());
+        let steep = dy > dx;
+        let (long, wide) = if steep { (dy, dx) } else { (dx, dy) };
+        let (sx, sy) = (if tx < x { -1 } else { 1 }, if ty < y { -1 } else { 1 });
+        // клетка на шаге `k` вдоль длинной оси и `m` вдоль короткой
+        let at = |k: i64, m: i64| match steep {
+            true => (x + sx * m, y + sy * k),
+            false => (x + sx * k, y + sy * m),
+        };
+        let (mut m, mut was) = (0, long);
+        ok(at(0, 0))
+            && (1..=long).all(|k| {
+                let mut now = was + 2 * wide;
+                let mut free = true;
+                if now > 2 * long {
+                    now -= 2 * long;
+                    // вбок задело клетку до шага, после него или, ровно по углу, обе
+                    free = (was + now > 2 * long || ok(at(k, m)))
+                        && (was + now < 2 * long || ok(at(k - 1, m + 1)));
+                    m += 1;
+                }
+                was = now;
+                free && ok(at(k, m))
+            })
     }
 
     /// Ближайшее к `p` свободное место того же слоя в области `zone` (0 — любой); `inner` — на земле лишь

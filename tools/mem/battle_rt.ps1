@@ -1,7 +1,8 @@
 # Sample a live realtime battle of KoH.exe 1.05.1532 (Q28): raw CSquad / CUnit objects at a fixed wall period.
 # battle_rt.ps1 -Out C:\koh\mem\b.bin -Secs 60 -GapMs 100 -UnitEvery 5   -> parse with battle_rt.py on the Mac.
+# -Wait 1: started before the battle (menu, "Играть" not pressed yet) - waits for the first squad, then records from the first tick.
 # Record: 'S' | wall ms u32 | game ms u32 | n squads u32 | n units u32 | squads {addr u32, 0x1c0 bytes} | units {addr u32, vt.. 0xc0 bytes}
-param([string]$Out = "C:\koh\mem\b.bin", [int]$Secs = 60, [int]$GapMs = 100, [int]$UnitEvery = 5, [int]$RescanSecs = 20, [string]$Proc = "KoH")
+param([string]$Out = "C:\koh\mem\b.bin", [int]$Secs = 60, [int]$GapMs = 100, [int]$UnitEvery = 5, [int]$RescanSecs = 20, [int]$Wait = 0, [string]$Proc = "KoH")
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 using System; using System.IO; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
@@ -27,12 +28,13 @@ public static class KohRt {
       a = m.Base.ToInt64() + sz;
     }
   }
-  public static void Run(int pid, string path, int secs, int gap, int every, int rescan) {
+  public static void Run(int pid, string path, int secs, int gap, int every, int rescan, int wait) {
     h = OpenProcess(0x0410, false, pid); timeBeginPeriod(1);
     var sq = new List<uint>(); var un = new List<uint>(); var sw = Stopwatch.StartNew(); long scanAt = 0, next = 0; int k = 0;
+    if (wait > 0) { do { Thread.Sleep(100); Scan(sq, un); } while (sq.Count == 0 && sw.ElapsedMilliseconds < 120000); Console.WriteLine("battle after {0} ms", sw.ElapsedMilliseconds); sw.Restart(); }
     using (var f = new BinaryWriter(new BufferedStream(File.Create(path), 1 << 20))) {
       while (sw.ElapsedMilliseconds < secs * 1000L) {
-        if (sw.ElapsedMilliseconds >= scanAt) { long t0 = sw.ElapsedMilliseconds; Scan(sq, un); Console.WriteLine("scan {0} ms: {1} squads, {2} units", sw.ElapsedMilliseconds - t0, sq.Count, un.Count); scanAt = sw.ElapsedMilliseconds + rescan * 1000L; next = sw.ElapsedMilliseconds; }
+        if (sw.ElapsedMilliseconds >= scanAt) { long t0 = sw.ElapsedMilliseconds; Scan(sq, un); Console.WriteLine("scan {0} ms: {1} squads, {2} units", sw.ElapsedMilliseconds - t0, sq.Count, un.Count); scanAt = sw.ElapsedMilliseconds + (wait > 0 && sw.ElapsedMilliseconds < 4000 ? 400L : rescan * 1000L); next = sw.ElapsedMilliseconds; }
         bool u = k % every == 0; k++;
         uint g = U32(0x912e94);
         f.Write((byte)'S'); f.Write((uint)sw.ElapsedMilliseconds); f.Write(U32((long)g + 0x318)); f.Write((uint)sq.Count); f.Write(u ? (uint)un.Count : 0u);
@@ -46,4 +48,4 @@ public static class KohRt {
 }
 "@
 $p = Get-Process $Proc | Select-Object -First 1
-[KohRt]::Run($p.Id, $Out, $Secs, $GapMs, $UnitEvery, $RescanSecs)
+[KohRt]::Run($p.Id, $Out, $Secs, $GapMs, $UnitEvery, $RescanSecs, $Wait)
