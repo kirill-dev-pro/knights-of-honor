@@ -488,12 +488,6 @@ impl RtBattle {
                 }
             }
             lists.push(can.len());
-            #[cfg(test)]
-            if std::env::var("KOH_DBG").is_ok() {
-                let l = self.squads.len() - 1;
-                let Task::Squad(j) = t else { continue };
-                println!("DBG t{} {} : {:?}", self.tick, l - j, can.iter().map(|c| l - c.i).collect::<Vec<_>>());
-            }
             let mut n = [0; 2];
             for Cand { i, shoots, .. } in can {
                 let r = shoots as usize;
@@ -666,7 +660,11 @@ impl RtBattle {
             best = Some(P::px(x * BLOCK + BLOCK / 2, y * BLOCK + BLOCK / 2));
         }
         let to = self.clamp(best?);
-        Some(if s.pos.dist(to) <= 256 * PX { s.pos } else { to })
+        Some(if s.pos.dist(to) <= 256 * PX {
+            s.pos
+        } else {
+            to
+        })
     }
 
     /// Отход из-под огня (`x:695db0`): прочь от вражеских башен, что достают, а если враг ближе
@@ -810,7 +808,6 @@ impl RtBattle {
     fn ai_attack(&mut self, env: &RtEnv, i: usize, j: usize, now: u64) {
         let bt = env.bt;
         let u = bt.rt(self.squads[i].unit);
-        let s = &self.squads[i];
         // ждёт, пока пехота не подойдёт: в VM конница стоит до 42-й секунды боя (`field-idle-2`) и трогается вся разом
         if self.waits_for_slow(bt, i, j) {
             if self.squads[i].order != Order::None {
@@ -850,7 +847,11 @@ impl RtBattle {
             _ => 1024,
         };
         let u = bt.rt(s.unit);
-        let reach = if u.ranged && s.arrows > 0 { u.max_range } else { 0 };
+        let reach = if u.ranged && s.arrows > 0 {
+            u.max_range
+        } else {
+            0
+        };
         let gone = s.legs_to - to;
         let stale = s.legs.is_empty()
             || gone.x.abs().max(gone.y.abs()) >= slack * PX && gone.norm() > reach * PX;
@@ -889,7 +890,8 @@ impl RtBattle {
             tower: o.tower,
         };
         let all = self.squads.iter().enumerate();
-        all.filter(|(_, o)| o.side != side && o.targetable())
+        let stands = |o: &RtSquad| o.targetable() || o.tower && o.alive > 0 && o.status.active();
+        all.filter(|(_, o)| o.side != side && stands(o))
             .map(one)
             .collect()
     }
@@ -1072,12 +1074,5 @@ impl RtBattle {
         // к флангу не пройти — идут прямо
         let dry = way.iter().all(|&p| !self.in_water(p) && self.sees(i, p));
         if dry { way } else { vec![] }
-    }
-}
-
-#[cfg(test)]
-impl RtBattle {
-    pub fn tmp_duel(&self, bt: &BattleTables, i: usize, j: usize, far: bool) -> Option<i64> {
-        self.duel(bt, i, j, far && bt.rt(self.squads[i].unit).ranged)
     }
 }

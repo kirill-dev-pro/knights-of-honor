@@ -1464,16 +1464,24 @@ fn battle_maps_come_from_the_templates() {
 // сверка с живым боем в VM (`docs/calibration/battle-rt/`, `tools/mem/battle_rt_fixture.py`)
 // ---------------------------------------------------------------------------------------------
 
-/// Армии живого боя: 0 — ИИ, 1 — игрок, который не даёт приказов. Поле голое, если карта не названа.
+/// Армии живого боя: 0 — ИИ, 1 — игрок, который не даёт приказов. Поле голое, если карты нет ни в `map`, ни в записи.
 fn vm_setup(json: &str, siege: bool, map: &str) -> RtBattle {
     let v: serde_json::Value = serde_json::from_str(json).expect("запись боя");
     let int = |x: &serde_json::Value| x.as_i64().unwrap_or(0);
     let bt = &t().battle;
     let mut rt = RtBattle::new(10240);
     rt.diamond = true;
+    let map = match map {
+        "" => v["map"].as_str().unwrap_or(""),
+        x => x,
+    };
     if !map.is_empty() {
         rt.map = map.into();
         rt.nav_sync();
+    }
+    // запись с самого начала боя
+    if v["start"].as_bool() == Some(true) {
+        rt.calm = CALM_TICKS;
     }
     if siege {
         rt.map = "castle_arab_1".into();
@@ -1617,13 +1625,6 @@ fn vm_battle(
                     s.pos.x / PX,
                     s.pos.y / PX
                 );
-            }
-        }
-        // ВРЕМЕННО (Q39)
-        if siege && k % 60 == 0 && std::env::var("KOH_SQ").is_ok_and(|x| x == seed.to_string()) {
-            let n = rt.squads.iter().filter(|s| !s.tower).count();
-            for (i, q) in rt.squads.iter().enumerate().filter(|q| !q.1.tower) {
-                println!("SQ {} {} {}/{:?}@{},{}>{}{}", k / 10, n - 1 - i, q.alive, q.status, q.pos.x / PX, q.pos.y / PX, q.enemy.map_or(-1, |e| (n - 1 - e as usize) as i32), if q.up { "^" } else { "" });
             }
         }
         // требушет игры на 74-й секунде рушит башню с ополчением
@@ -2120,97 +2121,169 @@ fn the_leap_follows_the_whole_path() {
     assert!(far < 20 * PX, "{}", far / PX);
 }
 
-/// ВРЕМЕННО (Q39): дорожки боя по записи из KOH_FIX в KOH_OUT/NAME_seed.txt
-#[test]
-#[ignore]
-fn tmp_track() {
-    use std::fmt::Write;
-    let json = std::fs::read_to_string(std::env::var("KOH_FIX").unwrap()).unwrap();
-    let out = std::env::var("KOH_OUT").unwrap();
-    let map = std::env::var("KOH_MAP").unwrap_or_default();
-    let bt = &t().battle;
-    let seeds: u64 = std::env::var("KOH_N").map_or(2, |x| x.parse().unwrap());
-    for seed in 1..=seeds {
-        let mut rt = vm_setup(&json, false, &map);
-        rt.calm = CALM_TICKS;
-        let mut s = String::new();
-        let mut gone = [false; 2];
-        for k in 0..1700 {
-            if k % 5 == 0 {
-                write!(s, "{}|", k as f64 / 10.).unwrap();
-                let n = rt.squads.len();
-                for (i, q) in rt.squads.iter().enumerate() {
-                    let st = if q.status.active() { format!("{:?}", q.status) } else { "X".into() };
-                    write!(s, "{},{},{},{},{},{},{},{},{:?} ", n - 1 - i, (q.side == Side::Attacker) as u8, st, q.alive, q.pos.x / PX, q.pos.y / PX, q.enemy.map_or(-1, |e| (n - 1 - e as usize) as i32), q.stamina, q.gait).unwrap();
-                }
-                s.push('\n');
-            }
-            rt.step(&RtEnv { bt, seed, battle: 1, forest: false, height: 0 });
-            for (a, g) in gone.iter_mut().enumerate() {
-                let army = a as ArmyId + 1;
-                let fallen = rt.squads.iter().any(|s| s.guard && s.army == Some(army) && !s.status.active() && s.status != Status::Fleeing);
-                if fallen && !*g {
-                    *g = true;
-                    rt.army_leaves(army);
-                }
-            }
-        }
-        std::fs::write(format!("{out}_{seed}.txt"), s).unwrap();
-    }
-}
+const STARTS: [&str; 2] = [
+    include_str!("../../docs/calibration/battle-rt/field-start-1.json"),
+    include_str!("../../docs/calibration/battle-rt/field-start-2.json"),
+];
 
-/// ВРЕМЕННО (Q39): на какой карте прямые свободны/закрыты, как в записи
+/// Начало боя (`field-start-1`, `-2`): к концу 10 с покоя цели всех 15 отрядов ИИ те же, что в VM, и лишь потом
+/// они трогаются.
 #[test]
-#[ignore]
-fn tmp_maps() {
-    let dir = std::env::var("KOH_OUT").unwrap();
-    for (f, free, shut) in [
-        ("f1", vec![], vec![(0, 28), (1, 29), (4, 16), (5, 18), (6, 31), (8, 31), (9, 30), (11, 31)]),
-        ("f2", vec![(3, 31), (0, 31), (1, 31), (7, 31), (8, 31), (4, 16), (9, 16)], vec![(5, 28), (10, 18), (11, 30), (14, 31), (6, 27), (2, 30)]),
-    ] {
-        let json = std::fs::read_to_string(format!("{dir}/{f}.json")).unwrap();
-        let mut res = vec![];
-        for m in battle_maps() {
-            let rt = vm_setup(&json, false, &m.slug);
-            let Some(n) = rt.ground() else { continue };
-            let last = rt.squads.len() - 1;
-            let ok = |&(a, b): &(usize, usize)| {
-                let (a, b) = (last - a, last - b);
-                n.clear(rt.squads[a].pos, rt.squads[b].pos, false, rt.pass_of(&t().battle, a))
-            };
-            let x = free.iter().filter(|p| ok(p)).count();
-            let y = shut.iter().filter(|p| !ok(p)).count();
-            res.push((x + y, x, y, m.slug.clone()));
-        }
-        res.sort();
-        res.reverse();
-        println!("{f} из {}: {:?}", free.len() + shut.len(), &res[..8.min(res.len())]);
-    }
-}
-
-/// ВРЕМЕННО (Q39): первая раздача задач
-#[test]
-#[ignore]
-fn tmp_first() {
-    let bt = &t().battle;
-    let dir = std::env::var("KOH_OUT").unwrap();
-    for (f, map) in [("f1", "field_3"), ("f2", "field_18_plain"), ("a", ""), ("b", ""), ("d1", ""), ("d2", "")] {
-        let json = std::fs::read_to_string(format!("{dir}/{f}.json")).unwrap();
-        let mut rt = vm_setup(&json, false, map);
-        rt.calm = CALM_TICKS;
+fn first_targets_match_the_original_after_the_calm() {
+    for json in STARTS {
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        let mut rt = vm_setup(json, false, "");
         let last = rt.squads.len() - 1;
-        for far in [false, true] {
-            let m: Vec<Vec<i64>> = (0..16).map(|i| (16..32).map(|j| rt.tmp_duel(bt, last - i, last - j, far).unwrap_or(-9999)).collect()).collect();
-            println!("DUEL {f} {far} {m:?}");
-        }
-        println!("RNG {f} {:?}", (0..32).map(|i| bt.rt(rt.squads[last - i].unit).ranged as u8).collect::<Vec<_>>());
-        for _ in 0..99 {
-            rt.step(&RtEnv { bt, seed: 1, battle: 1, forest: false, height: 0 });
-            if rt.tick % 10 == 0 {
-                let last = rt.squads.len() - 1;
-                let d: Vec<usize> = (0..15).map(|i| rt.squads[last - i].duty.map_or(0, |e| last - e as usize)).collect();
-                println!("ROUND {f} {} {:?}", rt.tick, d);
+        let (mut early, mut late) = (0, 0);
+        for k in 0..160 {
+            run(&mut rt, 1, |_| false);
+            let go = rt.squads.iter().filter(|s| s.order != Order::None).count();
+            *(if k < 99 { &mut early } else { &mut late }) += go;
+            if k == 98 {
+                for (i, goal) in v["goals"].as_array().unwrap().iter().enumerate() {
+                    let us = rt.squads[last - i].duty.map(|j| last as u64 - j as u64);
+                    assert_eq!(us, goal.as_u64(), "отряд {i}");
+                }
             }
+        }
+        assert_eq!(early, 0, "покой");
+        assert!(late > 0);
+    }
+}
+
+/// Прямая по клеткам 8 px (`x:63f080`) узнаёт дерево, которого нет на клетках 32 px: в `field-start-1` отряды 0 и 6
+/// идут к своим целям по блокам, а в `field-start-2` отряды 0 и 3 — прямо.
+#[test]
+fn a_single_tree_bends_the_straight_path() {
+    for (json, pairs, free) in [
+        (STARTS[0], [(0, 28), (6, 31)], false),
+        (STARTS[1], [(0, 31), (3, 31)], true),
+    ] {
+        let rt = vm_setup(json, false, "");
+        let nav = rt.ground().unwrap();
+        let last = rt.squads.len() - 1;
+        for (a, b) in pairs {
+            let (a, b) = (rt.squads[last - a].pos, rt.squads[last - b].pos);
+            assert_eq!(nav.straight(a, b, Pass::Foot), free);
+            assert!(nav.clear(a, b, false, Pass::Foot));
+        }
+    }
+}
+
+/// `x:695470`, `56c630`: начатый бой не бросают ради новой задачи — стрелки добивают цель на стене, хотя встали
+/// лестницы.
+#[test]
+fn a_fight_is_not_dropped_for_a_new_task() {
+    let bt = &t().battle;
+    let c = castle("castle_arab_1").unwrap();
+    let n = ladder_spots("castle_arab_1", c)[0];
+    let (at, out) = (c.pieces[n].pos, c.pieces[n].out());
+    let mut rt = castle_field(vec![]);
+    let foe = squad(&mut rt, Side::Defender, "archer", 40, at.x / PX, at.y / PX);
+    rt.set_post(bt, foe, at, out);
+    rt.squads[foe].player = true;
+    let p = at + out.along(500 * PX);
+    let i = squad(&mut rt, Side::Attacker, "archer", 40, p.x / PX, p.y / PX);
+    rt.squads[i].player = false;
+    run(&mut rt, 200, |r| r.squads[i].status == Status::Fighting);
+    assert_eq!(rt.squads[i].enemy, Some(foe as u16));
+    // маршал города вышел из него — задача первее
+    let q = at + out.along(200 * PX) + out.right().along(500 * PX);
+    let m = squad(&mut rt, Side::Defender, "knight", 10, q.x / PX, q.y / PX);
+    rt.squads[m].guard = true;
+    rt.wall = Some(wall_of(&rt.map, vec![opening(n, 12, OpeningKind::Ladder)]));
+    run(&mut rt, 40, |_| false);
+    assert!(rt.squads[foe].alive > 0);
+    assert_eq!(rt.squads[i].duty, Some(m as u16), "задача новая");
+    assert_eq!(rt.squads[i].enemy, Some(foe as u16), "а бой прежний");
+}
+
+/// `x:695db0`: отряд без задачи полсекунды стоит под башней замка — и уходит из-под неё.
+#[test]
+fn an_idle_squad_backs_off_from_the_tower() {
+    let bt = &t().battle;
+    let mut rt = RtBattle::new(10240);
+    let u = bt.tower.unwrap();
+    let w = squad(&mut rt, Side::Defender, "archer", 1, 5000, 5000);
+    rt.squads[w].unit = u;
+    rt.squads[w].tower = true;
+    let i = squad(&mut rt, Side::Attacker, "swordsman", 30, 5300, 5000);
+    rt.squads[i].player = false;
+    run(&mut rt, 300, |_| false);
+    let x = rt.squads[i].pos.x / PX;
+    assert!(x > 5000 + bt.rt(u).max_range, "{x}");
+}
+
+/// Штурм `siege-idle-1`. До лестниц запас без задачи стоит вне досягаемости города, как в VM (отряды 10, 12, 13, 29); город
+/// держится не меньше, чем до 110-й секунды, и падает (VM — 153-я).
+#[test]
+fn siege_reserves_stand_and_the_town_holds_out() {
+    let json = include_str!("../../docs/calibration/battle-rt/siege-idle-1.json");
+    let mut rt = vm_setup(json, true, "");
+    let last = rt.squads.iter().filter(|s| !s.tower).count() - 1;
+    let was: Vec<P> = rt.squads.iter().map(|s| s.pos).collect();
+    run(&mut rt, 300, |_| false);
+    for n in [10, 12, 13, 29] {
+        let i = last - n;
+        let d = rt.squads[i].pos.dist(was[i]) / PX;
+        assert!(d < 150, "отряд {n} ушёл на {d}");
+    }
+    let ends: Vec<i64> = (1..=3)
+        .map(|seed| {
+            let us = vm_battle(json, true, seed, 2000).2;
+            us.iter().find(|r| r[2] == 0).map_or(999, |r| r[0])
+        })
+        .collect();
+    assert!(ends.iter().all(|e| (110..200).contains(e)), "{ends:?}");
+}
+
+/// `cargo test start_remainder -- --ignored --nocapture`: поле с самого начала против VM. Восемь боёв, места
+/// отрядов сдвинуты на ±6 px: от таких мелочей исход зависит больше, чем от зерна.
+#[test]
+#[ignore = "печатает замер поля с начала боя"]
+fn start_remainder() {
+    for (n, json) in STARTS.iter().enumerate() {
+        let runs: Vec<_> = (1..=8u32)
+            .map(|k| {
+                let mut v: serde_json::Value = serde_json::from_str(json).unwrap();
+                for (i, s) in v["squads"].as_array_mut().unwrap().iter_mut().enumerate() {
+                    for (c, key) in ["x", "y"].into_iter().enumerate() {
+                        let off = ((k * 7919 + i as u32 * 104_729 + c as u32 * 31) % 1009 % 13)
+                            as i64
+                            - 6;
+                        s[key] = (s[key].as_i64().unwrap() + off).into();
+                    }
+                }
+                vm_battle(&v.to_string(), false, 1, 1650)
+            })
+            .collect();
+        let lost = |us: &[[i64; 3]], least: i64| {
+            let all = us[0][1] + us[0][2];
+            us.iter()
+                .find(|r| all - r[1] - r[2] >= least)
+                .map_or(999, |r| r[0])
+        };
+        let vm = &runs[0].1;
+        println!("поле {}: первая потеря, минус 40", n + 1);
+        println!("  VM {} {}", lost(vm, 1), lost(vm, 40));
+        for r in &runs {
+            println!("  мы {} {}", lost(&r.2, 1), lost(&r.2, 40));
+        }
+        println!("сек | VM: ИИ игрок | мы, среднее (крайние)");
+        for row in vm.iter().filter(|r| r[0] >= 75 && r[0] < 165) {
+            let col = |k: usize| {
+                let mut x: Vec<i64> = runs.iter().map(|r| r.2[row[0] as usize][k]).collect();
+                x.sort_unstable();
+                format!("{} ({}…{})", x.iter().sum::<i64>() / 8, x[0], x[7])
+            };
+            println!(
+                "{:3} | {} {} | {} / {}",
+                row[0],
+                row[1],
+                row[2],
+                col(1),
+                col(2)
+            );
         }
     }
 }
