@@ -663,6 +663,54 @@ pub struct Army {
     /// можно только приказом, на армию игрока — нельзя.
     #[serde(default)]
     pub fleeing: bool,
+    /// Событие «лагерь» (Q40, [`CampRest`]).
+    #[serde(default)]
+    pub camp_rest: Option<CampRest>,
+}
+
+/// Событие морали «лагерь» (строка 23 `morale.csv`, `x:5639d0`): за [`CampRest::FULL_MS`] в простом лагере
+/// растёт от 0 до полного, после ухода столько же спадает и лишь тогда исчезает. Укреплённый лагерь его не даёт
+/// (`x:559a30` = 3). Пока оно есть, маршал ИИ снова лагерем не встаёт (`x:708a90`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CampRest {
+    /// С какого времени растёт или спадает.
+    pub since_ms: u64,
+    /// В лагере — растёт.
+    pub in_camp: bool,
+    /// Сколько отдыха набрано к уходу, мс.
+    pub from_ms: u64,
+}
+
+impl CampRest {
+    pub const FULL_MS: u64 = 300_000;
+
+    /// Отдых сейчас, 0…[`Self::FULL_MS`].
+    pub fn value_ms(&self, now: u64) -> u64 {
+        let dt = now.saturating_sub(self.since_ms).min(Self::FULL_MS);
+        if self.in_camp {
+            dt
+        } else {
+            self.from_ms * (Self::FULL_MS - dt) / Self::FULL_MS
+        }
+    }
+
+    /// Следующее состояние: `camp` — с какого времени армия в простом лагере.
+    pub fn step(cur: Option<Self>, camp: Option<u64>, now: u64) -> Option<Self> {
+        match (cur, camp) {
+            (Some(c), Some(_)) if c.in_camp => Some(c),
+            (_, Some(since_ms)) => Some(Self {
+                since_ms,
+                in_camp: true,
+                from_ms: 0,
+            }),
+            (Some(c), None) if c.in_camp => Some(Self {
+                since_ms: now,
+                in_camp: false,
+                from_ms: c.value_ms(now),
+            }),
+            (c, None) => c.filter(|c| now < c.since_ms + Self::FULL_MS),
+        }
+    }
 }
 
 impl Army {

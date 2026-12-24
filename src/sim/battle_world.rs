@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use super::army::{
-    ArmyId, ArmyState, Battle, BattleId, BattleKind, Fate, MPX, Side, Target, Terrain, Weather,
+    ArmyId, Battle, BattleId, BattleKind, Fate, MPX, Side, Target, Terrain, Weather,
 };
 use super::army_map::dist_mpx;
 use super::army_world::ArmyError;
@@ -519,12 +519,7 @@ impl SimWorld {
                 }
                 _ => (false, false),
             };
-            let camp_ms = match a.state {
-                ArmyState::Camping { since_ms } | ArmyState::Fortified { since_ms } => {
-                    now.saturating_sub(since_ms)
-                }
-                _ => 0,
-            };
+            let camp_ms = a.camp_rest.map_or(0, |c| c.value_ms(now));
             f.armies.push(FightArmy {
                 army: id,
                 side,

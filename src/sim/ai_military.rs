@@ -645,7 +645,7 @@ impl SimWorld {
             && !low
             && !a.in_town
             && squads > 0
-            && (!a.is_marching() || (invading && abroad && rng.chance_pct(50)))
+            && (a.camp_rest.is_none() || (invading && abroad && rng.chance_pct(50)))
         {
             opts.push((d.camp_weight, MarshalAct::Camp));
             if a.bonus.can_fortify {

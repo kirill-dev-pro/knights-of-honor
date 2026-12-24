@@ -4,7 +4,7 @@
 
 use super::army::{
     ARMY_ENGINES, ARMY_SQUADS, ARMY_STEP_MS, Army, ArmyBonus, ArmyEvent, ArmyId, ArmyState, Battle,
-    BattleId, BattleKind, CampId, Fate, GARRISON_SLOTS, Garrison, Hop, MPX, MercCamp, Order, PORTS,
+    BattleId, BattleKind, CampRest, CampId, Fate, GARRISON_SLOTS, Garrison, Hop, MPX, MercCamp, Order, PORTS,
     RebelTag, Req, Side, SiegeState, Squad, Target, Terrain, UnitId, WALLS, Weather,
 };
 use super::army_map::{ArmyMap, LinkKind, MapRef, dist_mpx};
@@ -324,6 +324,7 @@ impl SimWorld {
                 max_men,
                 in_town: false,
                 fleeing: false,
+                camp_rest: None,
             },
         );
         id
@@ -2111,6 +2112,16 @@ impl SimWorld {
         let Some(a) = self.armies.armies.get(&id) else {
             return;
         };
+        let now = self.armies.time_ms;
+        let camp_since = match a.state {
+            ArmyState::Camping { since_ms } => Some(since_ms),
+            _ => None,
+        };
+        let rest = CampRest::step(a.camp_rest, camp_since, now);
+        if rest != a.camp_rest {
+            self.armies.armies.get_mut(&id).unwrap().camp_rest = rest;
+        }
+        let a = &self.armies.armies[&id];
         if a.in_town && a.in_battle().is_none() {
             if a.owner != self.player && a.food_milli < c.max_food * 1000 {
                 let _ = self.refill_food(t, id);
