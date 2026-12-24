@@ -45,8 +45,6 @@ const BODY_OWN: i64 = 13 * PX;
 const REACH: i64 = 64 * PX;
 const REACH_RANGED: i64 = 32 * PX;
 const CELL: i64 = 64 * PX;
-/// Ближе к врагу отряд без задачи не подходит: в VM маршал ИИ идёт позади строя примерно так.
-const SUPPORT: i64 = 1500 * PX;
 /// Боец не дальше этого от пути отряда считается идущим по нему (`x:69e1e0`: 128 px).
 const FRONT_NEAR: i64 = 128 * PX;
 /// Свои отряды ближе этого расходятся (`x:69ec10`): стоящие — отходят, идущие — перескакивают вбок и вперёд.
@@ -1001,7 +999,15 @@ impl RtBattle {
         };
         for m in 0..self.men.len() {
             let x = &self.men[m];
-            if x.alive() && x.up && !nav.deck(x.pos) && !self.squads[x.squad as usize].tower {
+            // башня падает со своим куском стены
+            let tower = self.squads[x.squad as usize].tower;
+            let gone = |o: &Opening| o.kind == OpeningKind::Breach && o.pos.dist(x.pos) <= o.half;
+            let fell = if tower {
+                self.wall.as_ref().is_some_and(|w| w.openings.iter().any(gone))
+            } else {
+                x.up && !nav.deck(x.pos)
+            };
+            if x.alive() && fell {
                 let by = x.squad;
                 self.kill(env, m, by, now);
             }

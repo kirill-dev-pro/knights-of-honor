@@ -1525,6 +1525,31 @@ fn vm_setup(json: &str, siege: bool, map: &str) -> RtBattle {
             let out = (at - castle(&rt.map).unwrap().center).unit().unwrap();
             rt.set_post(bt, i, at, out);
         }
+        // башни замка (`CTower`) — последними: номера отрядов те же
+        for at in v["towers"].as_array().into_iter().flatten() {
+            let pos = P::px(int(&at[0]), int(&at[1]));
+            let out = (pos - castle(&rt.map).unwrap().center).unit().unwrap();
+            let i = rt.add_squad(
+                bt,
+                NewSquad {
+                    side: Side::Defender,
+                    unit: bt.tower.expect("башня"),
+                    level: 0,
+                    men: 1,
+                    army: None,
+                    player: true,
+                    guard: false,
+                    king: false,
+                    prince: false,
+                    tower: true,
+                    engine: false,
+                    pos,
+                    face: out,
+                    ctx: SquadCtx::default(),
+                },
+            );
+            rt.men[rt.squads[i].first as usize].pos = pos;
+        }
     }
     // запись начата на ходу: у отрядов ИИ уже есть цели
     for (i, s) in sq.iter().enumerate() {
@@ -1564,7 +1589,7 @@ fn vm_battle(
             let men = |side: Side| {
                 rt.squads
                     .iter()
-                    .filter(|s| s.side == side && s.status.active())
+                    .filter(|s| s.side == side && !s.tower && s.status.active())
                     .map(|s| s.alive as i64)
                     .sum()
             };
@@ -1575,7 +1600,7 @@ fn vm_battle(
             && k % 100 == 0
         {
             for &n in tr.iter().filter(|&&n| n < rt.squads.len()) {
-                let of = |i: usize| rt.squads.len() - 1 - i;
+                let of = |i: usize| rt.squads.iter().filter(|s| !s.tower).count() - 1 - i;
                 let i = of(n);
                 let s = &rt.squads[i];
                 println!(
@@ -1592,6 +1617,13 @@ fn vm_battle(
                     s.pos.x / PX,
                     s.pos.y / PX
                 );
+            }
+        }
+        // ВРЕМЕННО (Q39)
+        if siege && k % 60 == 0 && std::env::var("KOH_SQ").is_ok_and(|x| x == seed.to_string()) {
+            let n = rt.squads.iter().filter(|s| !s.tower).count();
+            for (i, q) in rt.squads.iter().enumerate().filter(|q| !q.1.tower) {
+                println!("SQ {} {} {}/{:?}@{},{}>{}{}", k / 10, n - 1 - i, q.alive, q.status, q.pos.x / PX, q.pos.y / PX, q.enemy.map_or(-1, |e| (n - 1 - e as usize) as i32), if q.up { "^" } else { "" });
             }
         }
         // требушет игры на 74-й секунде рушит башню с ополчением

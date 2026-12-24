@@ -7,6 +7,30 @@ use super::*;
 /// Столько цель, выглянувшая из-за чужого строя, ещё не годна ([`RtBattle::screen`]).
 const SHUT_MS: u64 = 5000;
 
+/// Отряд врага на карте силы (`x:6a91b0`): блок, квадрат дальности в блоках, сила.
+struct Foe {
+    squad: usize,
+    x: i64,
+    y: i64,
+    reach: i64,
+    force: i64,
+    tower: bool,
+}
+
+impl Foe {
+    /// Доля силы в блоке, % (`x:6a8f00`): целиком в пределах дальности, дальше убывает с квадратом расстояния до
+    /// [`FORCE_FADE`] блоков; у башни за дальностью — ничего.
+    fn share(&self, x: i64, y: i64) -> i64 {
+        let d = (self.x - x).pow(2) + (self.y - y).pow(2);
+        let fade = FORCE_FADE * FORCE_FADE;
+        match d {
+            _ if d == 0 || d <= self.reach => 100,
+            _ if d < fade && !self.tower => (self.reach - d) * 100 / (fade - self.reach) + 100,
+            _ => 0,
+        }
+    }
+}
+
 /// Вид задачи (`x:867b0c`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Task {
@@ -501,7 +525,11 @@ impl RtBattle {
             .collect();
         // оборона: ждать на месте, пока враг не подойдёт
         let holds = self.defends == Some(side);
+        let foes = self.foes(bt, side);
         for &i in &mine {
+            if self.locked(bt, i) {
+                continue;
+            }
             match task[i] {
                 Some(Task::Squad(j)) => self.ai_attack(env, i, j, now),
                 Some(Task::Tower(p) | Task::Ladders(p)) => self.ai_post(i, p, true, now),
@@ -522,14 +550,30 @@ impl RtBattle {
                     if holds || self.squads[i].enemy.is_some() {
                         continue;
                     }
-                    if let Some(p) = self.gather_pos(bt, i) {
-                        self.squads[i].home = p;
-                    } else if let Some(p) = self.support_pos(i, &front) {
+                    if let Some(p) = self.idle_pos(bt, i, &front, &foes, now) {
                         self.squads[i].home = p;
                     }
                 }
             }
         }
+    }
+
+    /// Отряд в бою: `FightEnemy` держит его до конца (`x:695470`, `56c630`, `6940c0`) — пока враг жив, в дальности
+    /// боя и, для ближнего, на том же слое. Новая задача ждёт: стрелки не бросают цель ради открывшихся ворот.
+    fn locked(&self, bt: &BattleTables, i: usize) -> bool {
+        let s = &self.squads[i];
+        let Order::Attack { squad } = s.order else {
+            return false;
+        };
+        let (e, t) = (squad as usize, &self.squads[squad as usize]);
+        if s.status != Status::Fighting || !t.targetable() || t.status == Status::Fleeing {
+            return false;
+        }
+        let u = bt.rt(s.unit);
+        if u.ranged && s.arrows > 0 && !s.hold {
+            return s.pos.dist(t.pos) <= u.max_range * PX;
+        }
+        s.up == t.up && s.pos.dist(t.pos).min(s.pos.dist(self.lane(i, e))) <= 16 * PX
     }
 
     /// Занять место задачи: идёт туда, по дороге бьётся с теми, кто рядом (`idle`).
@@ -552,7 +596,37 @@ impl RtBattle {
         }
     }
 
-    /// Пехота ждёт у стены, пока лестничники ставят лестницы (`x:6967f0`, флаг 0x10): в 300 px от ближней.
+    /// Куда идти отряду без задачи (`GetSupportPos`, `x:6967f0`), по порядку: простоял полсекунды под огнём —
+    /// назад ([`Self::back_off`]); за ближайшим своим отрядом с задачей, но не в клетки, куда достаёт сила врага; уже в
+    /// такой клетке, а лестничники ставят лестницы — пехота к ним, в 300 px. `None` — стоять.
+    fn idle_pos(
+        &self,
+        bt: &BattleTables,
+        i: usize,
+        front: &[usize],
+        foes: &[Foe],
+        now: u64,
+    ) -> Option<P> {
+        let s = &self.squads[i];
+        let still = s.pos.dist(s.home) <= 24 * PX;
+        let gather = self.gather_pos(bt, i);
+        if still && now.saturating_sub(s.moved_ms) >= 500 {
+            if let Some(p) = self.back_off(bt, i, foes) {
+                return Some(p);
+            }
+        } else if !still && gather.is_some_and(|p| s.pos.dist(p) <= GATHER + 150 * PX) {
+            // отходит от лестниц: не дальше полутора сотен px (решение порта — у exe отход прерывает поиск пути)
+            return None;
+        }
+        self.support_pos(i, front, foes).or_else(|| {
+            let p = gather?;
+            let l = s.pos.dist(p) - GATHER;
+            let dir = (p - s.pos).unit()?;
+            Some(if l > 0 { s.pos + dir.along(l) } else { s.pos })
+        })
+    }
+
+    /// Лестницы, к которым стягивается пехота (`x:6967f0`, флаг 0x10): пока их ставят и пролома нет.
     fn gather_pos(&self, bt: &BattleTables, i: usize) -> Option<P> {
         let s = &self.squads[i];
         let u = bt.rt(s.unit);
@@ -563,40 +637,66 @@ impl RtBattle {
         if w.broken() || w.scaled() {
             return None;
         }
-        let &(p, out) = w.ladders.iter().min_by_key(|(p, _)| p.dist(s.pos))?;
-        if s.pos.dist(p) <= GATHER {
-            return Some(s.home).filter(|h| h.dist(p) <= GATHER);
-        }
-        let h = hash2(i as u32, 17) as i64;
-        let foot = p + out.along((120 + h % 100) * PX);
-        Some(self.clamp(foot + out.right().along((h / 128 % 240 - 120) * PX)))
+        let at = w.ladders.iter().map(|l| l.0);
+        at.min_by_key(|p| p.dist(s.pos))
     }
 
-    /// Место за своими (`x:6967f0`, `6a9800`): по прямой к ближайшему своему отряду с задачей клетками 256 px,
-    /// до первой, где уже есть враг ([`SUPPORT`] от него); пришли — 256 px.
-    fn support_pos(&self, i: usize, front: &[usize]) -> Option<P> {
+    /// Место за своими (`x:6967f0`, `6a9800`, `6a9690`): по прямой к ближайшему своему отряду с задачей клетками
+    /// 256 px, до последней, куда не достаёт сила врага; пришли — 256 px. Своя клетка уже под врагом — `None`.
+    fn support_pos(&self, i: usize, front: &[usize], foes: &[Foe]) -> Option<P> {
         let s = &self.squads[i];
-        let &k = front
-            .iter()
-            .min_by_key(|&&k| (self.squads[k].pos.dist(s.pos), k))?;
-        let to = self.squads[k].pos;
-        let (l, dir) = (s.pos.dist(to), (to - s.pos).unit()?);
-        let foe = |p: P| {
-            self.squads
-                .iter()
-                .any(|x| x.side != s.side && x.targetable() && x.pos.dist(p) < SUPPORT)
-        };
+        if s.up {
+            return None;
+        }
+        let k = front.iter().filter(|&&k| k != i);
+        let &k = k.min_by_key(|&&k| (self.squads[k].pos.dist(s.pos), k))?;
+        let block = |p: P| (p.x / PX / BLOCK, p.y / PX / BLOCK);
+        let ((x, y), (a, b)) = (block(s.pos), block(self.squads[k].pos));
+        let n = (a - x).abs().max((b - y).abs());
         let mut best = None;
-        let mut d = 256 * PX;
-        while d <= l - 256 * PX {
-            let p = s.pos + dir.along(d);
-            if foe(p) {
+        for k in 0..=n {
+            let to = |x: i64, a: i64| (x * 2 * n + n + (a - x) * k * 2).div_euclid(2 * n);
+            if n == 0 {
                 break;
             }
-            best = Some(self.clamp(p));
-            d += 256 * PX;
+            let (x, y) = (to(x, a), to(y, b));
+            if foes.iter().any(|f| f.share(x, y) > 0) {
+                break;
+            }
+            best = Some(P::px(x * BLOCK + BLOCK / 2, y * BLOCK + BLOCK / 2));
         }
-        best
+        let to = self.clamp(best?);
+        Some(if s.pos.dist(to) <= 256 * PX { s.pos } else { to })
+    }
+
+    /// Отход из-под огня (`x:695db0`): прочь от вражеских башен, что достают, а если враг ближе
+    /// [`BattleTables::nearby_range`] — и от его стрелков и отрядов по ту же сторону стены, чья сила лежит на этой клетке.
+    fn back_off(&self, bt: &BattleTables, i: usize, foes: &[Foe]) -> Option<P> {
+        let s = &self.squads[i];
+        let (x, y) = (s.pos.x / PX / BLOCK, s.pos.y / PX / BLOCK);
+        let mut out = P::default();
+        let mut hit = false;
+        for f in foes.iter().filter(|f| f.tower) {
+            let o = &self.squads[f.squad];
+            if o.pos.dist(s.pos) <= bt.rt(o.unit).max_range * PX {
+                (out, hit) = (out + (s.pos - o.pos), true);
+            }
+        }
+        if !hit && self.around(bt, i)[0] == [0; 4] {
+            return None;
+        }
+        for f in foes.iter().filter(|f| !f.tower && f.share(x, y) > 0) {
+            let o = &self.squads[f.squad];
+            let shoots = bt.rt(o.unit).ranged && o.arrows > 0;
+            if shoots || self.in_castle(f.squad) == self.in_castle(i) {
+                out = out + (s.pos - o.pos);
+            }
+        }
+        let dir = out.unit()?;
+        // докуда пускает земля
+        let far = (1..=bt.nearby_range / 100).map(|k| self.clamp(s.pos + dir.along(k * 100 * PX)));
+        far.take_while(|&p| self.sees(i, p) && !self.in_water(p))
+            .last()
     }
 
     /// Цели за чужим строем (`x:6a7e80`, `6aab40`): в 200…1500 px на прямой к ней (шаг 100) другой вражеский
@@ -775,19 +875,28 @@ impl RtBattle {
         s.legs.first().copied()
     }
 
-    /// Сила врагов стороны `side` в блоке (`x:6a8fa0`, `6a8f00`): у каждого целиком в пределах его дальности, дальше
-    /// убывает с квадратом расстояния до [`FORCE_FADE`] блоков.
-    fn threat(foes: &[(i64, i64, i64, i64)], x: i64, y: i64) -> i64 {
-        let fade = FORCE_FADE * FORCE_FADE;
-        let part = |&(fx, fy, reach, force): &(i64, i64, i64, i64)| {
-            let d = (fx - x).pow(2) + (fy - y).pow(2);
-            let share = match d {
-                _ if d == 0 || d <= reach => 100,
-                _ if d < fade => (reach - d) * 100 / (fade - reach) + 100,
-                _ => 0,
-            };
-            share * force / 100
+    /// Враги стороны `side` для карты силы ([`Foe`]).
+    fn foes(&self, bt: &BattleTables, side: Side) -> Vec<Foe> {
+        let one = |(k, o): (usize, &RtSquad)| Foe {
+            squad: k,
+            x: o.pos.x / PX / BLOCK,
+            y: o.pos.y / PX / BLOCK,
+            reach: match bt.rt(o.unit).max_range {
+                0 => 0,
+                r => (r / BLOCK + 1).pow(2),
+            },
+            force: self.force(bt, k),
+            tower: o.tower,
         };
+        let all = self.squads.iter().enumerate();
+        all.filter(|(_, o)| o.side != side && o.targetable())
+            .map(one)
+            .collect()
+    }
+
+    /// Сила врагов в блоке, не больше 1000.
+    fn threat(foes: &[Foe], x: i64, y: i64) -> i64 {
+        let part = |f: &Foe| f.share(x, y) * f.force / 100;
         foes.iter().map(part).sum::<i64>().min(1000)
     }
 
@@ -805,20 +914,12 @@ impl RtBattle {
         }
         let reach = if d > 1499 { d - 1000 } else { 0 };
         let block = |p: P| (p.x / PX / BLOCK, p.y / PX / BLOCK);
-        let foes: Vec<_> = self
-            .squads
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| d <= 3000 && o.side != s.side && o.targetable())
-            .map(|(k, o)| {
-                let (x, y) = block(o.pos);
-                let r = match bt.rt(o.unit).max_range {
-                    0 => 0,
-                    r => r / BLOCK + 1,
-                };
-                (x, y, r * r, self.force(bt, k))
-            })
-            .collect();
+        // дальше 3000 px силы не смотрят
+        let foes = if d <= 3000 {
+            self.foes(bt, s.side)
+        } else {
+            vec![]
+        };
         let (w, h) = (self.size.x / PX / BLOCK + 1, self.size.y / PX / BLOCK + 1);
         let mid = |x: i64, y: i64| P::px(x * BLOCK + 124, y * BLOCK + 124);
         // середина блока или ближайшее к ней свободное место в нём
