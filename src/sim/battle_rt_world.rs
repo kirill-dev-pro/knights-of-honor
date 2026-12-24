@@ -35,9 +35,8 @@ const ENGINES_FROM: i64 = 700;
 /// стольких px от него.
 const RIVER_SHORE: i64 = 5300;
 const RIVER_FROM: i64 = 1000;
-/// Лестницы у стены через столько (VM, `siege-idle-1`: отряд лестниц у стены на 40-й секунде, первые бойцы
-/// на настиле — на 45-й), мс.
-const LADDER_MS: u64 = 45_000;
+/// Лестницы у стены через столько (VM, `siege-idle-1`: 45-я секунда записи, а начата она на 13,5-й секунде боя), мс.
+const LADDER_MS: u64 = 58_000;
 /// Таран бьёт ворота не дальше этого от них.
 const RAM_REACH: i64 = 200;
 /// Пехота рубит ворота не дальше этого от стены.
@@ -324,6 +323,7 @@ impl SimWorld {
             &mut SimRng::stream(self.seed, Stream::BattleMap, b.id as u64),
         );
         let mut rt = RtBattle::new(map.size);
+        rt.calm = super::battle_rt::CALM_TICKS;
         rt.map = map.slug.clone();
         rt.diamond = true;
         if b.kind == BattleKind::RiverCross {
