@@ -468,7 +468,9 @@ fn build_screen(
             ));
         }
         Screen::Select => {
-            // содержимое — `start::build_select`
+            // содержимое — `start::build_select`, но материалы политкарты готовятся не сразу: пока
+            // их нет, под пустым корнем видна карта мира партии — черная подложка, как у Credits
+            commands.spawn((ChildOf(root), flood(Color::BLACK, 0.0)));
         }
         Screen::End | Screen::Score | Screen::Save | Screen::LoadDlg | Screen::Retire => {
             // содержимое — `endgame::build_end_screens`

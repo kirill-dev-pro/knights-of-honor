@@ -140,6 +140,16 @@
       const box = document.getElementById('koh-movie');
       const video = box.querySelector('video');
       let list = [], at = -1, gesture = false;
+      // звук меню (Q24) не должен звучать под роликами: любой жест будит AudioContext, а игра под
+      // оверлеем уже у меню — гасим контексты на время роликов и поднимаем их на finile
+      const hush = () => {
+        const a = window.__kohAudio;
+        if (a) a.contexts.forEach((c) => { if (c.state === 'running') c.suspend().catch(() => {}); });
+      };
+      const unmute = () => {
+        const a = window.__kohAudio;
+        if (a) a.contexts.forEach((c) => { if (c.state === 'suspended') c.resume().catch(() => {}); });
+      };
       const finish = () => {
         movieOn = false;
         video.pause();
@@ -149,6 +159,7 @@
         console.log('q26: ролики закончились');
         if (ready()) dropTitle();
         canvas.focus();
+        unmute(); // тема меню зазвучит с конца роликов, а не под ними
       };
       const next = () => {
         at += 1;
@@ -163,6 +174,9 @@
         box.style.display = 'block';
         video.addEventListener('ended', next);
         video.addEventListener('error', next);
+        // жест во время роликов будит AudioContext (Q24) — гасим обратно; до ключей ролика,
+        // чтобы stopImmediatePropagation ключа их не снимал
+        for (const e of ['pointerdown', 'keydown', 'touchend']) addEventListener(e, hush, { capture: true });
         const skip = (all) => { gesture = true; all ? finish() : next(); };
         box.addEventListener('click', () => skip(false));
         // клавиши — ролику, а не игре под ним
