@@ -1,6 +1,6 @@
 // Smoke дипломатии (Q11) в headless Chromium → кадры docs/smoke/q11/: старт кампании, свиток «Аудиенция» (D) с
-// соседом, «Предложить…» → торговый договор (просит прибавки — платим), ответ и бегущая строка, политкарта:
-// Num9 — «Дип. отношения», Num8 — раскраска по отношению и мешок торговли у соседа.
+// соседом, «Предложить…» → договор: торговля или, если она уже есть, пакт (просит прибавки — платим), ответ и бегущая строка, политкарта:
+// Num9 — «Дип. отношения», Num8 — раскраска по отношению и значок договора у соседа.
 // Код возврата 2 — договор не подписан (по логу консоли).
 // Запуск как у web/smoke.cjs (PWCORE, CHROME, URL; SMOKE_LOGS=1 — консоль):
 //
@@ -28,9 +28,12 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
     }
     throw new Error(`нет «${s}» в консоли:\n` + logs.join('\n'));
   };
-  await waitLog('стратегическая карта готова');
-  await waitLog('карта партии');
-  await page.waitForTimeout(2500);
+  const loaded = async (from) => {
+    await waitLog('стратегическая карта готова', from);
+    await waitLog('карта партии', from);
+    await page.waitForTimeout(2500);
+  };
+  await loaded(0);
 
   // экран 1024×768 по центру окна 1280×900: смещение (128, 66)
   const off = { x: 128, y: 66 };
@@ -52,34 +55,46 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   // свиток «Аудиенция» (242, 184) 540×400 — src/game/audience.rs: строки по правому краю x = 734, по 25 от y = 370
   const line = (i) => [719, 382 + i * 25];
 
-  // старт кампании: «Один игрок» → «Европа» → «Начать» (держава по умолчанию — как в web/smoke_start.cjs)
-  await click(890, 271, 900);
-  await click(880, 271, 1500);
-  const before = logs.length;
-  await click(861 + 63, 687 + 26, 600);
-  await waitLog('карта партии', before);
-  await waitLog('дипломатия: отношения заведены', before, 30);
-  await page.waitForTimeout(2500);
-  // пауза ядра: ходы ИИ не мешают кадрам
-  await key('p', 400);
-  await hover(1000, 400, 300);
-  await shot('01_campaign_start');
+  // зерно партии — от часов: сосед может уже торговать с нами (тогда предложат пакт), воевать или отказать.
+  // Не подписал — новая партия, до трёх попыток
+  let accepted = false;
+  for (let k = 0; k < 3 && !accepted; k++) {
+    if (k > 0) {
+      const from = logs.length;
+      await page.reload({ waitUntil: 'load' });
+      await loaded(from);
+    }
+    // старт кампании: «Один игрок» → «Европа» → «Начать» (держава по умолчанию — как в web/smoke_start.cjs)
+    await click(890, 271, 900);
+    await click(880, 271, 1500);
+    const before = logs.length;
+    await click(861 + 63, 687 + 26, 600);
+    await waitLog('карта партии', before);
+    await waitLog('дипломатия: отношения заведены', before, 30);
+    await page.waitForTimeout(2500);
+    // пауза ядра: ходы ИИ не мешают кадрам
+    await key('p', 400);
+    await hover(1000, 400, 300);
+    await shot('01_campaign_start');
 
-  // 1. D — аудиенция с соседом
-  await key('d', 1200);
-  await shot('02_audience_neighbour');
+    // 1. D — аудиенция с соседом
+    await key('d', 1200);
+    await shot('02_audience_neighbour');
 
-  // 2. «Предложить…» → «Торговый договор»
-  await click(...line(0), 900);
-  await hover(...line(1), 700);
-  await shot('03_offer_lines');
-  const n = logs.length;
-  const said = (s) => logs.slice(n).some((l) => l.includes('аудиенция: Trade') && l.includes(s));
-  await click(...line(1), 1200);
-  // ответа в логе нет — просят прибавки: «согласен»
-  if (!said('→')) await click(...line(0), 1200);
-  const accepted = said('Ok(');
-  await shot('04_trade_answer');
+    // 2. «Предложить…» → вторая строка: следующая ступень договоров (торговля, пакт, союз)
+    await click(...line(0), 900);
+    await hover(...line(1), 700);
+    await shot('03_offer_lines');
+    const n = logs.length;
+    const said = (s) =>
+      logs.slice(n).some((l) => /аудиенция: (Trade|NonAggression|Alliance)/.test(l) && l.includes(s));
+    await click(...line(1), 1200);
+    // ответа в логе нет — просят прибавки: «согласен»
+    if (!said('→')) await click(...line(0), 1200);
+    accepted = said('Accepted');
+    await shot('04_treaty_answer');
+    if (!accepted) console.log(`попытка ${k + 1}: договор не подписан`);
+  }
   // «Хорошо» возвращает к началу разговора, Esc закрывает свиток
   await click(...line(0), 700);
   await shot('05_back_to_talk');

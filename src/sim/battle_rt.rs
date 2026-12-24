@@ -695,6 +695,9 @@ pub struct Man {
     /// Переходит между слоями: лезет по лестнице или идёт ходом башни (тогда не виден).
     #[serde(default)]
     pub climb: Option<Climb>,
+    /// На ходу врага ищут не раньше этого: шаг `March(500)` из `u_march.s` доходят до конца.
+    #[serde(default)]
+    pub look_ms: u64,
 }
 
 /// Переход бойца между землёй и настилом: откуда, куда, наверх ли.
@@ -1139,6 +1142,7 @@ impl RtBattle {
                 way_up: false,
                 up: false,
                 climb: None,
+                look_ms: 0,
             });
         }
         self.squads.push(s);
@@ -3127,8 +3131,17 @@ impl RtBattle {
             let running = matches!(s.status, Status::Retreating | Status::Fleeing) || prisoner;
             let melee = env.bt.unit(s.unit);
             let can = !running && !u.siege && !melee.machine;
-            let foe = can.then(|| self.man_enemy(m, &grid, now)).flatten();
             let slot = s.slot_pos(self.men[m].slot as usize);
+            // `u_march.s`: на ходу врага ищут между шагами `March(500)`, на месте и в схватке — каждый тик
+            let there = slot.dist(self.men[m].pos) <= 2 * PX && self.men[m].up == s.up;
+            let looks = there || now >= self.men[m].look_ms;
+            let foe = (can && looks)
+                .then(|| self.man_enemy(m, &grid, now))
+                .flatten();
+            if looks {
+                self.men[m].look_ms = if foe.is_some() { 0 } else { now + 500 };
+            }
+            let s = &self.squads[i];
             let reach = if u.ranged { REACH_RANGED } else { REACH };
             if let Some(f) = foe {
                 let fp = self.men[f as usize].spot();
