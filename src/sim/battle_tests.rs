@@ -1207,6 +1207,34 @@ fn rebels_beat_player_army_report_says_rebels_won() {
     assert!(rep.sides[1].rebels && rep.sides[1].kingdom.is_none());
 }
 
+#[test]
+fn rebels_without_their_first_squad_lose_the_rounds() {
+    // `x:57b2f0`: армия без маршала проиграла, когда перебит первый отряд; остальные уходят живыми
+    let t = t();
+    // (чей отряд перебит, его номер, кончился ли бой): у армии с маршалом голова — гвардия
+    for (rebels, i, over) in [(true, 0, true), (true, 1, false), (false, 0, false)] {
+        let (mut w, k, _, cap, _, a, _) = live_war();
+        add_squads(&mut w, a, &["feudal knight"; 6]);
+        let r = rebels_vs(&mut w, t, k, cap, 6);
+        let id = w
+            .request_battle(t, BattleKind::OpenField, cap, vec![r], vec![a])
+            .unwrap();
+        run_battle(&mut w, t, id, 2);
+        let f = w.combat.fights.get_mut(&id).unwrap();
+        let src = Src::Squad(if rebels { r } else { a }, i);
+        let x = f.fighters.iter_mut().find(|x| x.src == src).unwrap();
+        (x.men, x.state) = (0, FState::Dead);
+        run_battle(&mut w, t, id, 2);
+        assert_eq!(!w.armies.battles.contains_key(&id), over, "{src:?}");
+        if over {
+            assert_eq!(w.combat.reports.last().unwrap().winner, Side::Defender);
+            let army = w.armies.get(r).unwrap();
+            assert_eq!(army.squads.len(), 5);
+            assert!(army.in_battle().is_none());
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // свиток «Веду сам» / «Наблюдать»: раунды ждут ответа
 // ---------------------------------------------------------------------------------------------

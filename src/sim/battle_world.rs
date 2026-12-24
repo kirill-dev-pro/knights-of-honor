@@ -1055,12 +1055,7 @@ impl SimWorld {
             }
         }
         // 2. конец боя?
-        let fighting = |s: Side| {
-            f.fighters
-                .iter()
-                .any(|x| x.side == s && x.state == FState::Fighting && x.src.targetable())
-        };
-        let (att, def) = (fighting(Side::Attacker), fighting(Side::Defender));
+        let (att, def) = (f.stands(Side::Attacker), f.stands(Side::Defender));
         // у морского боя предела времени нет (Q30)
         let timeout = b.kind != BattleKind::Sea && now >= f.started_ms + self.combat.rules.max_ms;
         let winner = match (att, def) {

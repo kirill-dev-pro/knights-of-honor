@@ -1040,6 +1040,16 @@ impl Fight {
                 .any(|x| x.src == Src::Squad(army, 0) && x.state == FState::Dead)
     }
 
+    /// Стороне `s` есть кем драться (`x:57b2f0`): боец на ногах в армии, не потерявшей голову ([`Self::headless`]).
+    pub fn stands(&self, s: Side) -> bool {
+        self.fighters.iter().any(|x| {
+            x.side == s
+                && x.state == FState::Fighting
+                && x.src.targetable()
+                && !x.src.army().is_some_and(|a| self.headless(a))
+        })
+    }
+
     pub fn side_men(&self, s: Side) -> u32 {
         self.fighters
             .iter()

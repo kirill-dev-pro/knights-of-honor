@@ -262,15 +262,7 @@ impl SimWorld {
         self.write_back(&b, &f);
 
         // исход: на стороне некому драться
-        let fighting = |s: Side| {
-            f.fighters.iter().any(|x| {
-                x.side == s
-                    && x.state == FState::Fighting
-                    && x.src.targetable()
-                    && !x.src.army().is_some_and(|a| f.headless(a))
-            })
-        };
-        let winner = match (fighting(Side::Attacker), fighting(Side::Defender)) {
+        let winner = match (f.stands(Side::Attacker), f.stands(Side::Defender)) {
             (true, true) => None,
             (true, false) => Some(Side::Attacker),
             _ => Some(Side::Defender),
