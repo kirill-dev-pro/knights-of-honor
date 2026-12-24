@@ -14,7 +14,7 @@ use super::battle::{
 };
 use super::battle_nav::{Castle, PIECE, PieceKind, bare, castle, tents};
 use super::battle_rt::{
-    FORM_LINE, FORM_SQUARE, FORM_WEDGE, NewSquad, Opening, OpeningKind, P, PX, Projectile,
+    DIR, FORM_LINE, FORM_SQUARE, FORM_WEDGE, NewSquad, Opening, OpeningKind, P, PX, Projectile,
     RtBattle, RtEnv, SPACING_STEP, SquadCtx, Status, TICK_MS, Wall,
 };
 use super::rng::{SimRng, Stream};
@@ -26,6 +26,8 @@ use std::sync::OnceLock;
 /// Отрядов в ряду расстановки и просвет между ними (`x:55a910`).
 const ROW: usize = 6;
 const GAP: i64 = 64 * PX;
+/// Ближе этого, px, к чужому отряду подмогу не ставят.
+const PLACE_FREE: i64 = 300;
 /// Исход решён — бой закрывается через столько (`x:57f610`).
 const CLOSE_MS: u64 = 5000;
 /// Штурм: атакующие строятся в стольких px от стены, машины — ближе (осада уже идёт).
@@ -424,13 +426,53 @@ impl SimWorld {
             let new: Vec<usize> = (from..f.fighters.len())
                 .filter(|&i| f.fighters[i].side == side)
                 .collect();
-            Self::rt_place(t, b, f, &mut rt, side, &new, from > 0);
+            if from == 0 {
+                Self::rt_place(t, b, f, &mut rt, side, &new, None);
+                continue;
+            }
+            // подмога: каждая армия — со своей стороны
+            let mut armies: Vec<_> = new.iter().map(|&i| f.fighters[i].src.army()).collect();
+            armies.dedup();
+            for a in armies {
+                let ids: Vec<usize> = (new.iter().copied())
+                    .filter(|&i| f.fighters[i].src.army() == a)
+                    .collect();
+                let late = self.rt_approach(b, &rt, side, a);
+                Self::rt_place(t, b, f, &mut rt, side, &ids, Some(late));
+            }
         }
         if from < rt.squads.len() {
             // кого поставили на воду — те уже на плотах (`x:69da20` → `x:69b3e0`)
             rt.ferry(bt);
         }
         f.rt = Some(rt);
+    }
+
+    /// Откуда на поле выходит подмога (`x:5684b0` запоминает, `x:566690` ставит): направление от армии к бою на карте
+    /// мира. У exe поле лежит как карта мира, у нас нападающие всегда слева — угол берём от их оси «нападающий →
+    /// защитник». Город, переправа, лагерь и бой, где стороны на карте в одной точке, — своя сторона поля.
+    fn rt_approach(&self, b: &Battle, rt: &RtBattle, side: Side, army: Option<ArmyId>) -> P {
+        let home = match side {
+            Side::Attacker => rt.axis,
+            Side::Defender => P::default() - rt.axis,
+        };
+        let open = b.kind != BattleKind::RiverCross
+            && castle(&rt.map).is_none()
+            && (side == Side::Attacker || tents(&rt.map).is_empty());
+        let at = |a: Option<ArmyId>| {
+            let pos = self.armies.get(a?)?.pos;
+            Some(P::new(pos[0], pos[1]))
+        };
+        let dir = || {
+            let first = |l: &[ArmyId]| at(l.iter().copied().find(|&x| Some(x) != army));
+            let (a, d) = (first(&b.attackers)?, first(&b.defenders)?);
+            let axis = (d - a).unit()?;
+            let mid = P::new((a.x + d.x) / 2, (a.y + d.y) / 2);
+            let v = (mid - at(army)?).unit()?;
+            let (cos, sin) = (v.dot(axis) / DIR, v.dot(axis.right()) / DIR);
+            (rt.axis.along(cos) + rt.axis.right().along(sin)).unit()
+        };
+        open.then(dir).flatten().unwrap_or(home)
     }
 
     /// Расставить новые отряды стороны рядами по `battle_pos` (`x:55a910`): пехота и конница, стрелки,
@@ -442,20 +484,33 @@ impl SimWorld {
         rt: &mut RtBattle,
         side: Side,
         ids: &[usize],
-        late: bool,
+        late: Option<P>,
     ) {
         let bt = &t.battle;
         let mut base = Self::rt_base(rt, b, side);
-        let fwd = match side {
+        let home = match side {
             Side::Attacker => rt.axis,
             Side::Defender => P::default() - rt.axis,
         };
+        let fwd = late.unwrap_or(home);
         // на карте с замком сторона защитника вся внутри, подмога тоже: `x:566690` не различает, стоит ли армия с
         // начала боя (`x:559ea0`: идёт бой, на карте замок, держава — обороняющаяся) (Q38)
         let inside = side == Side::Defender && castle(&rt.map).is_some();
-        if late && !inside {
-            // подкрепление выходит от своего края
-            base = base - fwd.along(rt.size.x / 8);
+        if late.is_some() && !inside {
+            // подмога — в четверти поля от середины, со стороны подхода (`x:566690`); место занято — ближе к краю
+            // (`x:611d80` ищет ближнее свободное)
+            if fwd != home {
+                base = P::new(rt.size.x / 2, rt.size.y / 2) - fwd.along(rt.size.x / 4);
+            }
+            for _ in 0..4 {
+                let taken = (rt.squads.iter().enumerate()).any(|(i, s)| {
+                    !ids.contains(&i) && s.targetable() && s.pos.dist(base) < PLACE_FREE * PX
+                });
+                if !taken {
+                    break;
+                }
+                base = base - fwd.along(rt.size.x / 32);
+            }
         }
         let right = fwd.right();
         let (mut rows, mut walls, mut towers) = (Vec::new(), Vec::new(), Vec::new());
@@ -489,7 +544,7 @@ impl SimWorld {
                 let tent = tents(&rt.map)
                     .iter()
                     .find(|x| (x.noble || !guard) && free(rt, x.pos))
-                    .filter(|_| !late && !s.engine);
+                    .filter(|_| !s.engine);
                 if let Some(x) = tent {
                     rt.camp(bt, i, x.pos, fwd);
                 }

@@ -1,6 +1,6 @@
 //! Тесты realtime-боя Q28 (`docs/BATTLE-RT.md`): движок на голом поле и мост с миром.
 
-use super::army::{ArmyId, BattleId, BattleKind, RebelTag, Side, Squad};
+use super::army::{ArmyId, BattleId, BattleKind, MPX, RebelTag, Side, Squad};
 use super::army_tests::{add_squads, kt, war_line};
 use super::battle::{FormKind, LeadChoice, Src};
 use super::battle_nav::{Nav, Pass, castle};
@@ -927,6 +927,52 @@ fn help_to_the_defenders_enters_inside_the_town() {
             .unwrap();
         let far = (s.pos - way.pos).dot(way.out());
         assert!(s.up || far < 0, "{}: перед стеной", t.army.def(s.unit).id);
+    }
+}
+
+/// `x:5684b0`, `x:566690`: в поле подмога выходит с той стороны, откуда подошла на карте мира, — в четверти поля
+/// от середины, лицом к ней.
+#[test]
+fn help_enters_the_field_from_where_it_came() {
+    let t = t();
+    // [куда сдвинута армия от боя по оси «нападающий → защитник», поперёк неё вправо]
+    for (along, right) in [(-1, 0), (0, 1), (0, -1), (1, 1)] {
+        let (mut w, id) = at_paris(BattleKind::OpenField, &[], &[]);
+        w.fight_deploy(id);
+        w.advance(t, 1000);
+        let b = w.armies.battles[&id].clone();
+        let (a, d) = (b.attackers[0], b.defenders[0]);
+        let at = w.armies.get(a).unwrap().pos;
+        w.armies.armies.get_mut(&d).unwrap().pos = [at[0] + 20 * MPX, at[1]];
+        let tag = RebelTag {
+            against: b.defender_kingdom.unwrap_or(0),
+            loyalist: false,
+            famous: false,
+            patron: None,
+        };
+        let help = w.spawn_rebel_army(t, b.province, 2, tag).unwrap();
+        w.armies.armies.get_mut(&help).unwrap().pos = [
+            at[0] + 10 * MPX + along * 60 * MPX,
+            at[1] + right * 60 * MPX,
+        ];
+        let from = w.rt_battle(id).unwrap().squads.len();
+        w.join_battle(t, id, help, Side::Defender).unwrap();
+        w.advance(t, 100);
+        let rt = w.rt_battle(id).unwrap();
+        let new = &rt.squads[from..];
+        assert!(new.len() >= 2);
+        let mid = P::new(rt.size.x / 2, rt.size.y / 2);
+        let want = P::new(along, right).unit().unwrap();
+        for s in new {
+            let v = s.pos - mid;
+            let l = v.norm();
+            assert!(
+                (rt.size.x / 6..rt.size.x / 2).contains(&l),
+                "{along} {right}: {l}"
+            );
+            assert!(v.dot(want) > l * DIR * 8 / 10, "{along} {right}: {v:?}");
+            assert!(s.face.dot(want) < 0, "лицом к середине");
+        }
     }
 }
 
