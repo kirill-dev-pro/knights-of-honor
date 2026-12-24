@@ -52,6 +52,8 @@ pub struct SeaBlocks<'a> {
     /// Крупная клетка вершины.
     at: Vec<Cell>,
     ties: Vec<Vec<u32>>,
+    /// Море вершины: у вершин одного моря номер один.
+    basin: Vec<u32>,
 }
 
 impl<'a> SeaBlocks<'a> {
@@ -93,21 +95,38 @@ impl<'a> SeaBlocks<'a> {
             t.sort_unstable();
             t.dedup();
         }
+        let mut basin = vec![u32::MAX; at.len()];
+        for i in 0..at.len() {
+            let mut todo = vec![i];
+            while let Some(j) = todo.pop() {
+                if basin[j] == u32::MAX {
+                    basin[j] = i as u32;
+                    todo.extend(ties[j].iter().map(|&x| x as usize));
+                }
+            }
+        }
         Self {
             grid,
             node,
             at,
             ties,
+            basin,
         }
+    }
+
+    fn find(&self, p: [i64; 2]) -> Option<usize> {
+        let c = (self.grid).snap(NavGrid::cell_of(p), &|c| self.grid.code(c) != BLOCKED)?;
+        Some(self.node[self.grid.idx(c)?] as usize)
+    }
+
+    /// Номер моря, в котором лежит точка.
+    pub fn basin(&self, p: [i64; 2]) -> Option<u32> {
+        self.find(p).map(|i| self.basin[i])
     }
 
     /// Длина пути по воде, мировые px: число крупных клеток на кратчайшем пути × 256.
     pub fn sail_px(&self, from: [i64; 2], to: [i64; 2]) -> Option<i64> {
-        let find = |p: [i64; 2]| {
-            let c = (self.grid).snap(NavGrid::cell_of(p), &|c| self.grid.code(c) != BLOCKED)?;
-            Some(self.node[self.grid.idx(c)?] as usize)
-        };
-        let (s, g) = (find(from)?, find(to)?);
+        let (s, g) = (self.find(from)?, self.find(to)?);
         // (цена, клеток, вершина)
         let mut best = vec![u32::MAX; self.at.len()];
         let mut heap = BinaryHeap::from([Reverse((0u32, 1i64, s))]);

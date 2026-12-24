@@ -69,7 +69,7 @@ fn first_tick_balances_book() {
     let e = kingdom(&w, "England");
     w.kingdoms[e].king_economy = 2;
     w.kingdoms[e].treasury.gold = 10_000;
-    w.hire(t, e, Profession::Marshal, 0).unwrap();
+    // первый маршал у державы есть с начала (Q40)
     w.hire(t, e, Profession::Marshal, 0).unwrap();
     w.kingdoms[e].treasury.gold = 1000;
     w.refresh(t);

@@ -514,10 +514,14 @@ fn unite_russia_ai_and_info_scroll() {
     }
     set_faith(&mut w, k, Faith::Orthodox);
     w.refresh(t());
+    // награду ИИ тут же тратит на Силу и стройки
+    w.diplomacy.ai_paused = true;
     let gold = w.kingdoms[k].treasury.gold;
     run_for(&mut e, &mut w, 2 * CHECK_PERIOD_MS);
     assert_eq!(e.display_key(&w, k), "Russia");
-    assert!(w.kingdoms[k].treasury.gold >= gold + 20_000);
+    // минус жалованье за секунды прогона
+    let got = w.kingdoms[k].treasury.gold - gold;
+    assert!((19_900..=20_100).contains(&got), "{got}");
     let info = e
         .active
         .iter()

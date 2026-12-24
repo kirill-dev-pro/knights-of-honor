@@ -114,10 +114,25 @@ impl ArmyMap {
 
     /// Морские соседки (`x:6694b0`, `x:6684d0`): замки не дальше [`SEA_NEAR_PX`], путь — между точками берегов,
     /// ближайшими к середине между замками (`x:667e20`: наименьшая сумма квадратов расстояний до обоих).
-    /// `castles` — замки, `shores` — вода у берега каждой провинции, мировые px.
+    /// `castles` — замки, `shores` — вода у берега каждой провинции, мировые px. Берег — того моря, где рейд: у
+    /// провинций Суэца и Леванта берега двух морей, а корабли стоят в одном.
     pub fn link_seas(&mut self, castles: &[Option<[i64; 2]>], shores: &[Vec<[i64; 2]>]) {
         let Some(water) = &self.water else { return };
         let blocks = super::army_nav::SeaBlocks::new(water);
+        let mut near: Vec<Vec<[i64; 2]>> = vec![Vec::new(); shores.len()];
+        for (p, s) in shores.iter().enumerate() {
+            let home = self
+                .berth
+                .get(p)
+                .copied()
+                .flatten()
+                .and_then(|b| blocks.basin(b));
+            if home.is_some() {
+                let same = |v: &&[i64; 2]| blocks.basin(v.map(|x| x * MPX)) == home;
+                near[p] = s.iter().filter(same).copied().collect();
+            }
+        }
+        let shores = &near;
         let ports: Vec<(usize, [i64; 2])> = (0..self.berth.len())
             .filter(|&p| self.berth[p].is_some() && !shores[p].is_empty())
             .filter_map(|p| Some((p, castles[p]?)))

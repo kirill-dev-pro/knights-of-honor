@@ -10,6 +10,7 @@ use super::army::{
 };
 use super::army_map::{ArmyMap, LinkKind};
 use super::army_world::{ArmyError, RecruitBlock, RecruitInto, RecruitTab, SquadRef};
+use super::court::{KnightId, RoyalRole};
 use super::knights::{KnightSources, KnightTables};
 use super::knights_world::DeathCause;
 use super::save::SaveGame;
@@ -54,6 +55,7 @@ pub(super) fn army_events(w: &mut SimWorld) -> Vec<ArmyEvent> {
 /// Город со всеми постройками армии (казарма, кузни, конюшня, мастерская…), полный склад и люди.
 pub(super) fn arm_town(w: &mut SimWorld, t: &SimTables, p: ProvinceId) {
     let town = &mut w.provinces[p as usize - 1].town;
+    let level = town.level;
     for b in [
         "training grounds",
         "swordsmith",
@@ -75,8 +77,21 @@ pub(super) fn arm_town(w: &mut SimWorld, t: &SimTables, p: ProvinceId) {
             town.complete(t, t.b(b));
         }
     }
+    town.level = level;
     town.food = 10_000;
     town.pop_milli = 30 * super::town::POP_SCALE;
+}
+
+/// Король — маршал вместо стартового: у него навыки, на которых стоят замеры боёв.
+pub(super) fn seat_king(w: &mut SimWorld, k: usize) -> KnightId {
+    let c = &mut w.kingdoms[k].court;
+    if let Some(id) = c.king() {
+        return id;
+    }
+    c.knights.clear();
+    let i = (c.reserve.iter()).position(|x| x.royal_role == Some(RoyalRole::King));
+    let king = c.reserve.remove(i.unwrap());
+    c.add(king).unwrap()
 }
 
 /// Высокое Средневековье: Англия богата, король ведёт армию из столицы.
@@ -88,7 +103,7 @@ pub(super) fn england() -> (SimWorld, usize, ProvinceId, super::army::ArmyId) {
     w.kingdoms[k].treasury.gold = 1_000_000;
     let cap = w.kingdoms[k].capital.unwrap();
     arm_town(&mut w, t, cap);
-    let king = w.kingdoms[k].court.king().unwrap();
+    let king = seat_king(&mut w, k);
     let a = w.create_army(t, kt(), k, king, cap).expect("армия короля");
     // встаёт у ворот; в город входит по приказу
     assert!(!w.armies.get(a).unwrap().in_town && w.enter_town(a));
@@ -264,7 +279,7 @@ fn marshal_leads_army_guard_and_full_wagon() {
     assert_eq!(army.food(), 100);
     assert_eq!(army.province, cap);
     assert!(army.squads.is_empty());
-    let king = w.kingdoms[k].court.king().unwrap();
+    let king = seat_king(&mut w, k);
     assert_eq!(
         w.create_army(t(), kt(), k, king, cap),
         Err(ArmyError::MarshalBusy)
@@ -650,7 +665,7 @@ fn real_politmap_path_two_hops_by_land() {
         .expect("держава с провинцией в двух переходах");
     // армию ведёт тест, а не ИИ державы
     w.diplomacy.ai_paused = true;
-    let king = w.kingdoms[k].court.king().unwrap();
+    let king = seat_king(&mut w, k);
     let a = w.create_army(t, kt(), k, king, cap).unwrap();
     w.order_army(t, a, Order::March, Some(Target::Province(far)))
         .unwrap();
@@ -710,7 +725,7 @@ fn wagon_eats_outside_refills_home_camp_halves() {
 /// `x:5fb4f0`, запись Q38: король (и игрока тоже) с первых секунд стоит армией из одной гвардии у ворот столицы, не
 /// внутри; следующие маршалы — рядом, а не на нём.
 #[test]
-fn kings_start_with_an_army_at_the_gate() {
+fn realms_start_with_a_marshal_at_the_gate() {
     let t = t();
     let mut w = high();
     w.init_courts(kt(), wd());
@@ -719,9 +734,9 @@ fn kings_start_with_an_army_at_the_gate() {
     let cap = w.kingdoms[k].capital.unwrap();
     w.set_army_map(line_map(&w, &[cap], 600));
     let ids = w.raise_armies(t, kt(), k);
-    assert_eq!(ids.len(), 1, "король один");
+    assert_eq!(ids.len(), 1, "маршал один");
     let a = w.armies.get(ids[0]).unwrap();
-    assert_eq!(a.marshal, w.kingdoms[k].court.king());
+    assert_eq!(a.marshal, w.kingdoms[k].court.first_marshal());
     assert_eq!((a.guard, a.squads.len(), a.engines.len()), (10, 0, 0));
     assert_eq!((a.province, a.in_town), (cap, false));
     let pos = a.pos;
@@ -862,7 +877,7 @@ pub(super) fn war_line() -> (SimWorld, usize, usize, ProvinceId, ProvinceId, u32
     arm_town(&mut w, t, paris);
     w.declare_war(t, k, fr);
     w.set_army_map(line_map(&w, &[cap, paris], 3000));
-    let king = w.kingdoms[fr].court.king().unwrap();
+    let king = seat_king(&mut w, fr);
     let b = w.create_army(t, kt(), fr, king, paris).unwrap();
     // обе армии — за воротами: гость города с встречными не воюет
     for x in [a, b] {
@@ -1209,7 +1224,7 @@ fn rebel_army_without_marshal_hostile_to_its_kingdom() {
     assert!(w.hostile(mine, &rebels));
     let fr = kingdom(&w, "France");
     let paris = w.kingdoms[fr].capital.unwrap();
-    let king = w.kingdoms[fr].court.king().unwrap();
+    let king = seat_king(&mut w, fr);
     let f = w.create_army(t, kt(), fr, king, paris).unwrap();
     assert!(!w.hostile(w.armies.get(f).unwrap(), &rebels));
     // бунтовщики не «осиротеют» — маршала у них нет по определению

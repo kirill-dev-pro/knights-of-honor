@@ -52,9 +52,12 @@
 
 pub mod ai;
 pub mod ai_battle;
+pub mod ai_court;
 pub mod ai_econ;
 pub mod ai_eval;
 pub mod ai_military;
+pub mod ai_missions;
+pub mod ai_plan;
 pub mod ai_sea;
 pub mod army;
 pub mod army_map;
@@ -62,6 +65,7 @@ pub mod army_nav;
 pub mod army_world;
 pub mod battle;
 pub mod battle_hold;
+pub mod battle_land;
 pub mod battle_nav;
 pub mod battle_rt;
 pub mod battle_rt_world;
@@ -117,6 +121,8 @@ pub use world::{ActionError, SimEvent, SimWorld};
 #[cfg(test)]
 mod ai_battle_tests;
 #[cfg(test)]
+mod ai_court_tests;
+#[cfg(test)]
 mod ai_sea_tests;
 #[cfg(test)]
 mod ai_tests;
@@ -124,6 +130,8 @@ mod ai_tests;
 mod army_tests;
 #[cfg(test)]
 mod battle_hold_tests;
+#[cfg(test)]
+mod battle_land_tests;
 #[cfg(test)]
 mod battle_rt_tests;
 #[cfg(test)]

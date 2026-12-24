@@ -26,9 +26,12 @@ fn siege_setup(walls: &[&str], garrison: &[&str]) -> (SimWorld, usize, ProvinceI
     w.combat.rules.live = true;
     w.disband_army(b).unwrap();
     let town = &mut w.provinces[paris as usize - 1].town;
+    // уровень города и стража — прежние: на них стоят замеры
+    let level = town.level;
     for id in walls {
         town.complete(t, t.b(id));
     }
+    town.level = level;
     town.food = 100;
     let g = &mut w.armies.garrisons[paris as usize - 1].squads;
     g.clear();
@@ -774,7 +777,7 @@ fn debug_siege_is_sealed_from_ai_reinforcements() {
     let d = w.ai_difficulty(t).clone();
     let joins = |w: &SimWorld| {
         let mut rng = SimRng::stream(1, Stream::Ai, 0);
-        (w.ai_marshal_options(t, &d, fr, b, 0, &mut rng).iter())
+        (w.ai_marshal_options(t, &d, fr, b, &mut rng).iter())
             .any(|x| x.1 == MarshalAct::Reinforce(bid, Side::Defender))
     };
     assert!(!joins(&w), "в отладочную осаду подмога не идёт");
@@ -840,7 +843,11 @@ fn towers_are_rare_in_the_start_world() {
             .filter(|p| w.fortification(t, p.id).attrition > 0)
             .map(|p| p.id)
             .collect();
-        assert_eq!(towers, vec![44, 78, 145], "{period:?}");
+        // Александрия и Фракия случайным улучшением могут сменить надвратные башни на котлы
+        assert!(
+            towers.contains(&78) && towers.iter().all(|p| [44, 78, 145].contains(p)),
+            "{period:?} {towers:?}"
+        );
         // Рим: надвратные 500 + угловые 700 + баллистные 1000
         assert_eq!(w.fortification(t, 78).attrition, 2200);
     }
@@ -911,6 +918,10 @@ fn lost_relief_costs_the_town() {
     let t = t();
     let (mut w, k, _, bid, a, b) = relief_setup(60);
     add_squads(&mut w, a, &["feudal knight"; 4]);
+    // в авторасчёте все бьют в одного (`x:6926f0`): против стражи города новобранцев мало
+    for s in &mut w.armies.armies.get_mut(&a).unwrap().squads {
+        s.xp = t.battle.xp.cap();
+    }
     w.armies.armies.get_mut(&b).unwrap().squads.truncate(1);
     w.battle_reinforce(t, bid, b).unwrap();
     for _ in 0..600 {
@@ -978,7 +989,7 @@ fn marshals_help_only_where_their_realm_is_involved() {
     let d = w.ai_difficulty(t).clone();
     let joins = |w: &SimWorld, k: usize| {
         let mut rng = SimRng::stream(1, Stream::Ai, 0);
-        (w.ai_marshal_options(t, &d, k, b, 0, &mut rng).iter())
+        (w.ai_marshal_options(t, &d, k, b, &mut rng).iter())
             .any(|x| matches!(x.1, MarshalAct::Reinforce(..)))
     };
     assert!(joins(&w, fr));
@@ -1004,7 +1015,7 @@ fn marshals_come_to_stop_a_raid_not_to_join_it() {
     let d = w.ai_difficulty(t).clone();
     let help = |w: &SimWorld, k: usize| {
         let mut rng = SimRng::stream(1, Stream::Ai, 0);
-        (w.ai_marshal_options(t, &d, k, b, 0, &mut rng).into_iter())
+        (w.ai_marshal_options(t, &d, k, b, &mut rng).into_iter())
             .find(|x| matches!(x.1, MarshalAct::Reinforce(..)))
     };
     assert_eq!(

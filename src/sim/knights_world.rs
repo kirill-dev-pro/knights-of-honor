@@ -114,10 +114,9 @@ impl SimWorld {
         let setup = world.period(self.period);
         for ki in 0..self.kingdoms.len() {
             let arab = self.kingdoms[ki].religion.faith() == Faith::Muslim;
-            let Some(id) = self.kingdoms[ki].court.king() else {
-                continue;
-            };
-            if !self.kingdoms[ki].court.get(id).unwrap().name.is_empty() {
+            self.name_start_marshal(kt, ki);
+            let king = self.kingdoms[ki].court.king_knight_mut();
+            if king.is_none_or(|k| !k.name.is_empty()) {
                 continue;
             }
             let person = setup
@@ -127,7 +126,7 @@ impl SimWorld {
                 .and_then(|f| f.king.as_ref());
             let mut rng = SimRng::stream(self.seed, Stream::Knights, 1 << 60 | ki as u64);
             let roll = rng.next_u64();
-            let k = self.kingdoms[ki].court.get_mut(id).unwrap();
+            let k = self.kingdoms[ki].court.king_knight_mut().unwrap();
             k.title = "king".into();
             k.name = person.map_or_else(|| "Otto.m".into(), |p| format!("{}.m", p.name));
             // `icon` в kings/*.txt — номер лица в наборе Европы (флаг `KING_ICON`)
@@ -150,6 +149,21 @@ impl SimWorld {
                 }
             }
             k.xp = kt.xp_for_level(k.spent_levels());
+        }
+    }
+
+    /// Имя и лицо маршалу, с которым держава начинает партию, — как у нанятого в столице.
+    fn name_start_marshal(&mut self, kt: &KnightTables, k: usize) {
+        let court = &self.kingdoms[k].court;
+        let nameless = |(_, kn): &(&KnightId, &Knight)| !kn.royal && kn.name.is_empty();
+        let Some(id) = court.knights.iter().find(nameless).map(|x| *x.0) else {
+            return;
+        };
+        let region = self.hire_region(kt, k, None);
+        // номер найма вне счёта: первый нанятый после — другой человек
+        let of = kt.candidates(self.seed, k, u32::MAX, Profession::Marshal, &region);
+        if let (Some(c), Some(kn)) = (of.first(), self.kingdoms[k].court.get_mut(id)) {
+            (kn.name, kn.title, kn.portrait) = (c.name.clone(), c.title.clone(), c.portrait);
         }
     }
 
@@ -777,7 +791,7 @@ impl SimWorld {
         face.spy_of = None;
         self.leave_abroad(owner, id);
         self.release_duties(owner, id);
-        let now = self.clock.game_ms;
+        let now = self.armies.time_ms;
         self.kingdoms[by].court.prisoners.push(Prisoner {
             knight: face,
             origin: Some((owner, id)),

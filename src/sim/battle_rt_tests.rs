@@ -919,9 +919,14 @@ fn help_to_the_defenders_enters_inside_the_town() {
     for s in new {
         let foot = !t.battle.rt(s.unit).mounted && !s.guard;
         assert_eq!(s.up, foot, "{}", t.army.def(s.unit).id);
-        let gate = c.gate_piece();
-        let far = (s.pos - gate.pos).dot(gate.out());
-        assert!(s.up || far < 0, "{}: перед воротами", t.army.def(s.unit).id);
+        // конница — за воротами или за проломом: в глубине от ближнего прохода
+        let way = (c.breaches.iter().map(|b| b[1]))
+            .chain([c.gate])
+            .map(|n| &c.pieces[n])
+            .min_by_key(|p| p.pos.dist(s.pos))
+            .unwrap();
+        let far = (s.pos - way.pos).dot(way.out());
+        assert!(s.up || far < 0, "{}: перед стеной", t.army.def(s.unit).id);
     }
 }
 

@@ -5,8 +5,7 @@ use crate::data::politmap::ProvinceId;
 
 use super::ai::{AiDifficulty, realm_mod};
 use super::army::{Army, Battle, Side, Squad};
-use super::diplomacy::Personality;
-use super::tables::{BonusSite, SimTables};
+use super::tables::SimTables;
 use super::world::SimWorld;
 
 /// Части оценки провинции (для подсказок и тестов).
@@ -156,21 +155,5 @@ impl SimWorld {
             Side::Defender => b.defender_kingdom,
         };
         k.map_or(0, |k| self.great_nation_defence_bonus(t, k))
-    }
-
-    /// Ценность постройки для мирного развития: выход за такт по всем местам (золото × (50 + Жадность)/50)
-    /// на 1000 золота цены (`AI_BUILD_SCORE`).
-    pub(crate) fn building_score(t: &SimTables, b: usize, sc: &Personality) -> i64 {
-        let def = &t.buildings[b];
-        let mut v = 0;
-        for site in BonusSite::ALL {
-            let y = def.bonus_at(site);
-            v += y.gold * (50 + sc.greed) / 50 + y.food + y.workers + y.piety + y.books;
-        }
-        v += def.happiness.max(0) * 2 + def.food_storage / 100;
-        if def.produces.is_some() {
-            v += 3;
-        }
-        v * 1000 / def.cost_gold.max(100)
     }
 }

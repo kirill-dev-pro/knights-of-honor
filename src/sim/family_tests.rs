@@ -353,9 +353,10 @@ fn start_families_from_kings_files() {
     assert_eq!(f.queen.as_ref().unwrap().name, "Martha.f");
     assert_eq!(f.daughters().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Alice.f"]);
     assert_eq!(f.sons().count(), 0);
-    // рыцарь короля при дворе связан с членом семьи
-    let (_, kn) = w.king_knight(e).unwrap();
-    assert_eq!(kn.member, Some(king.id));
+    // рыцарь короля связан с членом семьи
+    let mut court = w.kingdoms[e].court.clone();
+    assert_eq!(court.king(), None, "король на старте не служит (Q40)");
+    assert_eq!(court.king_knight_mut().unwrap().member, Some(king.id));
     // на старте стадия 1…4, срок 90…150 минут, таланты 0…3
     for k in 0..w.kingdoms.len() {
         let f = fam(&w, k);
@@ -484,8 +485,12 @@ fn king_at_court_does_not_conceive() {
         f.fertility = Fertility::Decided;
         f.births = vec![now + 1];
     }
-    // король на старте служит при дворе (маршал) — рождение пропадает
-    assert!(matches!(w.member_post(e, fam(&w, e).king.as_ref().unwrap().id), Some(Post::Court(_))));
+    // король служит при дворе (маршал) — рождение пропадает
+    super::army_tests::seat_king(&mut w, e);
+    assert!(matches!(
+        w.member_post(e, fam(&w, e).king.as_ref().unwrap().id),
+        Some(Post::Court(_))
+    ));
     advance(&mut w, FAMILY_TICK_MS);
     assert_eq!(fam(&w, e).children.len(), before);
     assert!(fam(&w, e).births.is_empty());
@@ -601,6 +606,7 @@ fn dispute(player: bool, lvl: u32, stars: u8) -> (SimWorld, usize, String) {
         name: "Gaston.m".into(),
         ..Knight::new(Profession::Merchant, stars)
     };
+    w.kingdoms[e].court.knights.clear();
     w.kingdoms[e].court.add(m).unwrap();
     w.kingdoms[e].court.add(c).unwrap();
     (w, e, String::new())
@@ -658,6 +664,7 @@ fn nobody_at_court_random_knight_takes_throne() {
     let e = kingdom(&w, "England");
     w.player = Some(e);
     no_children(&mut w, e);
+    w.kingdoms[e].court.knights.clear();
     w.king_dies(t(), ft(), kt(), e, DeathCause::Age);
     let ev = family_events(&mut w);
     assert!(ev.iter().any(|x| matches!(x, FamilyEvent::Crowned { how: Accession::Random, .. })));
@@ -944,8 +951,8 @@ fn kings_without_files_get_regional_names() {
             continue;
         };
         // имя рыцаря короля и члена семьи — одно
-        let (_, kn) = w.king_knight(k).unwrap();
-        assert_eq!(kn.name, king.name);
+        let mut court = w.kingdoms[k].court.clone();
+        assert_eq!(court.king_knight_mut().unwrap().name, king.name);
         names.push(king.name.clone());
     }
     let otto = names.iter().filter(|n| *n == "Otto.m").count();

@@ -1,127 +1,36 @@
-//! Экономический ход ИИ (Q21, раз в `economy_tick`): двор (найм по чертам), наместники, торговые пути,
-//! ход провинций — стройка по спискам `ai_build.in2`, гарнизон или выжидание. Войну и мир решает дипломатия (`diplomacy_ai`, Q35).
+//! Экономический ход ИИ (раз в `economy_tick`, `x:704640`, Q40): Сила державы, ход провинций — случайная стройка, гарнизон
+//! или выжидание, — заморские товары, налог, церковь. Двор — [`super::ai_court`], планы стройки — [`super::ai_plan`].
 
 use crate::data::politmap::ProvinceId;
 
-use super::ai::ai_build;
 use super::army::{GARRISON_SLOTS, Squad, UnitId};
 use super::army_world::{RecruitBlock, RecruitInto};
-use super::court::{hire_cost, wage_for};
-use super::diplomacy::Trait;
-use super::goods::TradeMode;
+use super::happiness::TaxRate;
 use super::rng::SimRng;
-use super::tables::{Profession, SimTables};
-use super::town::Availability;
+use super::tables::{GoodId, Profession, SimTables};
 use super::world::SimWorld;
 
-/// `AI_RESERVE`: золото, которое ИИ держит в казне сверх цены (+ Жадность × 10).
-pub const AI_RESERVE: i64 = 500;
-/// `AI_WAGE`: прибавку жалованья найма ИИ покрывает сальдо такта плюс казна / столько тактов (≈ 17 мин).
-pub const AI_WAGE_TICKS: i64 = 200;
-/// `AI_HIRES`: рыцарей за ход не больше.
-pub const AI_HIRES_PER_TURN: usize = 1;
-/// Маршалов на жалованье — до 4: с королём не больше пяти (`x:70c0d0`, Q38).
-pub const AI_MARSHALS: usize = 4;
+/// С такой казны держава выписывает заморский товар (`globals.in2 [AI] exotics_gold_threshold`).
+pub const AI_EXOTIC_GOLD: i64 = 4500;
+/// Средний риск мятежа, до которого ИИ берёт обычный налог (`x:703590`: 0x23).
+const TAX_RISK: i64 = 35;
+
 impl SimWorld {
-    /// Резерв казны державы (`AI_RESERVE`).
-    pub fn ai_reserve(&self, k: usize) -> i64 {
-        AI_RESERVE + self.diplomacy.ruler(k).scales().greed * 10
-    }
-
+    /// Экономический ход (`x:704640`): Сила, провинции, заморские товары, налог, церковь. Двор — в военном ходе
+    /// ([`super::ai_court`]).
     pub(crate) fn ai_economy_turn(&mut self, t: &SimTables, k: usize, now: u64, rng: &mut SimRng) {
-        self.ai_hire(t, k, now, rng);
-        self.ai_governors(t, k, now);
-        self.ai_routes(t, k, now);
-        self.ai_provinces(t, k, now, rng);
-    }
-
-    // -----------------------------------------------------------------------------------------
-    // двор
-    // -----------------------------------------------------------------------------------------
-
-    /// Сколько рыцарей каждой профессии хочет держава (`AI_COURT`, порядок [`Profession::ALL`]): маршалов —
-    /// до [`AI_MARSHALS`], сколько потянет казна ([`Self::ai_marshal_affordable`]), купцы по договорам и
-    /// Жадности, клирик набожному, управляющий и зодчий — с 3 и 5 провинций, шпион при Шпионаже ≥ 75.
-    pub fn ai_court_plan(&self, k: usize) -> [usize; 6] {
-        let r = self.diplomacy.ruler(k);
-        let sc = r.scales();
-        let n = self.kingdoms[k].provinces.len();
-        let trades = self
-            .trade_agreements
-            .iter()
-            .filter(|&&(a, b)| a == k || b == k)
-            .count();
-        let merchants = trades.min(1 + sc.greed as usize / 40).min(3);
-        let cleric = (r.trait_ == Trait::Religious || sc.humanism >= 75) as usize;
-        let landlord = (n >= 3) as usize;
-        let builder = (n >= 5) as usize;
-        let spy = (sc.espionage >= 75) as usize;
-        [AI_MARSHALS, merchants, cleric, landlord, builder, spy]
-    }
-
-    /// По средствам ли ещё один маршал (`x:70b4a0`, `x:70c0d0`): жалованье следующего — не больше половины дохода,
-    /// золота — на найм. Резерва казны на найм в exe нет.
-    fn ai_marshal_affordable(&self, t: &SimTables, k: usize) -> bool {
-        let kd = &self.kingdoms[k];
-        let next = kd.court.paid_count(Profession::Marshal) + 1;
-        2 * wage_for(t, Profession::Marshal, next) <= kd.balance.income
-            && hire_cost(t, Profession::Marshal) <= kd.treasury.gold
-    }
-
-    fn ai_hire(&mut self, t: &SimTables, k: usize, now: u64, rng: &mut SimRng) {
-        let plan = self.ai_court_plan(k);
-        // порядок: маршал — первым, как в `x:70c0d0`, потом купец и остальные
-        let order: [usize; 6] = [0, 1, 3, 4, 2, 5];
-        let mut hired = 0;
-        for pi in order {
-            if hired >= AI_HIRES_PER_TURN || self.kingdoms[k].court.is_full() {
-                break;
-            }
-            let prof = Profession::ALL[pi];
-            let have = self.kingdoms[k].court.paid_count(prof);
-            if have >= plan[pi] {
-                continue;
-            }
-            let kd = &self.kingdoms[k];
-            let cost = hire_cost(t, prof);
-            let wage_up = wage_for(t, prof, have + 1) - wage_for(t, prof, have);
-            // жалованье: сальдо (с прибавкой ИИ) плюс казна на `AI_WAGE_TICKS` тактов вперёд
-            let can_pay = kd.balance.total + kd.balance.ai_bonus + kd.treasury.gold / AI_WAGE_TICKS;
-            let affordable = if prof == Profession::Marshal {
-                self.ai_marshal_affordable(t, k)
-            } else {
-                kd.treasury.gold >= cost + self.ai_reserve(k) && can_pay >= wage_up
-            };
-            if !affordable {
-                continue;
-            }
-            // с таблицами двора — кандидат окна найма (имя, лицо, внедрение чужого шпиона); нет кандидатов
-            // или таблиц — «голый» рыцарь
-            let res = match self.ai.kt.0.clone() {
-                Some(kt) => {
-                    let n = self.hire_candidates(&kt, k, prof, None).len();
-                    if n > 0 {
-                        let pick = rng.below(n as u64) as usize;
-                        self.hire_knight(t, &kt, k, prof, pick, None)
-                    } else {
-                        self.hire(t, k, prof, 0)
-                    }
-                }
-                None => self.hire(t, k, prof, 0),
-            };
-            if let Ok(id) = res {
-                hired += 1;
-                self.ai.stats.hires += 1;
-                self.ai.note(now, k, format!("найм: {prof:?}"));
-                if prof == Profession::Spy {
-                    self.ai_send_spy(k, id);
-                }
-            }
+        // Силу поднимают, если на это уйдёт не больше двух третей казны
+        if self.power_cost(t, k).1 * 3 <= self.kingdoms[k].treasury.gold * 2 {
+            let _ = self.raise_power(t, k);
         }
+        self.ai_provinces(t, k, now, rng);
+        self.ai_exotics(t, k, now, rng);
+        self.ai_taxes(t, k);
+        self.ai_church(t, k);
     }
 
     /// Шпион ИИ встаёт в очередь при дворе главного врага (иначе — сильнейшего соседа); миссии — Q13.
-    fn ai_send_spy(&mut self, k: usize, id: super::court::KnightId) {
+    pub(super) fn ai_send_spy(&mut self, k: usize, id: super::court::KnightId) {
         let target = self.enemies_of(k).first().copied().or_else(|| {
             self.neighbours(k)
                 .into_iter()
@@ -133,129 +42,74 @@ impl SimWorld {
         }
     }
 
-    /// Свободные рыцари (не маршалы и не шпионы) — наместниками самых ценных провинций.
-    fn ai_governors(&mut self, t: &SimTables, k: usize, now: u64) {
-        let free: Vec<_> = self
-            .governor_candidates(k)
-            .into_iter()
-            .filter(|&id| self.governed_by(k, id).is_none())
-            .filter(|&id| !self.kingdoms[k].routes.iter().any(|r| r.merchant == id))
-            .filter(|&id| {
-                self.kingdoms[k]
-                    .court
-                    .get(id)
-                    .is_some_and(|kn| !kn.royal && kn.profession != Profession::Merchant)
-            })
-            .collect();
-        if free.is_empty() {
+    /// Заморский товар (`x:7042b0`): при богатой казне и доходе выше содержания — случайный из недостающих
+    /// преимуществам державы, чаще — нужный нескольким; через первое свободное адмиралтейство.
+    fn ai_exotics(&mut self, t: &SimTables, k: usize, now: u64, rng: &mut SimRng) {
+        let kd = &self.kingdoms[k];
+        if kd.treasury.gold < AI_EXOTIC_GOLD
+            || kd.balance.total + kd.balance.inflation <= t.econ.upkeep_exotic
+        {
             return;
         }
-        let mut provs: Vec<(i64, ProvinceId)> = self.kingdoms[k]
-            .provinces
-            .iter()
-            .filter(|&&p| self.province(p).is_some_and(|x| x.governor.is_none()))
-            .map(|&p| (self.realm_value(t, k, p).total(), p))
+        let have =
+            |g: usize| kd.goods.has(g as GoodId) || kd.imports.iter().any(|i| i.good as usize == g);
+        let w: Vec<u64> = (t.goods.iter().enumerate())
+            .map(|(g, d)| {
+                let need = t.advantages.iter().filter(|a| a.requires.has(g as GoodId));
+                if d.exotic && !have(g) {
+                    need.count() as u64
+                } else {
+                    0
+                }
+            })
             .collect();
-        provs.sort_by(|a, b| b.cmp(a));
-        for (id, (_, p)) in free.into_iter().zip(provs) {
-            if self.appoint_governor(t, p, Some(id)).is_ok() {
-                self.ai.stats.governors += 1;
-                self.ai
-                    .note(now, k, format!("наместник в {}", self.ai_pkey(p)));
+        if w.iter().sum::<u64>() == 0 {
+            return;
+        }
+        let g = rng.weighted(&w) as GoodId;
+        for p in self.kingdoms[k].provinces.clone() {
+            if self.order_exotic(t, k, g, p).is_ok() {
+                self.ai.note(
+                    now,
+                    k,
+                    format!("заморский товар: {}", t.goods[g as usize].id),
+                );
+                return;
             }
         }
     }
 
-    /// Купцы без пути — к партнёру по договору (сначала к тому, с кем пути ещё нет).
-    fn ai_routes(&mut self, t: &SimTables, k: usize, now: u64) {
-        let merchants: Vec<_> = self.kingdoms[k]
-            .court
-            .knights
-            .iter()
-            .filter(|(_, kn)| kn.profession == Profession::Merchant && kn.at_court())
-            .map(|(&id, _)| id)
-            .filter(|id| !self.kingdoms[k].routes.iter().any(|r| r.merchant == *id))
-            .filter(|&id| self.governed_by(k, id).is_none())
-            .collect();
-        for m in merchants {
-            let mut partners: Vec<(usize, usize, usize)> = self
-                .trade_agreements
-                .iter()
-                .filter_map(|&(a, b)| match (a == k, b == k) {
-                    (true, _) => Some(b),
-                    (_, true) => Some(a),
-                    _ => None,
-                })
-                .filter(|&o| self.alive(o) && !self.at_war(k, o))
-                .map(|o| {
-                    let used = self.kingdoms[k]
-                        .routes
-                        .iter()
-                        .filter(|r| r.partner == o)
-                        .count();
-                    (used, usize::MAX - self.kingdoms[o].provinces.len(), o)
-                })
-                .collect();
-            partners.sort_unstable();
-            let Some(&(_, _, partner)) = partners.first() else {
-                return;
-            };
-            if self
-                .open_trade_route(t, k, partner, m, TradeMode::Gold)
-                .is_ok()
-            {
-                self.ai.stats.routes += 1;
-                self.ai
-                    .note(now, k, format!("торговый путь → {}", self.ai_kkey(partner)));
-            }
+    /// Налог (`x:703590`): тиранический, если и с ним провинции в среднем спокойны; обычный, пока средний риск
+    /// меньше [`TAX_RISK`]; иначе никакого.
+    fn ai_taxes(&mut self, t: &SimTables, k: usize) {
+        let rate = self.ai_tax_rate(t, k);
+        if rate != self.kingdoms[k].tax {
+            self.set_tax_rate(t, k, rate);
+        }
+    }
+
+    pub fn ai_tax_rate(&self, t: &SimTables, k: usize) -> TaxRate {
+        let kd = &self.kingdoms[k];
+        let now = kd.tax.happiness(&t.happiness);
+        let n = kd.provinces.len().max(1) as i64;
+        let risk = |rate: TaxRate| -> i64 {
+            let d = now - rate.happiness(&t.happiness);
+            (kd.provinces.iter().filter_map(|&p| self.province(p)))
+                .map(|p| (p.risk + d).max(0))
+                .sum::<i64>()
+                / n
+        };
+        match (kd.tax, risk(kd.tax)) {
+            (TaxRate::Double, ..=4) | (TaxRate::Normal, 5..TAX_RISK) => kd.tax,
+            _ if risk(TaxRate::Double) == 0 => TaxRate::Double,
+            _ if risk(TaxRate::Normal) < TAX_RISK => TaxRate::Normal,
+            _ => TaxRate::None,
         }
     }
 
     // -----------------------------------------------------------------------------------------
     // стройка
     // -----------------------------------------------------------------------------------------
-
-    /// Очередь построек провинции (`AI_BUILD_ORDER`): на войне и у границы с врагом — укрепления, потом
-    /// армия; воинственным (Миролюбие < 50) — первые ступени армии раньше развития; прочее — обычные
-    /// постройки по выходу на золото ([`SimWorld::building_score`]).
-    pub fn ai_build_order(&self, t: &SimTables, k: usize, p: ProvinceId) -> Vec<usize> {
-        let sc = self.diplomacy.ruler(k).scales();
-        let ids = |lists: &[&[&str]]| -> Vec<usize> {
-            lists
-                .iter()
-                .flat_map(|l| l.iter())
-                .filter_map(|id| t.building(id))
-                .collect()
-        };
-        let army = ids(&ai_build::ARMY);
-        let fort = ids(&ai_build::FORTIFICATIONS);
-        let listed: Vec<usize> = army.iter().chain(&fort).copied().collect();
-        let mut ordinary: Vec<(i64, usize)> = (0..t.buildings.len())
-            .filter(|b| !listed.contains(b))
-            .map(|b| (Self::building_score(t, b, &sc), b))
-            .collect();
-        ordinary.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        let ordinary: Vec<usize> = ordinary.into_iter().map(|(_, b)| b).collect();
-        let threatened = self.ai_border_enemy(k, p);
-        let mut out = Vec::new();
-        if threatened {
-            out.extend(&fort);
-            out.extend(&army);
-            out.extend(&ordinary);
-        } else if sc.pacifism < 50 {
-            out.extend(army.iter().take(4));
-            out.extend(&ordinary);
-            out.extend(fort.iter().take(2));
-            out.extend(army.iter().skip(4));
-            out.extend(fort.iter().skip(2));
-        } else {
-            out.extend(&ordinary);
-            out.extend(fort.iter().take(1));
-            out.extend(&army);
-            out.extend(fort.iter().skip(1));
-        }
-        out
-    }
 
     /// Граничит ли провинция с землёй врага (войны державы).
     pub fn ai_border_enemy(&self, k: usize, p: ProvinceId) -> bool {
@@ -292,7 +146,7 @@ impl SimWorld {
     pub(super) fn ai_provinces(&mut self, t: &SimTables, k: usize, now: u64, rng: &mut SimRng) {
         for p in self.kingdoms[k].provinces.clone() {
             let spend = self.ai_spend_pct(k);
-            let build = self.ai_build_pick(t, k, p);
+            let build = self.ai_build_pick(t, k, p, rng);
             let garrison = self.ai_garrison_wants(t, k, p, rng);
             let w = [2 * build.is_some() as i64, garrison as i64];
             let wait = (100 - spend) * (w[0] + w[1]) / spend;
@@ -337,19 +191,6 @@ impl SimWorld {
         100 - (0..=keep)
             .find(|r: &i64| r.saturating_pow(n) >= keep)
             .unwrap_or(keep)
-    }
-
-    /// Что заложить в провинции: первая доступная по [`SimWorld::ai_build_order`], чтобы осталось `AI_RESERVE`.
-    fn ai_build_pick(&self, t: &SimTables, k: usize, p: ProvinceId) -> Option<usize> {
-        let gold = self.kingdoms[k].treasury.gold - self.ai_reserve(k);
-        let town = &self.province(p)?.town;
-        if gold < 0 || town.construction.is_some() || town.level == 0 {
-            return None;
-        }
-        self.ai_build_order(t, k, p).into_iter().find(|&b| {
-            t.buildings[b].cost_gold <= gold
-                && self.build_availability(t, p, b) == Availability::Available
-        })
     }
 
     // -----------------------------------------------------------------------------------------

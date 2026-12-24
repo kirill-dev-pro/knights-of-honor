@@ -45,6 +45,9 @@ pub struct CombatUnit {
     pub spear: bool,
     /// Осадная машина или башня (есть HP): в поле не цель (флаг `ENGINES_IN_FIELD`).
     pub machine: bool,
+    /// Место в строю (`.unit battle_pos`): 0 — пехота и конница, 1 — стрелки, 2 — машины, 3 — гвардия маршала. В
+    /// авторасчёте бьют сперва передних (`x:6926f0`).
+    pub place: u8,
     pub special: UnitSpecial,
     /// Род войск для «мастерств» маршала (мечники, лучники, копейщики, конница).
     pub class: Option<UnitClass>,
@@ -392,6 +395,7 @@ impl BattleTables {
                 machine: num(&f["siege"]) == Some(1)
                     || num(&f["hashealth"]) == Some(1)
                     || num(&u["design_table"]["hp"]).is_some(),
+                place: num(&f["battle_pos"]).unwrap_or(0) as u8,
                 special: UnitSpecial {
                     defence_low_in_forest: has("defence_low_in_forest"),
                     defence_hi_in_forest: has("defence_hi_in_forest"),
@@ -596,6 +600,9 @@ pub struct CombatRules {
     pub live: bool,
     /// `BATTLE_ROUND`: раунд обмена ударами, игровые мс — каждый боец бьёт раз за раунд.
     pub round_ms: u64,
+    /// `MAP_RULES`: бой, который игрок не ведёт, считается по-exe (Q40, [`super::battle_land`]); иначе — раундами
+    /// Q15 с построениями и местностью.
+    pub map_rules: bool,
     /// `APPROACH`: раундов сближения, когда бьют только стрелки (на переправе — `river_approach`).
     pub approach_rounds: u32,
     pub river_approach_rounds: u32,
@@ -672,6 +679,7 @@ impl Default for CombatRules {
         Self {
             live: true,
             round_ms: 1000,
+            map_rules: true,
             approach_rounds: 2,
             river_approach_rounds: 4,
             max_ms: 600_000,
@@ -903,6 +911,15 @@ pub struct Fighter {
     /// в счёте своей стороны. Удар врукопашную возвращает его в строй раньше (`x:691f00`). 0 — не бежит.
     #[serde(default)]
     pub rout_until: u64,
+    /// Авторасчёт (`battle_land`): следующий залп, мс.
+    #[serde(default)]
+    pub next_shot: u64,
+    /// Авторасчёт: когда отряд последний раз били врукопашную, мс.
+    #[serde(default)]
+    pub pressed_ms: u64,
+    /// Авторасчёт: выпущено стрел.
+    #[serde(default)]
+    pub shot: u32,
 }
 
 impl Fighter {

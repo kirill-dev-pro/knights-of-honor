@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use super::army::{SelectedArmy, err_text};
 use super::battle_ui::BattleView;
 use super::court::KnightTablesRes;
-use super::q32_debug::{king_army, squads};
+use super::q32_debug::{marshal_army, squads};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::ui::{OpenWindows, WinKind};
 use crate::sim::army::{ArmyId, BattleId, Side};
@@ -138,7 +138,7 @@ fn assault(
     let b = &w.armies.battles[&bid];
     let foe = b.defender_kingdom.ok_or("город ничей")?;
     let home = w.kingdoms[foe].capital.ok_or("у врага нет столицы")?;
-    let help = king_army(w, t, kt, foe, home).ok_or("король врага не вывел армию")?;
+    let help = marshal_army(w, t, kt, foe, home).ok_or("маршал врага не вывел армию")?;
     let a = w.armies.armies.get_mut(&help).unwrap();
     a.squads = [
         squads(t, "swordsman", 2),

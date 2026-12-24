@@ -133,20 +133,20 @@ fn uneven(w: &mut SimWorld, t: &SimTables, own: ArmyId, foe: ArmyId) {
     }
 }
 
-/// Король державы `k` с армией у провинции `p`.
-pub(super) fn king_army(
+/// Первый маршал державы `k` с армией у провинции `p`.
+pub(super) fn marshal_army(
     w: &mut SimWorld,
     t: &SimTables,
     kt: &KnightTables,
     k: usize,
     p: ProvinceId,
 ) -> Option<ArmyId> {
-    let king = w.kingdoms[k].court.king()?;
-    let led = w.armies.led_by(k, king).map(|a| a.id);
-    led.or_else(|| w.create_army(t, kt, k, king, p).ok())
+    let marshal = w.kingdoms[k].court.first_marshal()?;
+    let led = w.armies.led_by(k, marshal).map(|a| a.id);
+    led.or_else(|| w.create_army(t, kt, k, marshal, p).ok())
 }
 
-/// Бой в поле рядом с армией игрока: девять отрядов мечников против слабой армии короля соседа.
+/// Бой в поле рядом с армией игрока: девять отрядов мечников против слабой армии соседа.
 pub(super) fn field(
     w: &mut SimWorld,
     t: &SimTables,
@@ -161,9 +161,9 @@ pub(super) fn field(
     let (foe, other) = (foes.into_iter())
         .find_map(|o| {
             let cap = w.kingdoms[o].capital?;
-            Some((king_army(w, t, kt, o, cap)?, o))
+            Some((marshal_army(w, t, kt, o, cap)?, o))
         })
-        .ok_or("у соседей нет короля")?;
+        .ok_or("у соседей нет маршала")?;
     uneven(w, t, own, foe);
     for (id, dx) in [(own, 300), (foe, 360)] {
         let a = w.armies.armies.get_mut(&id).unwrap();
@@ -181,7 +181,7 @@ pub(super) fn field(
     Ok((own, foe, bid))
 }
 
-/// Держава ИИ с королём и берегом, от которого к чужому берегу плыть в обход суши: чем больше поворотов, тем
+/// Держава ИИ с маршалом и берегом, от которого к чужому берегу плыть в обход суши: чем больше поворотов, тем
 /// лучше, но не дальше 6000 px.
 fn voyage(
     w: &mut SimWorld,
@@ -197,7 +197,7 @@ fn voyage(
         let Some(k) = owner(from).filter(|&k| w.is_ai(k)) else {
             continue;
         };
-        let busy = w.kingdoms[k].court.king().is_none() || !w.enemies_of(k).is_empty();
+        let busy = w.kingdoms[k].court.first_marshal().is_none() || !w.enemies_of(k).is_empty();
         if busy || !w.has_harbour(t, Some(k), from) {
             continue;
         }
@@ -220,7 +220,7 @@ fn voyage(
         }
     }
     let (turns, k, o, from, to) = best.ok_or("нет берегов для вторжения")?;
-    let id = king_army(w, t, kt, k, from).ok_or("король не вывел армию")?;
+    let id = marshal_army(w, t, kt, k, from).ok_or("король не вывел армию")?;
     let a = w.armies.armies.get_mut(&id).unwrap();
     a.squads = squads(t, "swordsman", 9);
     (a.province, a.in_town, a.target) = (from, false, None);

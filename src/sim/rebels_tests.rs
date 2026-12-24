@@ -382,7 +382,7 @@ fn loyalists_nostalgia_x8_and_dismiss_on_return() {
         .copied()
         .find(|&p| p != cap)
         .unwrap();
-    let fk = w.kingdoms[f].court.king().unwrap();
+    let fk = w.kingdoms[f].court.first_marshal().unwrap();
     let fa = w.create_army(t, kt(), f, fk, p3).unwrap();
     assert!(
         w.hostile(&a, w.armies.get(fa).unwrap()),

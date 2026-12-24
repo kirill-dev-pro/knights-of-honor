@@ -146,6 +146,10 @@ fn hire_marshals_wages_10_then_30() {
     let mut w = world();
     let e = kingdom(&w, "England");
     w.kingdoms[e].treasury.gold = 5000;
+    // маршал, с которым держава начинает, — на жалованье (память игры, Q40)
+    assert_eq!(w.kingdoms[e].balance.wages, 10);
+    super::army_tests::seat_king(&mut w, e);
+    w.refresh(t);
     assert_eq!(w.kingdoms[e].balance.wages, 0, "король не считается");
     w.hire_knight(t, k, e, Profession::Marshal, 0, None)
         .unwrap();
@@ -268,7 +272,10 @@ fn kings_named_with_family_skills() {
     let k = kt();
     let w = world();
     let e = kingdom(&w, "England");
-    let (_, king) = w.king_knight(e).unwrap();
+    let mut court = w.kingdoms[e].court.clone();
+    let first = court.first_marshal().and_then(|id| court.get(id)).unwrap();
+    assert!(!first.royal && !first.name.is_empty() && first.skills.is_empty());
+    let king = &*court.king_knight_mut().unwrap();
     assert_eq!(king.name, "Richard I.m");
     assert_eq!(king.title, "king");
     assert_eq!(king.royal_role, Some(RoyalRole::King));
@@ -294,8 +301,8 @@ fn kings_named_with_family_skills() {
     assert_eq!(w2.kingdoms, w.kingdoms);
     // у всех держав король с именем и портретом в атласе
     for kd in &w.kingdoms {
-        let id = kd.court.king().unwrap();
-        let kn = kd.court.get(id).unwrap();
+        let mut court = kd.court.clone();
+        let kn = court.king_knight_mut().unwrap();
         assert!(!kn.name.is_empty());
         assert!(kn.portrait < 538);
     }
@@ -306,6 +313,7 @@ fn royals_recalled_and_reassigned_keep_xp() {
     let (t, k) = (t(), kt());
     let mut w = world();
     let e = kingdom(&w, "England");
+    super::army_tests::seat_king(&mut w, e);
     let (id, king) = w.king_knight(e).unwrap();
     let xp = king.xp;
     assert_eq!(w.exile(t, e, id), Err(ActionError::WrongProfession));
@@ -767,10 +775,7 @@ fn captured_marshal_killed_when_no_room() {
     let e = kingdom(&w, "England");
     let f = kingdom(&w, "France");
     rich(&mut w, e);
-    rich(&mut w, f);
-    let m = w
-        .hire_knight(t, k, f, Profession::Marshal, 0, None)
-        .unwrap();
+    let m = w.kingdoms[f].court.first_marshal().unwrap();
     // есть место — в плену, клетка на портрете, место у хозяина сохраняется
     assert!(w.capture_knight(t, f, m, e));
     assert_eq!(

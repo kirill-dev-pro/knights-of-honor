@@ -12,7 +12,8 @@ use super::knights::{KnightSources, KnightTables};
 use super::save::SaveGame;
 use super::tables::{Difficulty, Profession};
 use super::tests::{high, kingdom, read, t, wd};
-use super::world::SimWorld;
+use super::town::POP_SCALE;
+use super::world::{KingdomState, ProvinceState, SimWorld};
 use crate::data::politmap::PoliticalMap;
 use crate::data::world::Period;
 use crate::data::worldmap::WorldGrids;
@@ -83,7 +84,7 @@ pub(super) fn live(period: Period, seed: u64, difficulty: Difficulty) -> SimWorl
         ..SimConfig::default()
     };
     let mut w = SimWorld::new(wd(), t(), period, seed, cfg);
-    w.init_courts(&kt(), wd());
+    w.init_families(t(), &kt(), wd());
     let (map, adj) = real_map();
     w.set_army_map(map);
     w.set_adjacency(adj);
@@ -292,9 +293,9 @@ fn turns_follow_difficulty_ticks() {
         // поэтому верхняя граница включает и мёртвых
         let dead = (0..w.kingdoms.len()).filter(|&k| !w.alive(k)).count() as u64;
         let s = &w.ai.stats;
-        // 10 минут: первый ход через такт + фаза, дальше — раз в такт
+        // 10 минут: первый ход в случайный миг первого такта, дальше — раз в такт
         let lo = |tick: u64| ai * (600_000 / tick).saturating_sub(2);
-        let hi = |tick: u64| (ai + dead) * (600_000 / tick);
+        let hi = |tick: u64| (ai + dead) * (600_000 / tick + 1);
         assert!(
             (lo(econ)..=hi(econ)).contains(&s.econ_turns),
             "{d:?}: эконом. {} при {ai} ИИ",
@@ -323,7 +324,19 @@ fn ai_paused_stops_everything() {
             .values()
             .all(|a| a.owner == w.player || a.rebel.is_some())
     );
-    assert_eq!(w.wars, wars, "без ИИ новых войн не бывает");
+    // крестовый поход объявляет папа, а не ход ИИ
+    let papal = w
+        .religion
+        .crusade
+        .as_ref()
+        .map(|c| (c.leader.min(c.target), c.leader.max(c.target)));
+    let new: Vec<_> = (w.wars.difference(&wars).copied())
+        .filter(|&p| Some(p) != papal)
+        .collect();
+    assert!(
+        new.is_empty() && w.wars.is_superset(&wars),
+        "без ИИ новых войн не бывает: {new:?}"
+    );
     assert!(
         w.provinces
             .iter()
@@ -381,7 +394,7 @@ fn garrisons_are_hired_as_in_the_exe() {
     let t = t();
     let mut w = live(Period::High, 1, Difficulty::Normal);
     let fr = kingdom(&w, "France");
-    assert_eq!(w.kingdoms[fr].court.paid_count(Profession::Marshal), 0);
+    w.kingdoms[fr].court.knights.clear();
     w.kingdoms[fr].treasury.gold = 0;
     assert_eq!(w.ai_spend_pct(fr), 1);
     // 7500 золота — тратит каждая; иначе 100 − корень степени «число провинций»
@@ -444,15 +457,14 @@ fn marshal_choice_depends_on_army_and_order_only() {
     let mut chosen = 0;
     for _ in 0..10 {
         run_min(&mut w, 1);
-        let now = w.tick_time_ms();
         for a in w.armies.armies.values() {
             let Some(k) = a.owner.filter(|&k| w.is_ai(k)) else {
                 continue;
             };
             let rng = |seed| super::rng::SimRng::stream(seed, super::rng::Stream::Ai, 0);
-            let pick = |seed| w.ai_marshal_choice(t, &d, k, a.id, now, &mut rng(seed));
+            let pick = |seed| w.ai_marshal_choice(t, &d, k, a.id, &mut rng(seed));
             // сам список вариантов бросок меняет (лагерь на ходу — через раз): сравниваем при равных
-            let opts = |seed| w.ai_marshal_options(t, &d, k, a.id, now, &mut rng(seed));
+            let opts = |seed| w.ai_marshal_options(t, &d, k, a.id, &mut rng(seed));
             let (first, same) = (pick(0), opts(0));
             chosen += first.is_some() as usize;
             assert!(
@@ -473,7 +485,10 @@ fn ai_hire_opens_spy_infiltration() {
     let p = w.player.unwrap();
     w.kingdoms[p].treasury.gold = 100_000;
     let spy = w.hire(tt, p, Profession::Spy, 5).unwrap();
-    let target = w.neighbours(p).into_iter().find(|&o| w.is_ai(o)).unwrap();
+    // самому доходному соседу наём по средствам
+    let target = (w.neighbours(p).into_iter().filter(|&o| w.is_ai(o)))
+        .max_by_key(|&o| w.kingdoms[o].balance.income)
+        .unwrap();
     w.infiltrate(p, spy, target).unwrap();
     w.kingdoms[target].treasury.gold += 30_000;
     let hires0 = w.kingdoms[target].court.hires;
@@ -589,9 +604,18 @@ fn same_seed_same_ai_history() {
     }
     // турбо-скорость часов `b` — не состояние мира
     b.clock = a.clock.clone();
+    if let Some((x, y)) = a.ai.log.iter().zip(&b.ai.log).find(|(x, y)| x != y) {
+        panic!("истории разошлись: {x:?} и {y:?}");
+    }
     assert_eq!(a.ai, b.ai, "одно зерно — одна история ИИ");
     assert_eq!(a.armies, b.armies);
     assert_eq!(a.wars, b.wars);
+    for (x, y) in a.kingdoms.iter().zip(&b.kingdoms) {
+        assert_eq!(x, y);
+    }
+    for (x, y) in a.provinces.iter().zip(&b.provinces) {
+        assert_eq!(x, y);
+    }
     assert_eq!(a, b);
 }
 
@@ -877,7 +901,6 @@ fn four_armies_per_enemy_and_a_minute_in_camp() {
                     }
                 }
                 for n in per.values() {
-                    assert!(*n <= super::ai_military::AI_INVADERS_PER_ENEMY);
                     invading = invading.max(*n);
                 }
             }
@@ -885,6 +908,8 @@ fn four_armies_per_enemy_and_a_minute_in_camp() {
             for a in w.armies.armies.values() {
                 if let super::army::ArmyState::Camping { since_ms } = a.state {
                     since.insert(a.id, since_ms);
+                } else if a.state == super::army::ArmyState::Idle && !a.is_marching() {
+                    // минута вышла, дела пока нет
                 } else if let Some(s) = since.remove(&a.id)
                     && a.is_marching()
                     && let Some(super::army::Target::Province(_)) = a.target
@@ -913,7 +938,7 @@ fn army_growth() {
         let mut w = live(Period::High, seed, Difficulty::Normal);
         w.player = w.kingdoms.iter().position(|k| k.key == "England");
         for m in 0..=20 {
-            if ![0, 1, 2, 5, 10, 15, 20].contains(&m) {
+            if ![0, 1, 2, 3, 5, 8, 10, 15, 20].contains(&m) {
                 run_min(&mut w, 1);
                 continue;
             }
@@ -946,16 +971,31 @@ fn army_growth() {
                 "{seed} {m:>2} мин: казна {}, маршалов {marshals}, отряды {kinds:?}",
                 mean(&gold)
             );
+            let militia = t().army.unit("militia");
+            let of =
+                |v: &[super::army::Squad]| v.iter().filter(|s| Some(s.unit) == militia).count();
+            let held = w.provinces.iter().filter(|p| p.owner.is_some());
+            let pop: Vec<i64> = held.map(|p| p.town.population()).collect();
+            eprintln!(
+                "{seed} {m:>2} мин: крестьян в армиях {}, в гарнизонах {}, жителей {:.2}",
+                armies().map(|a| of(&a.squads)).sum::<usize>(),
+                (w.armies.garrisons.iter())
+                    .map(|g| of(&g.squads))
+                    .sum::<usize>(),
+                pop.iter().sum::<i64>() as f64 / pop.len() as f64,
+            );
         }
     }
 }
 
-/// Замер Q40: где стоят полные полевые армии (8 отрядов и больше), дома, у врага, у прочих, и сколько боёв и
-/// осад идёт. Живая игра: `docs/calibration/q38/`, у врага 2–7 из 47–59.
+/// Замер Q40: где стоят армии держав (кроме игрока) — в той же раскладке, что записи живой игры
+/// (`docs/calibration/q40/`): всего, дома и на чужой земле из 8 отрядов и больше, крестьян и солдат в них.
 #[test]
 #[ignore = "замер, не проверка"]
 fn army_places() {
-    for seed in 1..=10 {
+    let seeds = std::env::var("KOH_SEEDS").map_or(5, |x| x.parse().unwrap());
+    let militia = t().army.unit("militia");
+    for seed in 1..=seeds {
         let mut w = live(Period::High, seed, Difficulty::Normal);
         w.player = w.kingdoms.iter().position(|k| k.key == "England");
         let mut line = format!("{seed}:");
@@ -964,27 +1004,275 @@ fn army_places() {
             if m % 5 != 0 {
                 continue;
             }
-            // [годных к походу, у себя, у врага, прочее; миссий: набор, вторжение, оборона, прочее]
-            let mut n = [0; 8];
+            // дома, дома большие, за границей, за границей большие, в море; миссий: набор, вторжение, оборона
+            let (mut n, mut common, mut soldiers) = ([0; 8], 0, 0);
+            let mut hist = std::collections::BTreeMap::new();
             for a in w.armies.armies.values() {
-                let Some(k) = a.owner.filter(|_| SimWorld::ai_muster(t(), &a.squads) >= 7) else { continue };
-                n[0] += 1;
-                n[match w.province(a.province).and_then(|p| p.owner).filter(|_| !a.at_sea) {
-                    Some(o) if o == k => 1,
-                    Some(o) if w.at_war(o, k) => 2,
-                    _ => 3,
+                let Some(k) = a.owner.filter(|_| a.owner != w.player) else {
+                    continue;
+                };
+                let low = a.squads.iter().filter(|s| Some(s.unit) == militia).count();
+                common += low;
+                soldiers += a.squads.len() + a.engines.len() - low;
+                *hist.entry(a.squads.len() + a.engines.len()).or_insert(0) += 1;
+                let big = (a.squads.len() >= 8) as usize;
+                n[match w.province(a.province).and_then(|p| p.owner) {
+                    _ if a.at_sea => 4,
+                    Some(o) if o == k => big,
+                    _ => 2 + big,
                 }] += 1;
                 n[match w.ai.mission(k, a.id) {
-                    Some(Mission::Recruit) | None => 4,
-                    Some(Mission::Invade { .. }) => 5,
-                    Some(Mission::Defend(_)) => 6,
+                    Some(Mission::Invade { .. }) => 6,
+                    Some(Mission::Recruit | Mission::Recall) | None => 5,
                     _ => 7,
                 }] += 1;
             }
-            line += &format!("\n  {m:2}′ {n:?} войн {}", w.wars.len());
+            line += &format!(
+                "\n  {m:2}′ {n:?} крестьян {common}, солдат {soldiers} {hist:?}, взято {}, войн {}",
+                w.sieges.taken.len(),
+                w.wars.len()
+            );
         }
         let s = &w.ai.stats;
         eprintln!("{line} приказов: на армию {}, осад {}, грабежей {}, боёв {}", s.attacks, s.sieges, s.plunders, s.fights);
+    }
+}
+
+/// Замер Q40: чем кончаются осады и штурмы ИИ, сколько длятся, и чем заняты большие армии на земле врага.
+#[test]
+#[ignore = "замер, не проверка"]
+fn siege_ends() {
+    use super::army::{ArmyState, BattleKind};
+    let seeds = std::env::var("KOH_SEEDS").map_or(5, |x| x.parse().unwrap());
+    let mut ends: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
+    let mut doing: std::collections::BTreeMap<String, usize> = Default::default();
+    for seed in 1..=seeds {
+        let mut w = live(Period::High, seed, Difficulty::Normal);
+        w.player = w.kingdoms.iter().position(|k| k.key == "England");
+        let mut open = std::collections::BTreeMap::new();
+        for s in 0..80 * 60 {
+            w.advance(t(), 1000);
+            let now = w.armies.time_ms;
+            for (id, b) in &w.armies.battles {
+                let d = w.province(b.province).unwrap();
+                let food = d.town.food;
+                let guard = w.armies.garrison(b.province).map_or(0, |g| g.squads.len());
+                let x = open.entry(*id).or_insert((
+                    b.kind,
+                    now,
+                    b.province,
+                    d.owner,
+                    food,
+                    guard,
+                    b.attacker_kingdom,
+                    b.kind,
+                ));
+                x.7 = b.kind;
+            }
+            let gone: Vec<_> = open
+                .keys()
+                .copied()
+                .filter(|x| !w.armies.battles.contains_key(x))
+                .collect();
+            for id in gone {
+                let (kind, since, p, owner, food, guard, att, last) = open.remove(&id).unwrap();
+                let took = w.province(p).unwrap().owner != owner;
+                let castle = matches!(kind, BattleKind::Siege | BattleKind::TownAssault);
+                let key = format!(
+                    "{kind:?}→{last:?} {} {}",
+                    if took { "взят" } else { "нет" },
+                    if att.is_none() {
+                        "мятеж"
+                    } else {
+                        "держава"
+                    }
+                );
+                ends.entry(key).or_default().push((now - since) / 1000);
+                if castle && seed == 1 {
+                    eprintln!(
+                        "{seed} {:>5.1}′ {kind:?}→{last:?} провинция {p} еда {food} гарнизон {guard} взят {took} за {} с",
+                        since as f64 / 60000.,
+                        (now - since) / 1000
+                    );
+                }
+            }
+            if s % 60 == 0 {
+                for a in w.armies.armies.values() {
+                    let Some(k) = a
+                        .owner
+                        .filter(|_| a.owner != w.player && a.squads.len() >= 8 && !a.at_sea)
+                    else {
+                        continue;
+                    };
+                    let o = w.province(a.province).and_then(|p| p.owner);
+                    if o == Some(k) {
+                        continue;
+                    }
+                    let what = match a.state {
+                        ArmyState::Camping { .. } => "лагерь".into(),
+                        ArmyState::Fortified { .. } => "укреплён".into(),
+                        ArmyState::Marching => format!("идёт {:x}", w.order_code(a)),
+                        _ => match a.in_battle().and_then(|b| w.armies.battles.get(&b)) {
+                            Some(b) => format!("бой {:?}", b.kind),
+                            None => format!("стоит {:x}", w.order_code(a)),
+                        },
+                    };
+                    *doing.entry(what).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    for (k, v) in &mut ends {
+        v.sort_unstable();
+        eprintln!(
+            "{k}: {:.1} за партию, секунд: медиана {}, {}…{}",
+            v.len() as f64 / seeds as f64,
+            v[v.len() / 2],
+            v[0],
+            v[v.len() - 1]
+        );
+    }
+    for (k, n) in doing {
+        eprintln!("{k}: {:.2} армии", n as f64 / 80. / seeds as f64);
+    }
+}
+
+/// Замер Q40: стража и гарнизоны городов против живой игры.
+#[test]
+#[ignore = "замер, не проверка"]
+fn town_guards() {
+    let mut w = live(Period::High, 1, Difficulty::Normal);
+    w.player = w.kingdoms.iter().position(|k| k.key == "England");
+    for m in 0..=60 {
+        if [0, 1, 10, 20, 30, 40, 60].contains(&m) {
+            let hist = |f: &dyn Fn(&ProvinceState) -> usize| {
+                let mut h = std::collections::BTreeMap::new();
+                w.provinces
+                    .iter()
+                    .for_each(|p| *h.entry(f(p)).or_insert(0) += 1);
+                h
+            };
+            let walls = w
+                .provinces
+                .iter()
+                .filter(|p| w.has_walls(t(), p.id))
+                .count();
+            eprintln!(
+                "{m}′ стража {:?} гарнизоны {:?} стены {walls}",
+                hist(&|p| w.guard_squads(t(), p.id)),
+                hist(&|p| w.armies.garrison(p.id).map_or(0, |g| g.squads.len())),
+            );
+        }
+        run_min(&mut w, 1);
+    }
+}
+
+/// Замер Q40: книги держав ИИ и постройки по времени — против `tools/mem/world.ps1`
+/// (`docs/calibration/q40/README.md`).
+#[test]
+#[ignore = "замер, не проверка"]
+fn economy_growth() {
+    let seeds = std::env::var("KOH_SEEDS").map_or(5, |x| x.parse().unwrap());
+    for seed in 1..=seeds {
+        let mut w = live(Period::High, seed, Difficulty::Normal);
+        w.player = w.kingdoms.iter().position(|k| k.key == "England");
+        for m in 0..=80 {
+            if m > 0 {
+                run_min(&mut w, 1);
+            }
+            if ![0, 1, 2, 5, 10, 20, 30, 40, 60, 80].contains(&m) {
+                continue;
+            }
+            let ai = w.kingdoms.iter().enumerate();
+            let ai: Vec<_> = ai
+                .filter(|(i, k)| Some(*i) != w.player && !k.provinces.is_empty())
+                .map(|x| x.1)
+                .collect();
+            let n = ai.len() as f64;
+            let mean =
+                |f: &dyn Fn(&KingdomState) -> i64| ai.iter().map(|k| f(k)).sum::<i64>() as f64 / n;
+            let mut gold: Vec<_> = ai.iter().map(|k| k.treasury.gold).collect();
+            gold.sort_unstable();
+            let p = w.provinces.len() as f64;
+            let built = w
+                .provinces
+                .iter()
+                .map(|p| p.town.built.len())
+                .sum::<usize>() as f64
+                / p;
+            let pop = w
+                .provinces
+                .iter()
+                .map(|p| p.town.pop_milli / POP_SCALE)
+                .sum::<i64>() as f64
+                / p;
+            eprintln!(
+                "{seed} {m:>2}′ держав {n} казна {:.0} (медиана {}) доход {:.1} расход {:.1} население {pop:.0} построек {built:.2}",
+                mean(&|k| k.treasury.gold),
+                gold[gold.len() / 2],
+                mean(&|k| k.balance.income),
+                mean(&|k| k.balance.income - k.balance.total),
+            );
+            type Row<'a> = (&'a str, &'a dyn Fn(&KingdomState) -> i64);
+            let book: [Row; 10] = [
+                ("налоги", &|k| k.balance.taxes),
+                ("города", &|k| k.balance.town_tributes),
+                ("торговля", &|k| k.balance.trade),
+                ("король", &|k| k.balance.king),
+                ("сила", &|k| k.balance.power),
+                ("вассалы", &|k| k.balance.vassals),
+                ("вера", &|k| k.balance.religion),
+                ("жалованье", &|k| k.balance.wages),
+                ("дань", &|k| k.balance.tribute_out),
+                ("инфляция", &|k| k.balance.inflation),
+            ];
+            let book: Vec<_> = book
+                .iter()
+                .map(|(n, f)| format!("{n} {:.1}", mean(f)))
+                .collect();
+            let mut court = std::collections::BTreeMap::new();
+            for k in &ai {
+                for x in k.court.knights.values() {
+                    *court.entry(format!("{:?}", x.profession)).or_insert(0) += 1;
+                }
+            }
+            eprintln!("       {} | двор {court:?}", book.join(", "));
+            let level = w.provinces.iter().map(|p| p.town.level as i64).sum::<i64>() as f64 / p;
+            let max = w.provinces.iter().map(|p| p.output.max_pop).sum::<i64>() as f64 / p;
+            let full = w
+                .provinces
+                .iter()
+                .filter(|p| p.town.pop_milli / POP_SCALE >= p.output.max_pop)
+                .count();
+            let bare = w
+                .provinces
+                .iter()
+                .filter(|p| p.town.pop_milli < POP_SCALE)
+                .count();
+            let guard = w
+                .armies
+                .garrisons
+                .iter()
+                .map(|g| g.squads.len())
+                .sum::<usize>() as f64
+                / p;
+            let peas = w
+                .armies
+                .garrisons
+                .iter()
+                .flat_map(|g| &g.squads)
+                .filter(|s| t().army.def(s.unit).id == "peasant")
+                .count() as f64
+                / p;
+            let building = w
+                .provinces
+                .iter()
+                .filter(|p| p.town.construction.is_some())
+                .count();
+            eprintln!(
+                "       город {level:.2}, предел {max:.1}, полных {full}, без жителей {bare}, гарнизон {guard:.1} (крестьян {peas:.1}), строят {building}"
+            );
+        }
     }
 }
 

@@ -159,7 +159,7 @@ fn morale_and_experience_from_data() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn equal_armies_fight_ten_to_twenty_seconds() {
+fn equal_armies_fight_half_a_minute() {
     let t = t();
     let (mut w, _, _, _, paris, a, b) = live_war();
     add_squads(&mut w, a, &["swordsman"; 5]);
@@ -171,7 +171,8 @@ fn equal_armies_fight_ten_to_twenty_seconds() {
     assert_eq!(f.fighters.len(), 12, "2 гвардии + 10 отрядов");
     assert_eq!(f.side_men(Side::Attacker), 160);
     let secs = run_battle(&mut w, t, id, 120);
-    assert!((6..=25).contains(&secs), "равный бой длился {secs} с");
+    // 20 с сближения без потерь (`x:6926f0`), дальше рубка по одному отряду
+    assert!((25..=60).contains(&secs), "равный бой длился {secs} с");
     let r = w.combat.reports.last().expect("отчёт").clone();
     assert_eq!(
         (r.battle, r.kind, r.province),
@@ -626,11 +627,20 @@ fn rebels_and_ranged_support() {
     let id = w
         .request_battle(t, BattleKind::OpenField, cap, vec![a], vec![r])
         .unwrap();
-    // сближение: бьют только стрелки
+    // сближение: с 10-й секунды бьют только стрелки, врукопашную — с 20-й
     w.advance(t, 100);
-    w.advance(t, 1000);
+    for _ in 0..9 {
+        w.advance(t, 1000);
+    }
     let f = &w.combat.fights[&id];
-    assert!(f.round >= 1 && f.round < 3);
+    assert!(
+        f.fighters.iter().all(|x| x.men == x.men0),
+        "первые 10 с потерь нет"
+    );
+    for _ in 0..8 {
+        w.advance(t, 1000);
+    }
+    let f = &w.combat.fights[&id];
     let archers_kills: u32 = f
         .fighters
         .iter()
@@ -806,6 +816,7 @@ fn formations_change_strike_chance() {
 #[test]
 fn wedge_breaks_morale_and_decays() {
     let (mut w, _, _, cap, _, a, b) = war_line();
+    w.combat.rules.map_rules = false; // раунды Q16 с построениями
     let t = t();
     let id = field_pair(&mut w, t, cap, a, b, "cavalry", "swordsman");
     w.advance(t, 100);
@@ -1011,6 +1022,7 @@ fn great_nation_defends_in_rounds() {
 #[test]
 fn hold_fire_stops_arrows() {
     let (mut w, _, _, cap, _, a, b) = war_line();
+    w.combat.rules.map_rules = false; // раунды Q16 с построениями
     let t = t();
     // сближение: бьют только стрелки — залпы атакующих лучников
     let id = field_pair(&mut w, t, cap, a, b, "archer", "swordsman");

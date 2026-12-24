@@ -20,10 +20,10 @@ use super::ai::{AiDifficulty, Mission};
 use super::ai_battle::pair_hash;
 use super::ai_eval::army_power;
 use super::army::{
-    ARMY_SQUADS, Army, ArmyId, ArmyState, Battle, BattleId, BattleKind, GARRISON_SLOTS, MPX, Order,
-    Side, Squad, Target, UnitId,
+    ARMY_SQUADS, Army, ArmyId, ArmyState, Battle, BattleId, BattleKind, CampId, GARRISON_SLOTS,
+    MPX, Order, Side, Squad, Target, UnitId,
 };
-use super::army_map::{REL_LAND, REL_LAND2, REL_SEA, REL_SEA_FAR, REL_SEA2, dist_mpx};
+use super::army_map::dist_mpx;
 use super::army_world::{RecruitBlock, RecruitInto, SquadRef};
 use super::knights::Skill;
 use super::knights_skills::UnitClass;
@@ -32,16 +32,12 @@ use super::tables::SimTables;
 use super::world::SimWorld;
 use super::zones::ZoneKind;
 
-/// `AI_INVADERS`: армий вторжения на одну вражескую державу (`x:70ffd0`: 4 прохода по врагам).
-pub const AI_INVADERS_PER_ENEMY: usize = 4;
 /// `AI_CAMP`: лагерь держат столько мс, потом решают заново (`x:705390`).
 pub const AI_CAMP_MS: u64 = 60_000;
 /// `AI_FIGHT_RADIUS`: на вражескую армию идут с этого расстояния, мировые px (`x:7083c0`: 300).
 pub const AI_FIGHT_RADIUS: i64 = 300;
 /// `AI_RECRUITS`: отрядов за один приказ «набрать» (`x:7088b0`: до 8 выборов подряд).
 pub const AI_RECRUITS_PER_ORDER: usize = 8;
-/// `AI_DEFENDERS`: армий на одну угрожаемую провинцию.
-pub const AI_DEFENDERS_PER_PROVINCE: usize = 2;
 /// Отряд, который армия ИИ берёт в городе (`x:707b10`): нанять или забрать из гарнизона, на какое место.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ArmyPick {
@@ -58,10 +54,14 @@ pub enum MarshalAct {
     Reinforce(BattleId, Side),
     Plunder(ProvinceId, u16),
     Fight(ArmyId),
-    Retreat(ProvinceId),
     Assault(ProvinceId),
     Siege(ProvinceId),
+    /// Набрать отряды в городе здесь.
     Recruit,
+    /// Перейти в город другой своей провинции и набрать там (приказ 0x39).
+    Drill(ProvinceId),
+    /// Нанять отряды лагеря наёмников этой провинции (приказ 0x4d).
+    Hire(CampId),
     GoTo(ProvinceId),
     Camp,
     Fortify,
@@ -85,20 +85,41 @@ impl SimWorld {
         if self.army_map().is_empty() {
             return;
         }
+        self.ai_court_turn(t, k, now, rng);
         self.ai_raise_armies(t, k, now);
         let ids: Vec<ArmyId> = self.armies.of_kingdom(k).map(|a| a.id).collect();
         let kd = &mut self.ai.kingdoms[k];
         kd.missions.retain(|(a, _)| ids.contains(a));
         kd.trips.retain(|(a, _)| ids.contains(a));
+        kd.recruiting.retain(|a| ids.contains(a));
+        // бегущая армия приказов не слушает, пока не добежит (Q32)
+        let free = |w: &Self, id| {
+            (w.armies.get(id)).is_some_and(|a| a.in_battle().is_none() && !a.is_fleeing())
+        };
+        let ids: Vec<ArmyId> = ids.into_iter().filter(|&id| free(self, id)).collect();
+        self.ai_assign_missions(t, d, k, &ids);
         for id in ids {
-            // бегущая армия приказов не слушает, пока не добежит (Q32)
-            if (self.armies.get(id)).is_none_or(|a| a.in_battle().is_some() || a.is_fleeing()) {
+            if !free(self, id) {
                 continue;
             }
-            self.ai_assign_mission(t, d, k, id, rng);
+            // на корабле маршал ИИ не голодает (`x:708a90`)
+            let a = self.armies.armies.get_mut(&id).unwrap();
+            if a.at_sea && a.food() * 100 < d.army_low_food_treshold * t.army.c.max_food {
+                a.food_milli = t.army.c.max_food * 1000;
+                a.hungry = false;
+            }
             self.ai_continue_trip(t, k, id);
-            if let Some(act) = self.ai_marshal_choice(t, d, k, id, now, rng) {
+            if self.ai_drill(t, d, k, id, rng) {
+                continue;
+            }
+            if let Some(act) = self.ai_marshal_choice(t, d, k, id, rng) {
                 self.ai_do(t, d, k, id, act, now, rng);
+            } else if self
+                .armies
+                .get(id)
+                .is_some_and(|a| Self::camp_is_over(a, now))
+            {
+                let _ = self.stop_army(id);
             }
         }
     }
@@ -117,271 +138,23 @@ impl SimWorld {
         }
     }
 
-    /// Свои провинции под угрозой: враг в провинции (не в море) или бой у нашего замка.
-    pub fn ai_threatened(&self, k: usize) -> Vec<ProvinceId> {
-        let mut v: Vec<ProvinceId> = Vec::new();
-        for a in self.armies.armies.values() {
-            if a.at_sea || a.owner == Some(k) {
-                continue;
-            }
-            let p = a.province;
-            if self.province(p).and_then(|x| x.owner) != Some(k) || v.contains(&p) {
-                continue;
-            }
-            let hostile = match a.owner {
-                Some(o) => self.at_war(k, o),
-                None => a.rebel.is_some_and(|r| r.against == k),
-            };
-            if hostile {
-                v.push(p);
-            }
-        }
-        for b in self.armies.battles.values() {
-            if b.defender_kingdom == Some(k) && !v.contains(&b.province) {
-                v.push(b.province);
-            }
-        }
-        v.sort_unstable();
-        v
+    /// Армия отстояла в лагере [`AI_CAMP_MS`] (`x:705390`): снимается, если не выберет дела сразу.
+    fn camp_is_over(a: &Army, now: u64) -> bool {
+        matches!(a.state, ArmyState::Camping { since_ms } | ArmyState::Fortified { since_ms }
+            if now >= since_ms + AI_CAMP_MS)
     }
 
-    /// Ближайшая своя провинция с замком (по прямой от армии), кроме `except`.
-    fn ai_nearest_own(
-        &self,
-        k: usize,
-        pos: [i64; 2],
-        except: Option<ProvinceId>,
-    ) -> Option<ProvinceId> {
-        let map = self.army_map();
-        self.kingdoms[k]
-            .provinces
-            .iter()
-            .copied()
-            .filter(|&p| Some(p) != except)
-            .filter_map(|p| map.camp_of(p).map(|c| (dist_mpx(pos, c), p)))
-            .min()
-            .map(|(_, p)| p)
-    }
-
-    /// Армий всех ИИ во вторжении против игрока.
-    pub fn ai_invasions_vs_player(&self) -> usize {
-        let Some(p) = self.player else { return 0 };
-        self.ai
-            .kingdoms
-            .iter()
-            .flat_map(|a| a.missions.iter())
-            .filter(|(_, m)| matches!(m, Mission::Invade { enemy, .. } if *enemy == p))
-            .count()
-    }
-
-    /// Как провинция `p` граничит с державой `k` (`x:66ee40`): ИЛИ [`ArmyMap::relation`] по всем её провинциям.
-    ///
-    /// [`ArmyMap::relation`]: super::army_map::ArmyMap::relation
-    fn realm_relation(&self, k: usize, p: ProvinceId) -> u8 {
-        let map = self.army_map();
-        (self.kingdoms[k].provinces.iter()).fold(0, |r, &q| r | map.relation(p, q))
-    }
-
-    /// Дотягивается ли держава `k` до `e` (`x:7047e0`): хоть одна пара провинций граничит по суше или морем,
-    /// напрямую или через одну.
-    fn war_reach(&self, k: usize, e: usize) -> bool {
-        (self.kingdoms[e].provinces.iter()).any(|&p| self.realm_relation(k, p) != 0)
-    }
-
-    /// Насколько держава `k` хочет провинцию `p` врага `e` (`x:7048c0`), 0…100: есть с врагом общая
-    /// сухопутная граница — только приграничные (100), заморские соседние (30); нет — заморские соседние
-    /// (10, а если и через одну по суше — 100) и через одну (10); ни того, ни другого — через одну морем, а
-    /// за неимением и таких — дальние заморские (100). Меньше 2 — замок не штурмуют и не
-    /// осаждают: завоеватель берёт провинции по кромке, а не вглубь.
-    pub fn realm_attraction(&self, k: usize, e: usize, p: ProvinceId) -> i64 {
-        let whole = self.kingdoms[e]
-            .provinces
-            .iter()
-            .fold(0, |r, &q| r | self.realm_relation(k, q));
-        let r = self.realm_relation(k, p);
-        let has = |b: u8| r & b != 0;
-        if whole & REL_LAND != 0 {
-            match () {
-                _ if has(REL_LAND) => 100,
-                _ if has(REL_SEA) => 30,
-                _ => has(REL_LAND2) as i64,
-            }
-        } else if whole & (REL_SEA | REL_LAND2) != 0 {
-            match () {
-                _ if has(REL_SEA) => 10 + 90 * has(REL_LAND2) as i64,
-                _ if has(REL_LAND2) => 10,
-                _ => has(REL_SEA2) as i64,
-            }
-        } else if whole & REL_SEA2 != 0 {
-            100 * has(REL_SEA2) as i64
-        } else {
-            100 * has(REL_SEA_FAR) as i64
-        }
-    }
-
-    /// Цель вторжения для армии (`x:706e80`): случайная с весом провинция врага. Армия уже на земле врага —
-    /// из соседних (и заморских) провинций той же державы, иначе из всех достижимых по суше и морю (Q32), вес
-    /// `ценность × притягательность / (1 + цена дороги)` ([`Self::realm_attraction`]); где уже
-    /// дерётся третий — вдвое меньше. Враг — только тот, до кого
-    /// дотягиваемся ([`Self::war_reach`]), на каждого — не больше [`AI_INVADERS_PER_ENEMY`] армий; против
-    /// игрока — ещё и предел `invade_levels` на всех ИИ.
-    pub fn ai_invasion_target(
-        &self,
-        t: &SimTables,
-        d: &AiDifficulty,
-        k: usize,
-        army: ArmyId,
-        rng: &mut SimRng,
-    ) -> Option<(usize, ProvinceId)> {
-        let a = self.armies.get(army)?;
-        let missions = &self.ai.kingdoms.get(k)?.missions;
-        let sent = |e: usize| {
-            missions
-                .iter()
-                .filter(|(x, m)| {
-                    *x != army && matches!(m, Mission::Invade { enemy, .. } if *enemy == e)
-                })
-                .count()
-        };
-        let mut enemies = self.enemies_of(k);
-        enemies.retain(|&e| {
-            self.war_reach(k, e)
-                && sent(e) < AI_INVADERS_PER_ENEMY
-                && (Some(e) != self.player
-                    || self.ai_invasions_vs_player()
-                        < d.invade_cap(self.kingdoms[e].provinces.len()))
-        });
-        let here = self.province(a.province).and_then(|p| p.owner);
-        let here = here.filter(|_| !a.at_sea);
-        let mut around = self.ai_adjacent(a.province);
-        let seas = self.army_map().seas.get(a.province as usize);
-        around.extend(seas.into_iter().flatten().map(|l| l.to));
-        if enemies.is_empty() {
-            return None;
-        }
-        let routes = self.ai_army_routes(t, k, army)?;
-        let mut opts: Vec<(u64, (usize, ProvinceId))> = Vec::new();
-        // сперва — соседние провинции державы, на чьей земле стоим, потом — любые
-        for step in [true, false] {
-            for &e in &enemies {
-                for &p in &self.kingdoms[e].provinces {
-                    if step && !(here == Some(e) && (p == a.province || around.contains(&p))) {
-                        continue;
-                    }
-                    let Some(hops) = routes.cost(p) else {
-                        continue;
-                    };
-                    let want = self.realm_attraction(k, e, p);
-                    if want < 2 {
-                        continue;
-                    }
-                    let mut v = self.realm_value(t, k, p).total().max(1) * want / (1 + hops as i64);
-                    if self.armies.battles.values().any(|b| {
-                        b.province == p
-                            && b.attacker_kingdom != Some(k)
-                            && b.defender_kingdom != Some(k)
-                    }) {
-                        v /= 2;
-                    }
-                    opts.push((v.max(1) as u64, (e, p)));
-                }
-            }
-            if !opts.is_empty() {
-                break;
-            }
-        }
-        pick(rng, &opts)
-    }
-
-    /// Пересмотр миссии армии.
-    fn ai_assign_mission(
-        &mut self,
-        t: &SimTables,
-        d: &AiDifficulty,
-        k: usize,
-        id: ArmyId,
-        rng: &mut SimRng,
-    ) {
-        let Some(a) = self.armies.get(id) else { return };
-        let squads = Self::ai_muster(t, &a.squads);
-        let cur = self.ai.mission(k, id).unwrap_or(Mission::Recruit);
-        let threatened = self.ai_threatened(k);
-        let keep = match cur {
-            Mission::Invade { enemy, target } => {
-                self.at_war(k, enemy)
-                    && self.province(target).and_then(|p| p.owner) == Some(enemy)
-                    && squads >= d.min_recall_army_squads
-            }
-            Mission::Defend(p) => threatened.contains(&p),
-            Mission::Rebels(p) => self
-                .armies
-                .in_province(p)
-                .any(|b| b.rebel.is_some_and(|r| r.against == k)),
-            Mission::Recall => squads < d.min_invade_army_squads,
-            Mission::Recruit => false,
-        };
-        if keep {
-            return;
-        }
-        let was_invading = matches!(cur, Mission::Invade { .. });
-        let mut next = if was_invading && squads < d.min_recall_army_squads {
-            Mission::Recall
-        } else {
-            Mission::Recruit
-        };
-        if squads >= d.min_defend_army_squads {
-            let pos = a.pos;
-            let map = self.army_map();
-            let defend = threatened
-                .iter()
-                .copied()
-                .filter(|&p| {
-                    self.ai.kingdoms[k]
-                        .missions
-                        .iter()
-                        .filter(|(x, m)| *x != id && *m == Mission::Defend(p))
-                        .count()
-                        < AI_DEFENDERS_PER_PROVINCE
-                })
-                .filter_map(|p| map.camp_of(p).map(|c| (dist_mpx(pos, c), p)))
-                .min()
-                .map(|(_, p)| p);
-            if let Some(p) = defend {
-                let rebels = self
-                    .armies
-                    .in_province(p)
-                    .any(|b| b.owner.is_none() && b.rebel.is_some_and(|r| r.against == k));
-                next = if rebels {
-                    Mission::Rebels(p)
-                } else {
-                    Mission::Defend(p)
-                };
-            }
-        }
-        if matches!(next, Mission::Recruit | Mission::Recall)
-            && squads >= d.min_invade_army_squads
-            && let Some((enemy, target)) = self.ai_invasion_target(t, d, k, id, rng)
-        {
-            next = Mission::Invade { enemy, target };
-        }
-        self.ai.set_mission(k, id, next);
-    }
-
-    /// Чем можно перебить нынешний приказ армии (`x:704a30`): 0 — любым вариантом, 1 (поход в провинцию) —
-    /// лагерем и дальше, 2 (лагерь) — замком, грабежом, боем, 3 (грабёж, осада) — боем, 4 (атака армии) —
-    /// только подкреплением. Лагерь через [`AI_CAMP_MS`] — снова 0. Штурм в exe — 0 (там выбор по хешу
-    /// армии и приказа не меняется сам собой), у нас — 3.
-    fn ai_order_level(a: &Army, now: u64) -> u8 {
-        match a.state {
-            ArmyState::Camping { since_ms } | ArmyState::Fortified { since_ms } => {
-                if now < since_ms + AI_CAMP_MS { 2 } else { 0 }
-            }
-            _ if a.is_marching() => match a.target {
-                Some(Target::Zone(..) | Target::Siege(_) | Target::Town(_)) => 3,
-                Some(Target::Army(_)) => 4,
-                Some(Target::Camp(_)) => 2,
-                _ => 1,
-            },
+    /// Чем можно перебить нынешний приказ армии (`x:704a30`): 0 — любым вариантом, 1 (поход) — лагерем и дальше,
+    /// 2 (лагерь, поход за войсками или едой) — замком, грабежом, боем, 3 (грабёж, осада) — боем, 4 (атака армии) —
+    /// только подкреплением, 5 (на подмогу) — ничем. Штурм — 0: по дороге к замку маршал каждый ход решает заново.
+    pub(super) fn ai_order_level(&self, a: &Army) -> u8 {
+        match self.order_code(a) {
+            _ if a.camp_since().is_some() => 2,
+            1 | 0x36 => 1,
+            0x39 | 0x3a | 0x4d => 2,
+            0x21 | 0x2e => 3,
+            2 => 4,
+            0x2f | 0x34 => 5,
             _ => 0,
         }
     }
@@ -441,7 +214,6 @@ impl SimWorld {
         d: &AiDifficulty,
         k: usize,
         id: ArmyId,
-        now: u64,
         rng: &mut SimRng,
     ) -> Vec<(i64, MarshalAct)> {
         let mut opts: Vec<(i64, MarshalAct)> = Vec::new();
@@ -462,16 +234,179 @@ impl SimWorld {
         let low = food_pct < thr;
         let mission = self.ai.mission(k, id).unwrap_or(Mission::Recruit);
         let squads = a.squads.len();
-        let level = Self::ai_order_level(a, now);
-        let invading = matches!(mission, Mission::Invade { .. });
-        let abroad = ashore && self.hostile_province(Some(k), None, here);
+        let level = self.ai_order_level(a);
+        let owner = self.province(here).and_then(|p| p.owner);
+        // армия вторжения на земле того врага, на которого послана
+        let in_target = ashore
+            && matches!(mission, Mission::Invade { enemy, .. } if owner == Some(enemy) && self.at_war(k, enemy));
+        let defending = matches!(mission, Mission::Defend(_) | Mission::Rebels(_));
+        let at_target =
+            ashore && matches!(mission, Mission::Defend(p) | Mission::Rebels(p) if p == here);
+        if level == 0 {
+            // поход (`x:706e80`): за войсками — в город другой своей провинции, во вторжение, на оборону
+            if mission == Mission::Recruit || mission == Mission::Recall {
+                if let Some(p) = self.ai_recruit_march(t, k, id, rng) {
+                    let w = match self.ai_recruit_value(t, k, id, here) {
+                        0 => d.enter_realm_weight_no_rec,
+                        v => d.enter_realm_weight_recruit * self.ai_recruit_value(t, k, id, p) / v,
+                    };
+                    opts.push((w, MarshalAct::Drill(p)));
+                }
+            } else {
+                let to = match mission {
+                    Mission::Invade { enemy, .. } => (self.ai_invade_target(t, k, id, enemy))
+                        // в море и плыть некуда — домой
+                        .or_else(|| self.ai_nearest_own(k, a.pos, None).filter(|_| !ashore)),
+                    Mission::Defend(p) | Mission::Rebels(p) => {
+                        Some(p).filter(|&p| p != here || !ashore)
+                    }
+                    _ => None,
+                };
+                if let Some(p) = to {
+                    opts.push((d.enter_realm_weight, MarshalAct::GoTo(p)));
+                }
+            }
+            let town = own_here && (!defending || at_target) && !self.town_fought(here);
+            // за едой — в город своей провинции
+            if low && town {
+                let w = d.buy_food_weight + (1 - d.buy_food_weight) * food_pct / thr;
+                opts.push((w, MarshalAct::GoTo(here)));
+            }
+            // набор здесь (`x:566490`): армия с миссией «набор» набирает и полная — меняет крестьян на солдат; прочие —
+            // пока есть место или отряд меньше половины. `recruit_weight_deployed` в exe мёртвый: бит 0x10 поля `+0xe2`,
+            // при котором его берут, никто не ставит
+            let drill = matches!(mission, Mission::Recruit | Mission::Recall);
+            let weak = (a.squads.iter()).any(|s| s.men * 2 < t.army.def(s.unit).size);
+            if town && (drill || squads < ARMY_SQUADS || weak) {
+                let w = if drill {
+                    d.recruit_weight
+                } else {
+                    d.recruit_weight_per_slot * ARMY_SQUADS.saturating_sub(squads).max(1) as i64
+                };
+                opts.push((w, MarshalAct::Recruit));
+            }
+            if ashore
+                && (drill || squads < ARMY_SQUADS)
+                && let Some(c) = self.ai_merc_camp(t, k, a)
+            {
+                let free = ARMY_SQUADS.saturating_sub(squads).max(1) as i64;
+                let w = if drill {
+                    d.recruit_weight
+                } else {
+                    d.recruit_weight_per_slot * free
+                };
+                opts.push((w, MarshalAct::Hire(c)));
+            }
+        }
+
+        // лагерь и укрепиться: не голодной армии хотя бы из одного отряда сверх гвардии — и из города: встаёт под
+        // стенами (`x:706320`). Лагерем не встают, пока держится прошлый отдых ([`CampRest`]), — разве что через раз на
+        // земле врага; армия обороны лагерем не встаёт вовсе, а укрепляется только на месте
+        if level <= 1 && ashore && !low && squads > 0 {
+            if !defending && (a.camp_rest.is_none() || in_target && rng.chance_pct(50)) {
+                opts.push((d.camp_weight, MarshalAct::Camp));
+            }
+            if a.bonus.can_fortify && (!defending || at_target) {
+                opts.push((d.fortify_weight, MarshalAct::Fortify));
+            }
+        }
+
+        // замок провинции, где стоим; со стенами — осада, без — штурм
+        if level <= 2 && in_target {
+            let def = self.ai_castle_defence(t, here);
+            let mut w = if def == 0 {
+                d.empty_castle_weight
+            } else {
+                Self::ai_strength(t, &a.squads) * d.attack_castle_weight / def
+            };
+            if def > 0 && owner.is_some_and(|e| self.realm_attraction(k, e, here) < 2) {
+                w = 0;
+            }
+            if owner.is_some()
+                && owner == self.player
+                && self.kingdoms[owner.unwrap()].provinces.len() == 1
+                && rng.chance_pct(d.conquer_last_realm)
+            {
+                w = 0;
+            }
+            opts.push((
+                w,
+                if self.has_walls(t, here) {
+                    MarshalAct::Siege(here)
+                } else {
+                    MarshalAct::Assault(here)
+                },
+            ));
+        }
+
+        // грабёж одной целой зоны врага здесь (в exe — ближайшей, `x:705520`; у нас зоны без своих точек:
+        // голодным — ферма, иначе первая)
+        if level <= 2
+            && in_target
+            && let Some(p) = self.province(here)
+        {
+            let near = p
+                .zones
+                .iter()
+                .enumerate()
+                .filter(|(zi, z)| {
+                    !z.is_ruined()
+                        && !self
+                            .armies
+                            .battles
+                            .values()
+                            .any(|b| b.province == here && b.zone == Some(*zi as u16))
+                })
+                .map(|(zi, z)| (!(low && z.kind == ZoneKind::Farm), zi, z.kind))
+                .min_by_key(|&(other, zi, _)| (other, zi));
+            if let Some((_, zi, kind)) = near {
+                let w = if low && kind == ZoneKind::Farm {
+                    d.plunder_weight_hungry
+                } else {
+                    d.plunder_weight
+                };
+                opts.push((w, MarshalAct::Plunder(here, zi as u16)));
+            }
+        }
+
+        // враги рядом (`x:7083c0`: 300 px; армия обороны — по всей своей провинции)
+        for b in self.armies.armies.values() {
+            if level > 3 || b.id == id || b.at_sea == ashore || b.in_battle().is_some() || b.in_town
+            {
+                continue;
+            }
+            // бегущего игрока не догнать, от кого недавно ушли — не ищем боя (`x:705140`, Q32)
+            if b.is_fleeing() && b.owner == self.player || self.fled_from(id, b.id) {
+                continue;
+            }
+            let close = dist_mpx(b.pos, a.pos) <= AI_FIGHT_RADIUS * MPX;
+            if !(close || at_target && b.province == here) || !self.hostile(a, b) {
+                continue;
+            }
+            let bp = army_power(t, b).max(1);
+            let ratio = power * 100 / bp;
+            // армия набора лезет в бой только при полуторном перевесе
+            if matches!(mission, Mission::Recruit | Mission::Recall) && ratio < 150 {
+                continue;
+            }
+            let base = if b.owner.is_none() {
+                d.fight_rebel_weight
+            } else {
+                d.fight_enemy_weight
+            };
+            opts.push((
+                AiDifficulty::fight_weight(base, ratio),
+                MarshalAct::Fight(b.id),
+            ));
+        }
         // подкрепление боёв в этой провинции
         let r = d.reinforce_radius * MPX;
         for b in self.armies.battles.values() {
             if b.province != here
                 || self.combat.sealed.contains(&b.id)
                 || (b.kind == BattleKind::Sea) == ashore
-                || dist_mpx(b.pos, a.pos) > r
+                || level > 4
+                || !at_target && dist_mpx(b.pos, a.pos) > r
             {
                 continue;
             }
@@ -534,185 +469,6 @@ impl SimWorld {
             }
             opts.push((w, MarshalAct::Reinforce(b.id, side)));
         }
-
-        // грабёж одной целой зоны врага здесь (в exe — ближайшей, `x:705520`; у нас зоны без своих точек:
-        // голодным — ферма, иначе первая)
-        if level <= 2
-            && abroad
-            && (invading || low)
-            && let Some(p) = self.province(here)
-        {
-            let near = p
-                .zones
-                .iter()
-                .enumerate()
-                .filter(|(zi, z)| {
-                    !z.is_ruined()
-                        && !self
-                            .armies
-                            .battles
-                            .values()
-                            .any(|b| b.province == here && b.zone == Some(*zi as u16))
-                })
-                .map(|(zi, z)| (!(low && z.kind == ZoneKind::Farm), zi, z.kind))
-                .min_by_key(|&(other, zi, _)| (other, zi));
-            if let Some((_, zi, kind)) = near {
-                let w = if low && kind == ZoneKind::Farm {
-                    d.plunder_weight_hungry
-                } else {
-                    d.plunder_weight
-                };
-                opts.push((w, MarshalAct::Plunder(here, zi as u16)));
-            }
-        }
-
-        // враги рядом (`x:7083c0`: 300 px; армия обороны — по всей своей провинции)
-        let guards =
-            ashore && matches!(mission, Mission::Defend(p) | Mission::Rebels(p) if p == here);
-        let mut strongest = 0;
-        for b in self.armies.armies.values() {
-            if level > 3 || b.id == id || b.at_sea == ashore || b.in_battle().is_some() || b.in_town
-            {
-                continue;
-            }
-            // бегущего игрока не догнать, от кого недавно ушли — не ищем боя (`x:705140`, Q32)
-            if b.is_fleeing() && b.owner == self.player || self.fled_from(id, b.id) {
-                continue;
-            }
-            let close = dist_mpx(b.pos, a.pos) <= AI_FIGHT_RADIUS * MPX;
-            if !(close || guards && b.province == here) || !self.hostile(a, b) {
-                continue;
-            }
-            let bp = army_power(t, b).max(1);
-            strongest = strongest.max(bp);
-            let ratio = power * 100 / bp;
-            // армия набора лезет в бой только при полуторном перевесе
-            if matches!(mission, Mission::Recruit | Mission::Recall) && ratio < 150 {
-                continue;
-            }
-            let base = if b.owner.is_none() {
-                d.fight_rebel_weight
-            } else {
-                d.fight_enemy_weight
-            };
-            opts.push((
-                AiDifficulty::fight_weight(base, ratio),
-                MarshalAct::Fight(b.id),
-            ));
-        }
-        // уклониться от сильного (не вторжению)
-        if strongest > 0
-            && power * 100 / strongest <= 50
-            && !invading
-            && let Some(home) = self.ai_nearest_own(k, a.pos, Some(here))
-        {
-            opts.push((d.avoid_enemy_weight, MarshalAct::Retreat(home)));
-        }
-
-        // замок провинции, где стоим; со стенами — осада, без — штурм
-        if level <= 2 && abroad && invading {
-            let def = self.ai_castle_defence(t, here);
-            let mut w = if def == 0 {
-                d.empty_castle_weight
-            } else {
-                Self::ai_strength(t, &a.squads) * d.attack_castle_weight / def
-            };
-            let owner = self.province(here).and_then(|x| x.owner);
-            if def > 0 && owner.is_some_and(|e| self.realm_attraction(k, e, here) < 2) {
-                w = 0;
-            }
-            if owner.is_some()
-                && owner == self.player
-                && self.kingdoms[owner.unwrap()].provinces.len() == 1
-                && rng.chance_pct(d.conquer_last_realm)
-            {
-                w = 0;
-            }
-            opts.push((
-                w,
-                if self.has_walls(t, here) {
-                    MarshalAct::Siege(here)
-                } else {
-                    MarshalAct::Assault(here)
-                },
-            ));
-        }
-
-        // лагерь и укрепиться: не голодной армии хотя бы из одного отряда сверх гвардии; на ходу — только на земле врага
-        // и через раз
-        if level <= 1
-            && ashore
-            && !low
-            && !a.in_town
-            && squads > 0
-            && (a.camp_rest.is_none() || (invading && abroad && rng.chance_pct(50)))
-        {
-            opts.push((d.camp_weight, MarshalAct::Camp));
-            if a.bonus.can_fortify {
-                opts.push((d.fortify_weight, MarshalAct::Fortify));
-            }
-        }
-        if level > 0 {
-            return opts;
-        }
-
-        // набор — и в мире, и на войне (`x:708a90`): условия «воюем» там нет (Q38)
-        let can_here =
-            own_here && !a.is_marching() && !self.ai_army_opts(t, d, k, id, here).is_empty();
-        // армия с миссией «набор» набирает и полная — меняет крестьян на солдат; прочие — пока есть место или отряд
-        // меньше половины (`x:566490`)
-        let drill = matches!(mission, Mission::Recruit | Mission::Recall);
-        let weak = (a.squads.iter()).any(|s| s.men * 2 < t.army.def(s.unit).size);
-        if drill || squads < ARMY_SQUADS || weak {
-            let w = if drill {
-                d.recruit_weight
-            } else {
-                d.recruit_weight_per_slot * ARMY_SQUADS.saturating_sub(squads).max(1) as i64
-            };
-            if can_here {
-                // уже в городе с другой миссией — добирает почти наверняка
-                let w = if a.in_town && !drill {
-                    d.recruit_weight_deployed
-                } else {
-                    w
-                };
-                opts.push((w, MarshalAct::Recruit));
-            } else if (own_here || !invading)
-                && let Some(p) = self.ai_recruit_site(t, d, k, id)
-            {
-                opts.push((w, MarshalAct::GoTo(p)));
-            }
-        }
-
-        // за едой — к своему замку (обоз пополняется со склада)
-        if low
-            && !own_here
-            && let Some(home) = self.ai_nearest_own(k, a.pos, None)
-        {
-            let w = d.buy_food_weight * (thr - food_pct).max(0) / thr;
-            opts.push((w.max(1), MarshalAct::GoTo(home)));
-        }
-
-        // миссия: оборона, бунтовщики, домой
-        match mission {
-            Mission::Defend(p) | Mission::Rebels(p) if p != here || !ashore => {
-                opts.push((d.primary_target_weight, MarshalAct::GoTo(p)));
-            }
-            Mission::Recruit | Mission::Recall if !own_here => {
-                if let Some(home) = self.ai_nearest_own(k, a.pos, None) {
-                    let w = if abroad {
-                        d.enter_realm_weight_no_rec
-                    } else {
-                        d.enter_realm_weight_recruit
-                    };
-                    opts.push((w, MarshalAct::GoTo(home)));
-                }
-            }
-            Mission::Invade { target, .. } if target != here || !ashore => {
-                opts.push((d.enter_realm_weight, MarshalAct::GoTo(target)));
-            }
-            _ => {}
-        }
         opts
     }
 
@@ -725,10 +481,23 @@ impl SimWorld {
                 .any(|x| self.armies.get(*x).is_some_and(|x| x.owner == Some(k)))
     }
 
+    /// Армия идёт в город за войсками (приказ 0x39).
+    fn ai_recruiting(&self, a: &Army) -> bool {
+        (a.owner.and_then(|k| self.ai.kingdoms.get(k)))
+            .is_some_and(|x| x.recruiting.contains(&a.id))
+    }
+
     /// Код нынешнего приказа (`+0xcc`, ставит `x:5699c0`, разбирает `x:56af00`): 1 — поход, 2 — на армию,
-    /// 0x1c — в город, 0x21 — грабёж, 0x2e — осада, 0x2f — на подмогу, 0x33 — штурм, 0x34 — на выручку
-    /// осаждённым, 0x36 — посадка; стоит или в лагере — 0.
+    /// 0x1b — лагерь, 0x30 — укреплённый, 0x39 — в город за войсками, 0x3a — в город за едой, 0x21 — грабёж, 0x2e — осада, 0x2f — на подмогу, 0x33 — штурм, 0x34 — на выручку
+    /// осаждённым, 0x36 — посадка; стоит или отстояла в лагере своё — 0.
     pub(crate) fn order_code(&self, a: &Army) -> u32 {
+        if let Some(since) = a.camp_since() {
+            return match a.state {
+                _ if self.armies.time_ms >= since + AI_CAMP_MS => 0,
+                ArmyState::Camping { .. } => 0x1b,
+                _ => 0x30,
+            };
+        }
         if !a.is_marching() {
             return 0;
         }
@@ -742,7 +511,13 @@ impl SimWorld {
             };
         }
         match a.target {
-            Some(Target::Province(p)) if self.province(p).and_then(|x| x.owner) == a.owner => 0x1c,
+            Some(Target::Province(_)) if self.ai_recruiting(a) => 0x39,
+            Some(Target::Province(p))
+                if p == a.province && self.province(p).and_then(|x| x.owner) == a.owner =>
+            {
+                0x3a
+            }
+            Some(Target::Camp(_)) => 0x4d,
             Some(Target::Army(_)) => 2,
             Some(Target::Zone(..)) => 0x21,
             Some(Target::Siege(_)) => 0x2e,
@@ -760,11 +535,10 @@ impl SimWorld {
         d: &AiDifficulty,
         k: usize,
         id: ArmyId,
-        now: u64,
         rng: &mut SimRng,
     ) -> Option<MarshalAct> {
         let opts: Vec<(u64, MarshalAct)> = self
-            .ai_marshal_options(t, d, k, id, now, rng)
+            .ai_marshal_options(t, d, k, id, rng)
             .into_iter()
             .map(|(w, x)| (w.max(0) as u64, x))
             .collect();
@@ -779,8 +553,46 @@ impl SimWorld {
             .map(|x| x.1)
     }
 
-    /// Что армия может взять в городе `p` (`x:707b10`): отряды гарнизона (не стражу) и наём по карману — казна с
-    /// доходом за 6 тактов (`x:7037e0`). Машины — если отрядов больше `min_squads_for_siege_equipment`. Крестьяне —
+    /// Лагерь наёмников для маршала (`x:7060b0`): ближайший в провинции, где хоть один отряд дешевле казны.
+    fn ai_merc_camp(&self, t: &SimTables, k: usize, a: &Army) -> Option<CampId> {
+        let gold = self.kingdoms[k].treasury.gold;
+        (self.armies.camps.iter())
+            .filter(|c| c.province == a.province)
+            .filter(|c| c.squads.iter().any(|s| self.merc_price(t, s) < gold))
+            .min_by_key(|c| (dist_mpx(c.pos, a.pos), c.id))
+            .map(|c| c.id)
+    }
+
+    /// Отряды лагеря наёмников, что подходят армии и дешевле казны (`x:707b10`); `garrison` — место в лагере.
+    fn ai_merc_opts(
+        &self,
+        t: &SimTables,
+        k: usize,
+        id: ArmyId,
+        camp: CampId,
+    ) -> Vec<(u64, ArmyPick)> {
+        let (Some(a), Some(c)) = (self.armies.get(id), self.armies.camp(camp)) else {
+            return Vec::new();
+        };
+        let gold = self.kingdoms[k].treasury.gold;
+        let mut opts: Vec<ArmyPick> = Vec::new();
+        for (i, s) in c.squads.iter().enumerate() {
+            if self.merc_price(t, s) < gold
+                && let Some(instead) = Self::ai_squad_slot(t, &a.squads, ARMY_SQUADS, s.unit)
+                && opts.iter().all(|o| o.unit != s.unit)
+            {
+                opts.push(ArmyPick {
+                    unit: s.unit,
+                    garrison: Some(i),
+                    instead,
+                });
+            }
+        }
+        self.ai_weigh_picks(t, k, a, opts)
+    }
+
+    /// Что армия может взять в городе `p` (`x:707b10`): отряды гарнизона (не стражу) и наём — что по средствам прямо
+    /// сейчас (`x:586f50`) и по карману — казна с доходом за 6 тактов (`x:7037e0`). Машины — если отрядов больше `min_squads_for_siege_equipment`. Крестьяне —
     /// лишь когда больше некого. Вес — бойцы × больший CTK × (звёзды маршала по роду войск + 1), × 3/2 — такого ещё нет.
     fn ai_army_opts(
         &self,
@@ -811,9 +623,7 @@ impl SimWorld {
         }
         for o in self.recruit_options(t, k, p, RecruitInto::Army(id)) {
             let siege = at.def(o.unit).siege;
-            let free = (o.blocks.iter()).all(|b| {
-                matches!(b, RecruitBlock::NoGold) || !siege && matches!(b, RecruitBlock::Full)
-            });
+            let free = (o.blocks.iter()).all(|b| !siege && matches!(b, RecruitBlock::Full));
             if !free || o.gold > purse || siege && !engines || opts.iter().any(|x| x.unit == o.unit)
             {
                 continue;
@@ -831,6 +641,18 @@ impl SimWorld {
                 });
             }
         }
+        self.ai_weigh_picks(t, k, a, opts)
+    }
+
+    fn ai_weigh_picks(
+        &self,
+        t: &SimTables,
+        k: usize,
+        a: &Army,
+        mut opts: Vec<ArmyPick>,
+    ) -> Vec<(u64, ArmyPick)> {
+        let at = &t.army;
+        let kd = &self.kingdoms[k];
         let militia = at.unit("militia");
         if (opts.iter()).any(|o| Some(o.unit) != militia && !at.def(o.unit).siege) {
             opts.retain(|o| Some(o.unit) != militia);
@@ -883,25 +705,82 @@ impl SimWorld {
         moved || self.recruit(t, k, p, o.unit, RecruitInto::Army(id)).is_ok()
     }
 
-    /// Ближайшая (до 4 по прямой) своя провинция, где армия могла бы набрать отряд.
-    fn ai_recruit_site(
-        &self,
+    /// Армия пришла за войсками. В город (приказ 0x39, `x:56af00`) — набирает сразу по приходу, а ход её впереди; у
+    /// лагеря наёмников (состояние 0x11, `x:708a90`) — нанимает на своём ходу, и он на этом кончен.
+    fn ai_drill(
+        &mut self,
         t: &SimTables,
         d: &AiDifficulty,
         k: usize,
         id: ArmyId,
-    ) -> Option<ProvinceId> {
-        let a = self.armies.get(id)?;
-        let map = self.army_map();
-        let mut provs: Vec<(i64, ProvinceId)> = self.kingdoms[k]
-            .provinces
-            .iter()
-            .filter_map(|&p| map.camp_of(p).map(|c| (dist_mpx(a.pos, c), p)))
-            .collect();
-        provs.sort_unstable();
-        provs.into_iter().take(4).map(|(_, p)| p).find(|&p| {
-            (a.at_sea || p != a.province) && !self.ai_army_opts(t, d, k, id, p).is_empty()
-        })
+        rng: &mut SimRng,
+    ) -> bool {
+        let Some(a) = self.armies.get(id).filter(|a| self.ai_recruiting(a)) else {
+            return false;
+        };
+        if a.is_marching() || self.ai_trip(k, id).is_some() {
+            return false;
+        }
+        let (there, here, at) = (a.in_town, a.province, a.pos);
+        self.ai.kingdoms[k].recruiting.retain(|&x| x != id);
+        if there {
+            self.ai_fill(t, d, k, id, rng);
+            return false;
+        }
+        let camp = (self.armies.camps.iter())
+            .filter(|c| c.province == here && dist_mpx(c.pos, at) <= t.army.c.plunder_radius * MPX)
+            .min_by_key(|c| (dist_mpx(c.pos, at), c.id))
+            .map(|c| c.id);
+        if let Some(c) = camp {
+            self.ai_hire_mercs(t, k, id, c, rng);
+        }
+        camp.is_some()
+    }
+
+    /// Наём в лагере наёмников (`x:7088b0`): до [`AI_RECRUITS_PER_ORDER`] отрядов; вытесненный расходится.
+    fn ai_hire_mercs(
+        &mut self,
+        t: &SimTables,
+        k: usize,
+        id: ArmyId,
+        camp: CampId,
+        rng: &mut SimRng,
+    ) {
+        for _ in 0..AI_RECRUITS_PER_ORDER {
+            let opts = self.ai_merc_opts(t, k, id, camp);
+            let Some(o) = pick(rng, &opts) else { break };
+            if let Some(i) = o.instead {
+                self.armies.armies.get_mut(&id).unwrap().squads.remove(i);
+            }
+            if self
+                .hire_mercenary(t, id, camp, o.garrison.unwrap())
+                .is_err()
+            {
+                break;
+            }
+            self.ai.stats.recruits += 1;
+        }
+    }
+
+    /// Набор на месте (`x:7088b0`): сперва пополнить отряды, где меньше 3/4 состава, потом — до
+    /// [`AI_RECRUITS_PER_ORDER`] отрядов.
+    fn ai_fill(&mut self, t: &SimTables, d: &AiDifficulty, k: usize, id: ArmyId, rng: &mut SimRng) {
+        let Some(a) = self.armies.get(id) else { return };
+        let here = a.province;
+        for i in 0..a.squads.len() {
+            let s = &self.armies.get(id).unwrap().squads[i];
+            if s.men < t.army.def(s.unit).size * 3 / 4 {
+                let _ = self.refill(t, k, here, SquadRef::Army(id, i));
+            }
+        }
+        for _ in 0..AI_RECRUITS_PER_ORDER {
+            let opts = self.ai_army_opts(t, d, k, id, here);
+            let Some(o) = pick(rng, &opts) else { break };
+            if !self.ai_take(t, k, id, here, o) {
+                break;
+            }
+            self.ai.stats.recruits += 1;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -917,8 +796,16 @@ impl SimWorld {
     ) {
         let trip = self.ai_trip(k, id);
         // всё, кроме дороги, поездку прерывает
-        if !matches!(act, MarshalAct::Retreat(_) | MarshalAct::GoTo(_)) {
+        if !matches!(act, MarshalAct::Drill(_) | MarshalAct::GoTo(_)) {
             self.ai_set_trip(k, id, None);
+        }
+        let recruiting = &mut self.ai.kingdoms[k].recruiting;
+        recruiting.retain(|&x| x != id);
+        if matches!(
+            act,
+            MarshalAct::Drill(_) | MarshalAct::Recruit | MarshalAct::Hire(_)
+        ) {
+            recruiting.push(id);
         }
         let Some(a) = self.armies.get(id) else { return };
         let target = a.target;
@@ -964,7 +851,7 @@ impl SimWorld {
                 self.ai.note(now, k, format!("осада {}", self.ai_pkey(p)));
                 self.order_army(t, id, Order::Siege, Some(Target::Siege(p)))
             }
-            MarshalAct::Retreat(p) | MarshalAct::GoTo(p) => {
+            MarshalAct::Drill(p) | MarshalAct::GoTo(p) => {
                 if same(Target::Province(p))
                     || marching && trip == Some(p)
                     || (!marching && ashore && a.province == p && (a.in_town || !own(p)))
@@ -974,6 +861,10 @@ impl SimWorld {
                 let a = self.armies.get(id).unwrap();
                 if a.food() * 100 / t.army.c.max_food.max(1) < d.army_low_food_treshold {
                     self.ai.stats.food_trips += 1;
+                }
+                if let Some(Mission::Invade { enemy, .. }) = self.ai.mission(k, id) {
+                    let m = Mission::Invade { enemy, target: p };
+                    self.ai.set_mission(k, id, m);
                 }
                 self.ai_go(t, k, id, p)
             }
@@ -986,22 +877,15 @@ impl SimWorld {
                     }
                     return;
                 }
-                // `x:7088b0`: сперва пополнить отряды, где меньше 3/4 состава, потом — до 8 отрядов
-                for i in 0..a.squads.len() {
-                    let s = &self.armies.get(id).unwrap().squads[i];
-                    if s.men < t.army.def(s.unit).size * 3 / 4 {
-                        let _ = self.refill(t, k, here, SquadRef::Army(id, i));
-                    }
-                }
-                for _ in 0..AI_RECRUITS_PER_ORDER {
-                    let opts = self.ai_army_opts(t, d, k, id, here);
-                    let Some(o) = pick(rng, &opts) else { break };
-                    if !self.ai_take(t, k, id, here, o) {
-                        break;
-                    }
-                    self.ai.stats.recruits += 1;
-                }
+                self.ai.kingdoms[k].recruiting.retain(|&x| x != id);
+                self.ai_fill(t, d, k, id, rng);
                 Ok(())
+            }
+            MarshalAct::Hire(c) => {
+                if same(Target::Camp(c)) {
+                    return;
+                }
+                self.order_army(t, id, Order::March, Some(Target::Camp(c)))
             }
             MarshalAct::Camp => self.camp_army(id, false),
             MarshalAct::Fortify => self.camp_army(id, true),

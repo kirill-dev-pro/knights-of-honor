@@ -237,7 +237,7 @@ fn aboard_ai_neither_camps_nor_recruits() {
         },
     );
     w.order_army(t(), a, Order::BoardShip, None).unwrap();
-    let opts = w.ai_marshal_options(t(), &d, k, a, 0, &mut rng);
+    let opts = w.ai_marshal_options(t(), &d, k, a, &mut rng);
     assert!(!opts.is_empty());
     for (_, act) in &opts {
         assert!(matches!(act, MarshalAct::GoTo(_)), "{act:?}");
@@ -252,9 +252,9 @@ fn ship_order_goes_round_italy() {
     let k = w.player.unwrap();
     let a = w.armies.of_kingdom(k).next().map(|a| a.id);
     let a = a.unwrap_or_else(|| {
-        let king = w.kingdoms[k].court.king().unwrap();
+        let marshal = w.kingdoms[k].court.first_marshal().unwrap();
         let cap = w.kingdoms[k].capital.unwrap();
-        w.create_army(t(), &super::ai_tests::kt(), k, king, cap)
+        w.create_army(t(), &super::ai_tests::kt(), k, marshal, cap)
             .unwrap()
     });
     let map = w.army_map().clone();

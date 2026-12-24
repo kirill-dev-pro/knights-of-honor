@@ -129,15 +129,15 @@ impl SimWorld {
                     grown: true,
                 }
             };
-            if let Some(kid) = self.kingdoms[ki].court.king() {
+            if self.kingdoms[ki].court.king_knight_mut().is_some() {
                 // у державы без `kings/*.txt` двор Q9 зовёт короля заглушкой «Otto» — имя из региона столицы
-                if data.as_ref().and_then(|d| d.king.as_ref()).is_none() {
-                    let name = self.new_face(kt, ki, Sex::Male, &mut rng).0;
-                    self.kingdoms[ki].court.get_mut(kid).unwrap().name = name;
+                let stub = data.as_ref().and_then(|d| d.king.as_ref()).is_none();
+                let name = stub.then(|| self.new_face(kt, ki, Sex::Male, &mut rng).0);
+                let kn = self.kingdoms[ki].court.king_knight_mut().unwrap();
+                if let Some(name) = name {
+                    kn.name = name;
                 }
-                let kn = self.kingdoms[ki].court.get(kid).unwrap().clone();
                 let m = start_member(&mut fam, &mut rng, Sex::Male, kn.name.clone(), kn.portrait);
-                let kn = self.kingdoms[ki].court.get_mut(kid).unwrap();
                 kn.member = Some(m.id);
                 kn.royal_blood = true;
                 fam.king = Some(m);

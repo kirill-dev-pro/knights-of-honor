@@ -139,11 +139,11 @@ pub(super) fn set_sail(
         let Some(other) = owner.filter(|&o| o != k && d >= 600 * MPX) else {
             continue;
         };
-        let Some(king) = w.kingdoms[other].court.king() else {
+        let Some(marshal) = w.kingdoms[other].court.first_marshal() else {
             continue;
         };
-        let led = w.armies.led_by(other, king).map(|a| a.id);
-        let foe = led.or_else(|| w.create_army(t, kt, other, king, start).ok());
+        let led = w.armies.led_by(other, marshal).map(|a| a.id);
+        let foe = led.or_else(|| w.create_army(t, kt, other, marshal, start).ok());
         if let Some(foe) = foe {
             found = Some((foe, other, start, sea));
             break;

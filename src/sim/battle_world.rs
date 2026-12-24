@@ -551,6 +551,9 @@ impl SimWorld {
                 formation: Formation::default(),
                 shock: 0,
                 rout_until: 0,
+                next_shot: 0,
+                pressed_ms: 0,
+                shot: 0,
             };
             if a.guard > 0 {
                 f.fighters
@@ -593,6 +596,9 @@ impl SimWorld {
                             formation: Formation::default(),
                             shock: 0,
                             rout_until: 0,
+                            next_shot: 0,
+                            pressed_ms: 0,
+                            shot: 0,
                         });
                     }
                 }
@@ -622,6 +628,9 @@ impl SimWorld {
                         formation: Formation::default(),
                         shock: 0,
                         rout_until: 0,
+                        next_shot: 0,
+                        pressed_ms: 0,
+                        shot: 0,
                     });
                 }
             }
@@ -656,6 +665,9 @@ impl SimWorld {
                         formation: Formation::default(),
                         shock: 0,
                         rout_until: 0,
+                        next_shot: 0,
+                        pressed_ms: 0,
+                        shot: 0,
                     });
                 }
             }
@@ -984,10 +996,14 @@ impl SimWorld {
             let (side, unit, army) = (x.side, x.unit, x.src.army());
             let ev = |k: MoraleKind| bt.ev(k);
             // бегство кончилось (минута прошла или отряд достали врукопашную). Мораль сверяют раз в секунду, удары —
-            // дважды (`x:56b6d0`, `x:57f610`): половина настигнутых успевает ответить до новой сверки
+            // дважды (`x:56b6d0`, `x:57f610`): половина настигнутых успевает ответить до новой сверки. У
+            // `map_rules` оба удара секунды идут подряд, и отвечает настигнутый первым
             let again = x.routed();
             if again && x.rout_until <= now {
-                if m > bt.levels.surrender && !(f.round as usize + i).is_multiple_of(2) {
+                if !self.combat.rules.map_rules
+                    && m > bt.levels.surrender
+                    && !(f.round as usize + i).is_multiple_of(2)
+                {
                     continue;
                 }
                 x.rout_until = 0;
@@ -1077,6 +1093,9 @@ impl SimWorld {
         let salt = f.round as u64;
         let (fallen, round_ms) = if b.kind == BattleKind::Sea {
             (self.sea_strikes(t, &b, &mut f, salt), SEA_ROUND_MS)
+        } else if self.combat.rules.map_rules {
+            let fallen = self.land_strikes(t, &b, &mut f, salt);
+            (fallen, self.combat.rules.round_ms)
         } else {
             let strikes = self.plan_strikes(t, &b, &f);
             let fallen = self.resolve_strikes(t, &b, &mut f, &strikes, salt);

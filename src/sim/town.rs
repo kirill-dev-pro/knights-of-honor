@@ -11,8 +11,9 @@
 //!   Мгновенная постройка = **30 золота × недостающие молоты**, цена постройки в золоте не входит
 //!   (Q23a/Q23b: казармы 4/200 → 5880, конюшня 4/500 → 14880). Отмена стройки возвращает всё золото,
 //!   молоты теряются; сноса готовой постройки в 1.05 нет (Q23b, вопрос 15).
-//! * Подъём уровня города (Q5b) — **удобство ремейка**: ручного подъёма в 1.05 нет, город растёт сам по
-//!   мере построек (Q23d; правило не найдено — Q23e). В ремейке по `SimConfig::manual_town_upgrade`:
+//! * Уровень города — 1 + ⌊11 × построек / 18⌋, меняется сразу с постройкой и сносом ([`grown_level`], Q23e,
+//!   внедрено Q40); цены `townlevels.in2` не платятся.
+//! * Ручной подъём (Q5b) — **удобство ремейка**, в 1.05 его нет. По `SimConfig::manual_town_upgrade`:
 //!   золото из казны + еда со склада при заказе (цены `townlevels.in2`), новый уровень — через
 //!   `SimConfig::town_upgrade_ticks` тактов ([`TownUpgrade`]), флаг `TOWN_UPGRADE_TIME`.
 //! * Население — запас призывников. Максимум — `PopBase + PopInc × L` = 3 + 3L (L = уровень − 1; Q23d,
@@ -286,7 +287,15 @@ impl Town {
         }
         if !self.built.contains(&b) {
             self.built.push(b);
+            self.regrow(self.built.len() - 1);
         }
+    }
+
+    /// Построек стало больше или меньше — город растёт или падает (`x:65c270`). Разницей, а не заново: в ремейке
+    /// уровни ещё и покупают.
+    fn regrow(&mut self, before: usize) {
+        let level = self.level + grown_level(self.built.len());
+        self.level = (level.saturating_sub(grown_level(before))).clamp(1, MAX_TOWN_LEVEL);
     }
 
     /// Вложить молоты в текущую стройку. Возвращает постройку, если она закончена.
@@ -313,12 +322,18 @@ impl Town {
     pub fn demolish(&mut self, b: BuildingId) -> bool {
         let before = self.built.len();
         self.built.retain(|&x| x != b);
+        self.regrow(before);
         before != self.built.len()
     }
 
     pub fn population(&self) -> i64 {
         self.pop_milli / POP_SCALE
     }
+}
+
+/// Уровень города при `built` постройках: 1 + ⌊11 × N / 18⌋ (`x:65c270`, Q23e: 168 из 168 городов в четырёх дампах).
+pub fn grown_level(built: usize) -> u32 {
+    (1 + 11 * built as u32 / TOWN_SLOTS as u32).min(MAX_TOWN_LEVEL)
 }
 
 pub fn castle_level_of(town_level: u32) -> u32 {

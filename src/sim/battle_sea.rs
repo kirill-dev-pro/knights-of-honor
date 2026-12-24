@@ -104,7 +104,6 @@ impl SimWorld {
         if self.armies.time_ms < f.started_ms + SEA_GRACE_MS {
             return Vec::new();
         }
-        let xp = &t.battle.xp;
         let mut rng = SimRng::stream(
             self.seed,
             Stream::Battle,
@@ -155,10 +154,22 @@ impl SimWorld {
                 }
             }
         }
-        // потери разом; убитых делим между стрелявшими по доле урона
+        Self::settle_damage(t, f, &taken, &shares, &mut rng)
+    }
+
+    /// Потери такта разом: убитых от накопленного урона делим между бившими по доле. Возвращает номера армий, чья
+    /// гвардия перебита.
+    pub(super) fn settle_damage(
+        t: &SimTables,
+        f: &mut Fight,
+        taken: &[u64],
+        shares: &[Vec<(usize, u64)>],
+        rng: &mut SimRng,
+    ) -> Vec<usize> {
+        let xp = &t.battle.xp;
         let mut fallen = Vec::new();
         for at in 0..f.fighters.len() {
-            let dead = killed(taken[at], f.fighters[at].men, &mut rng);
+            let dead = killed(taken[at], f.fighters[at].men, rng);
             if dead == 0 {
                 continue;
             }

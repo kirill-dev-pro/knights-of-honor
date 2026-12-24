@@ -237,6 +237,20 @@ impl Court {
             .map(|(&id, _)| id)
     }
 
+    /// Первый маршал двора: на старте — тот, кого движок даёт каждой державе.
+    pub fn first_marshal(&self) -> Option<KnightId> {
+        (self.knights.iter())
+            .find(|(_, k)| k.profession == Profession::Marshal && k.task == Task::Court)
+            .map(|(&id, _)| id)
+    }
+
+    /// Рыцарь короля, где бы он ни был: при дворе или без места.
+    pub fn king_knight_mut(&mut self) -> Option<&mut Knight> {
+        (self.knights.values_mut())
+            .chain(self.reserve.iter_mut())
+            .find(|k| k.royal_role == Some(RoyalRole::King))
+    }
+
     /// Платных рыцарей профессии (без королевской семьи). Пленённые за границей считаются
     /// (флаг `PRISONER_WAGES`), шпион под личиной при чужом дворе — тоже (он наш рыцарь).
     pub fn paid_count(&self, p: Profession) -> usize {

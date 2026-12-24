@@ -351,6 +351,14 @@ pub struct AiKingdom {
     /// Поездки армий с морем: куда едут ([`SimWorld::ai_trip`], Q32).
     #[serde(default)]
     pub trips: Vec<(ArmyId, ProvinceId)>,
+    /// Армии, что идут в город за войсками (приказ 0x39, Q40): придут — сразу наберут.
+    #[serde(default)]
+    pub recruiting: Vec<ArmyId>,
+    /// Наибольшие силы врагов, которые держава помнит в их провинциях (Q40, [`SimWorld::realm_forces`]).
+    ///
+    /// [`SimWorld::realm_forces`]: super::world::SimWorld::realm_forces
+    #[serde(default)]
+    pub seen: Vec<(ProvinceId, i64)>,
 }
 
 /// Счётчики ходов (отладка, смоук, тесты).
@@ -402,6 +410,9 @@ pub struct AiState {
     pub turns: u64,
     pub stats: AiStats,
     pub log: Vec<AiNote>,
+    /// Планы стройки провинций, по номеру − 1 ([`super::ai_plan`], Q40).
+    #[serde(default)]
+    pub plans: Vec<Vec<super::tables::BuildingId>>,
     #[serde(skip)]
     pub kt: KtRef,
 }
@@ -468,17 +479,17 @@ impl SimWorld {
         self.player != Some(k) && self.alive(k)
     }
 
-    /// Таймеры: первый экономический ход — через такт `economy_tick` и фазу `k / n`; военный — так же.
+    /// Таймеры (`x:5ff2ce`, Q40): первый ход, экономический и военный, — в случайный миг первого же такта, дальше раз в
+    /// такт. Поэтому к концу первых 45 с каждая держава уже потратилась на стройку.
     fn ai_init(&mut self, t: &SimTables, now: u64) {
         let d = self.ai_difficulty(t);
-        let n = self.kingdoms.len().max(1) as u64;
+        let mut rng = SimRng::stream(self.seed, Stream::Ai, 3);
         self.ai
             .kingdoms
             .resize_with(self.kingdoms.len(), Default::default);
-        for (k, a) in self.ai.kingdoms.iter_mut().enumerate() {
-            let k = k as u64;
-            a.next_econ_ms = now + d.economy_tick + d.economy_tick * k / n;
-            a.next_mil_ms = now + d.military_tick + d.military_tick * k / n;
+        for a in &mut self.ai.kingdoms {
+            a.next_econ_ms = now + rng.range(1, d.economy_tick);
+            a.next_mil_ms = now + rng.range(1, d.military_tick);
         }
         self.ai.ready = true;
     }
@@ -507,6 +518,9 @@ impl SimWorld {
             self.ai
                 .kingdoms
                 .resize_with(self.kingdoms.len(), Default::default);
+        }
+        if self.ai.plans.is_empty() && !self.diplomacy.ai_paused {
+            self.ai_make_plans(t);
         }
         // ход на момент `due`: армии сперва дошагивают до него (`ARMY_STEP_MS`)
         let mut guard = 0;

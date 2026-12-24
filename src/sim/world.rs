@@ -317,9 +317,12 @@ impl SimWorld {
             .map(|k| {
                 let faith = Faith::parse(&k.religion).unwrap_or(Faith::Catholic);
                 let mut court = Court::default();
-                // король при дворе — маршал из королевской семьи, без жалованья; остальной стартовый
-                // двор движок генерирует сам, в данных его нет (флаг `START_COURT`)
-                let _ = court.add(Knight {
+                // при дворе с начала один наёмный маршал без навыков, на жалованье; король не служит, пока не позовут
+                // (память игры, Q40)
+                if !k.provinces.is_empty() {
+                    let _ = court.add(Knight::new(Profession::Marshal, 0));
+                }
+                court.reserve.push(Knight {
                     royal: true,
                     royal_role: Some(RoyalRole::King),
                     ..Knight::new(Profession::Marshal, 0)
@@ -1532,9 +1535,8 @@ fn pick_template<'t>(
     (named, pool[rng.weighted(&weights)])
 }
 
-/// Поставить постройку со всеми требованиями (для шаблонов; флаг `TEMPLATE_ADD`). Город поднимается
-/// до наименьшего уровня, на котором постройка доступна (замок c → town 3c − 2; Q23d: «уровень
-/// поднимается до требований поставленных построек», флаг `START_TOWN_LEVEL`).
+/// Поставить постройку со всеми требованиями (для шаблонов; флаг `TEMPLATE_ADD`). Город на время раскладки
+/// поднимается до уровня, на котором постройка доступна (замок c → town 3c − 2).
 fn place_with_reqs(t: &SimTables, town: &mut Town, b: BuildingId, ctx: &BuildCtx, depth: u32) {
     if depth > 8 || town.has_or_upgrade(t, b) {
         return;
@@ -1556,12 +1558,9 @@ fn place_with_reqs(t: &SimTables, town: &mut Town, b: BuildingId, ctx: &BuildCtx
     }
 }
 
-/// Стартовый город (Q23d): уровень и постройки — из шаблона `town templates.ini`, не из `devlevels.ini`
-/// (его код не читает) и не из `realms.ini castle_level`. Кандидат `START_TOWN_LEVEL`, пока Q23e ищет
-/// правило: город начинает с town1, поднимается до требований поставленных построек
-/// ([`place_with_reqs`]), а при n постройках — не ниже 1 + случайное ⌊n/3⌋…⌊n/2⌋. Так выходит таблица
-/// Q23d: `misery` (0 построек) → town1, `small good` (4) → town2–3, `medium` (5, плац требует замок 2)
-/// → town4, Рим и Фракия → town10. Население — бросок `pop_level` по готовому уровню (exe 0x663f84).
+/// Стартовый город (Q23d): постройки — из шаблона `town templates.ini`, не из `devlevels.ini` (его код не читает) и
+/// не из `realms.ini castle_level`; уровень — по их числу ([`super::town::grown_level`]). Население — бросок
+/// `pop_level` по готовому уровню (exe 0x663f84).
 fn start_town(
     t: &SimTables,
     p: &ProvinceInfo,
@@ -1613,12 +1612,10 @@ fn start_town(
     }
 
     let mut rng = SimRng::stream(seed, Stream::TownLevel, p.id as u64);
-    let built = town.built.len() as u64;
-    let grown = 1 + rng.range(built / 3, built / 2) as u32;
-    town.level = town.level.max(grown).min(super::town::MAX_TOWN_LEVEL);
+    town.level = super::town::grown_level(town.built.len());
     let (pop_min, pop_max) = start_pop_range(t, town.level);
     let pop = rng.range(pop_min as u64, pop_max.max(pop_min) as u64) as i64;
-    town.food = town.base_food_storage(t);
+    town.food = 0;
     town.pop_milli = pop * POP_SCALE;
     town
 }

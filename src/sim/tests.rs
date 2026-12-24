@@ -600,7 +600,6 @@ fn england_start_book_structure() {
     w.kingdoms[e].king_economy = 2;
     w.kingdoms[e].treasury.gold = 10_000;
     w.hire(t, e, Profession::Marshal, 0).unwrap();
-    w.hire(t, e, Profession::Marshal, 0).unwrap();
     let b = w.kingdoms[e].balance;
     assert_eq!(b.wages, 30);
     assert_eq!(b.king, 16);

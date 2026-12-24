@@ -731,6 +731,14 @@ impl Army {
         matches!(self.state, ArmyState::Marching) && !self.path.is_empty()
     }
 
+    /// С какого времени в лагере — простом или укреплённом.
+    pub fn camp_since(&self) -> Option<u64> {
+        match self.state {
+            ArmyState::Camping { since_ms } | ArmyState::Fortified { since_ms } => Some(since_ms),
+            _ => None,
+        }
+    }
+
     pub fn is_fleeing(&self) -> bool {
         self.fleeing && self.is_marching()
     }

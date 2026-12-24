@@ -249,8 +249,8 @@ impl SimWorld {
         Ok(id)
     }
 
-    /// Маршалы двора `k` без армии, и король тоже, выводят армии у столицы, а нет её — в первой своей провинции
-    /// (`x:5fb4f0`, Q38): в памяти игры у каждой державы с первых секунд в поле армия короля, у игрока тоже.
+    /// Маршалы двора `k` без армии выводят армии у столицы, а нет её — в первой своей провинции (`x:5fb4f0`, Q38): в
+    /// памяти игры у каждой державы с первых секунд в поле армия её маршала, у игрока тоже.
     pub fn raise_armies(&mut self, t: &SimTables, kt: &KnightTables, k: usize) -> Vec<ArmyId> {
         let kd = &self.kingdoms[k];
         let home = (kd.capital)
@@ -870,7 +870,12 @@ impl SimWorld {
         Ok(price)
     }
 
-    fn add_camp(&mut self, province: ProvinceId, pos: [i64; 2], squads: Vec<Squad>) -> CampId {
+    pub(super) fn add_camp(
+        &mut self,
+        province: ProvinceId,
+        pos: [i64; 2],
+        squads: Vec<Squad>,
+    ) -> CampId {
         self.armies.next_camp += 1;
         let id = self.armies.next_camp;
         let until_ms = self.armies.time_ms + self.armies.rules.merc_lifetime_ms;

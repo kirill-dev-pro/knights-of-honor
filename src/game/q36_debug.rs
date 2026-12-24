@@ -12,7 +12,7 @@ use super::army::{SelectedArmy, err_text, strat_of};
 use super::battle_ui::BattleView;
 use super::court::KnightTablesRes;
 use super::map::MapCam;
-use super::q32_debug::{field, king_army, squads};
+use super::q32_debug::{field, marshal_army, squads};
 use super::sim::{SimTablesRes, SimWorldRes};
 use super::ui::{OpenWindows, WinKind};
 use crate::data::politmap::ProvinceId;
@@ -138,7 +138,7 @@ fn own_army(
     k: usize,
 ) -> Result<ArmyId, String> {
     let home = w.kingdoms[k].capital.ok_or("нет столицы")?;
-    let id = king_army(w, t, kt, k, home).ok_or("король не вывел армию")?;
+    let id = marshal_army(w, t, kt, k, home).ok_or("маршал не вывел армию")?;
     let a = w.armies.armies.get_mut(&id).unwrap();
     if a.in_battle().is_some() || a.at_sea {
         return Err("король занят".into());
@@ -191,7 +191,7 @@ fn besieged(
     let (foe, other) = (w.neighbours(k).into_iter())
         .find_map(|o| {
             let cap = w.kingdoms[o].capital?;
-            Some((king_army(w, t, kt, o, cap)?, o))
+            Some((marshal_army(w, t, kt, o, cap)?, o))
         })
         .ok_or("у соседей нет короля")?;
     for (id, n) in [(own, 9), (foe, 7)] {
