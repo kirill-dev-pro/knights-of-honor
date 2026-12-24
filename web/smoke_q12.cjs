@@ -82,10 +82,11 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await shot('04_change_religion_tip');
   await key('c', 500);
 
-  // 3. благочестие копится: скорость 10 (Numpad *), ~30 с, пауза → пожертвование папе
+  // 3. благочестие копится: скорость 10 (Numpad *), ~40 с (порог 1000; замеры 960–1040 — на 32 с
+  // погранично: раз в три прогона не хватает), пауза → пожертвование папе
   await key('p', 300);
   await key('NumpadMultiply', 300);
-  await page.waitForTimeout(32000);
+  await page.waitForTimeout(40000);
   await key('p', 400);
   await key('c', 1200);
   const n = logs.length;
