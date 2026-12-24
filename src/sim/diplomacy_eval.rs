@@ -15,7 +15,8 @@ use crate::data::politmap::ProvinceId;
 use super::army::{Battle, BattleKind, Side, Squad};
 use super::army_map::{REL_LAND, REL_SEA, REL_SEA_FAR};
 use super::diplomacy::*;
-use super::family::{Sex, Talent};
+use super::family::{MemberId, Sex, Talent};
+use super::rng::{SimRng, Stream};
 use super::tables::{Difficulty, Feature, ReligionState, SimTables};
 use super::world::SimWorld;
 
@@ -439,6 +440,36 @@ impl SimWorld {
         }
     }
 
+    /// Сколько процентов власти взято в провинции (`+0x34` из `RealmConvertGold`): 100 — она наша по праву.
+    pub fn assimilated_pct(&self, p: ProvinceId) -> i64 {
+        let left = self.province(p).map_or(0, |x| x.mood.authority_ms);
+        100 - (left * 100 / super::happiness::AUTHORITY_MS) as i64
+    }
+
+    /// Провинция принадлежит хозяину по праву (`+0x2c`): отдана миром, вернулась или обжита.
+    pub(crate) fn dipl_rightful(&mut self, p: ProvinceId) {
+        let i = p as usize - 1;
+        let owner = self.provinces[i].owner;
+        self.provinces[i].mood.authority_ms = 0;
+        if let Some(h) = self.diplomacy.memory.home.get_mut(i) {
+            *h = owner;
+        }
+    }
+
+    /// Законные хозяева на начало партии — нынешние.
+    pub(crate) fn dipl_homes(&mut self) {
+        if self.diplomacy.memory.home.len() == self.provinces.len() {
+            return;
+        }
+        let mut home = vec![None; self.provinces.len()];
+        for p in &self.provinces {
+            if let Some(h) = home.get_mut(p.id as usize - 1) {
+                *h = p.owner;
+            }
+        }
+        self.diplomacy.memory.home = home;
+    }
+
     /// Армии `a` против армий `b`, % (`x:5a4e70`): полевые — на земле противника вчетверо, у его границ вдвое, —
     /// и слабейший гарнизон на границе; у каждой стороны есть запас 30 000.
     pub(crate) fn army_ratio(&self, v: &View, a: usize, b: usize) -> i64 {
@@ -486,7 +517,8 @@ impl SimWorld {
         (x.min(y + 30), y.min(x + 30))
     }
 
-    /// Доводы державы `a` о державе `b` (`x:5a53a0`). `gift` — прибавка к отношению, будто подарок уже дан.
+    /// Доводы державы `a` о державе `b` (`x:5a53a0`). `gift` — прибавка к отношению с просителем, будто подарок
+    /// уже дан: с `b`, а когда на войну зовёт третий — с ним.
     pub(crate) fn ai_eval(
         &self,
         t: &SimTables,
@@ -647,7 +679,15 @@ impl SimWorld {
         }
 
         // силы
-        let mut rel = (self.relation(a, b) as i64 + gift).min(REL_MAX as i64) / 100;
+        let raise = |k: usize, on: bool| {
+            let v = self.relation(a, k) as i64;
+            if on {
+                (v + gift).min(REL_MAX as i64)
+            } else {
+                v
+            }
+        };
+        let mut rel = raise(b, third.is_none()) / 100;
         if near {
             let soften = provoke && !war;
             let turn = |r: i64| if provoke { 10_000 / r } else { r };
@@ -662,7 +702,7 @@ impl SimWorld {
         // отношение — тем весомее, чем больше прочих доводов на той же чаше
         if let Some(c) = third {
             if !provoke {
-                rel -= self.relation(a, c) as i64 / 4 / 100;
+                rel -= raise(c, true) / 4 / 100;
             }
             if war {
                 rel /= 2;
@@ -720,11 +760,258 @@ impl SimWorld {
                 if min > 5 { x - x * min.min(30) / 30 } else { x }
             }
             Proposal::CallToArms(x) | Proposal::AttackOn(x) => {
-                self.join_value(t, dt, v, from, to, x)
+                self.join_value(t, dt, v, (from, to), x, gift)
             }
-            Proposal::BreakWith(x) => self.join_value(t, dt, v, from, to, x),
-            _ => 0,
+            Proposal::BreakWith(x) => self.join_value(t, dt, v, (from, to), x, gift),
+            Proposal::Gift(Gift::Gold(i)) => self.gift_cost(t, from, i),
+            Proposal::Gift(Gift::Province(p)) => self.land_price(t, to, p),
+            Proposal::Demand(g) => self.demand_value(t, dt, (from, to), g),
+            Proposal::Marriage => match self.wedding_pair(from, to) {
+                Some(w) => self.bride_price((from, to), w, gift),
+                None => 0,
+            },
+            Proposal::Wedding(a, b) => self.bride_price((from, to), (a, b), gift),
+            // прохода войск среди предложений exe нет: меряем как пакт
+            Proposal::Passage => {
+                let e = look();
+                price(e, e.nap_need(), 1000, 500)
+            }
         }
+    }
+
+    /// Чего стоит адресату требование (`x:5a98a0`, 0xb и 0xc): золото — в очках отношения, земля — в её цене.
+    fn demand_value(
+        &self,
+        t: &SimTables,
+        dt: &DiplTables,
+        (from, to): (usize, usize),
+        g: Gift,
+    ) -> i64 {
+        -match g {
+            Gift::Gold(i) => self.gift_weight(t, to, from, dt.gift_rel(i as usize)),
+            Gift::Province(p) => self.land_price(t, to, p),
+        }
+    }
+
+    /// Чего стоит адресату свадьба (`x:5a98a0`, 7): отдать невесту тем убыточнее, чем хуже отношения; женить своего
+    /// принца — 10 000, короля — 15 000.
+    fn bride_price(
+        &self,
+        (from, to): (usize, usize),
+        (ours, theirs): (MemberId, MemberId),
+        gift: i64,
+    ) -> i64 {
+        let member = |k: usize, id: MemberId| {
+            let f = &self.kingdoms[k].court.family;
+            f.king.iter().chain(&f.children).find(|m| m.id == id)
+        };
+        if member(from, ours).is_none_or(|m| m.sex == Sex::Male) {
+            let rel = (self.relation(from, to) as i64 + gift).min(REL_MAX as i64);
+            return (rel + 1000) * 10 - 20_000;
+        }
+        let king = &self.kingdoms[to].court.family.king;
+        if king.as_ref().is_some_and(|k| k.id == theirs) {
+            15_000
+        } else {
+            10_000
+        }
+    }
+
+    /// Пара для свадьбы домов (`x:5a3820`): сперва наш жених и их невеста, потом наша невеста и их жених.
+    pub fn wedding_pair(&self, a: usize, b: usize) -> Option<(MemberId, MemberId)> {
+        let f = &self.kingdoms[a].court.family;
+        let all = || f.king.iter().chain(&f.children);
+        [Sex::Male, Sex::Female].into_iter().find_map(|sex| {
+            all().filter(|m| m.sex == sex).find_map(|m| {
+                let c = self.marriage_candidates(a, m.id);
+                Some((m.id, c.into_iter().find(|&(o, _)| o == b)?.1))
+            })
+        })
+    }
+
+    /// Пара для свадьбы-прибавки: её ищут со стороны того, кто просит. Кто женится у `payer` и кто у `other`.
+    pub fn deal_pair(&self, payer: usize, other: usize) -> Option<(MemberId, MemberId)> {
+        self.wedding_pair(other, payer).map(|(b, a)| (a, b))
+    }
+
+    /// Чего стоит адресату условие мира или прибавка: платит `payer`. Требование (`claim`) — то же со знаком минус,
+    /// а войны и разрывы по требованию исполняет сам адресат.
+    #[allow(clippy::too_many_arguments)]
+    fn item_value(
+        &self,
+        t: &SimTables,
+        dt: &DiplTables,
+        v: &View,
+        (from, to): (usize, usize),
+        main: &Proposal,
+        item: PeaceItem,
+        claim: bool,
+        gift: i64,
+    ) -> i64 {
+        let ask = |p: Proposal| self.offer_value(t, dt, v, (from, to), &p, gift);
+        match item {
+            PeaceItem::Gold(i) if claim => self.demand_value(t, dt, (from, to), Gift::Gold(i)),
+            PeaceItem::Gold(i) => {
+                let rel = self.gift_weight(t, from, to, dt.gift_rel(i as usize));
+                let base = PeaceTerms::White;
+                // золото меряют тем, насколько с ним милее само предложение
+                let main = match main {
+                    Proposal::Peace(_) => Proposal::Peace(base),
+                    p => *p,
+                };
+                self.offer_value(t, dt, v, (from, to), &main, gift + rel) - ask(main)
+            }
+            PeaceItem::Land(p) if claim => -self.land_price(t, to, p),
+            PeaceItem::Land(p) => self.land_price(t, to, p),
+            PeaceItem::Marriage => ask(Proposal::Marriage),
+            PeaceItem::Vassal => {
+                let (small, big) = if claim { (to, from) } else { (from, to) };
+                let x = self.vassal_price(small, big);
+                if claim { -x } else { x }
+            }
+            PeaceItem::BreakWith(x) if claim => ask(Proposal::BreakWith(x)),
+            PeaceItem::Attack(x) if claim => ask(Proposal::AttackOn(x)),
+            PeaceItem::BreakWith(x) | PeaceItem::Attack(x) => {
+                let e = self.ai_eval(t, dt, v, (to, x), Ask::Provoke(from), gift);
+                let d = e.wp - e.join_need();
+                d * if d < 0 { 1000 } else { 500 }
+            }
+            PeaceItem::Trade => ask(Proposal::Trade),
+            PeaceItem::NonAggression => ask(Proposal::NonAggression),
+            PeaceItem::Alliance => ask(Proposal::Alliance),
+        }
+    }
+
+    /// Чего стоит присяга державы `small` (`x:5a98a0`, 0x14): доля земель в exe считается нацело и упирается в
+    /// нижний предел 50.
+    fn vassal_price(&self, small: usize, big: usize) -> i64 {
+        let lands = |k: usize| self.kingdoms[k].provinces.len() as i64;
+        let pct = (lands(big) / lands(small).max(1)).clamp(50, 200);
+        lands(small) * 100_000 / pct + 10_000
+    }
+
+    /// Условия мира по одному: кто платит и что.
+    pub(crate) fn peace_items(terms: PeaceTerms) -> (bool, PeaceDeal) {
+        let one = |i: PeaceItem| PeaceDeal([Some(i), None, None, None]);
+        let gift = |g: Gift| match g {
+            Gift::Gold(i) => one(PeaceItem::Gold(i)),
+            Gift::Province(p) => one(PeaceItem::Land(p)),
+        };
+        match terms {
+            PeaceTerms::White => (false, PeaceDeal::default()),
+            PeaceTerms::Give(g) => (false, gift(g)),
+            PeaceTerms::Demand(g) => (true, gift(g)),
+            PeaceTerms::Marriage => (false, one(PeaceItem::Marriage)),
+            PeaceTerms::BecomeVassal => (false, one(PeaceItem::Vassal)),
+            PeaceTerms::DemandVassal => (true, one(PeaceItem::Vassal)),
+            PeaceTerms::Offer(d) => (false, d),
+            PeaceTerms::Claim(d) => (true, d),
+        }
+    }
+
+    /// Чего стоит предложение целиком — само, условия мира, прибавка (`x:5aaea0`).
+    fn whole_value(
+        &self,
+        t: &SimTables,
+        dt: &DiplTables,
+        v: &View,
+        (from, to): (usize, usize),
+        p: &Proposal,
+        (extra, gift): (Option<PeaceItem>, i64),
+    ) -> i64 {
+        let mut x = self.offer_value(t, dt, v, (from, to), p, gift);
+        if let Proposal::Peace(terms) = *p {
+            let (claim, d) = Self::peace_items(terms);
+            x += (d.items())
+                .map(|i| self.item_value(t, dt, v, (from, to), p, i, claim, gift))
+                .sum::<i64>();
+        }
+        let add = extra.map(|i| self.item_value(t, dt, v, (from, to), p, i, false, gift));
+        x + add.unwrap_or(0)
+    }
+
+    /// Насколько ИИ `to` мягче к игроку в переговорах (`x:5a97f0`): дипломат на троне, лёгкая игра, благодарность.
+    fn talk_bonus(&self, t: &SimTables, dt: &DiplTables, from: usize, to: usize) -> i64 {
+        if self.player != Some(from) {
+            return 0;
+        }
+        let stars = self.king_talent(from, Talent::Diplomacy);
+        let mut v = 0;
+        if stars > 0 {
+            v += self.gift_weight(t, from, to, dt.gift_rel(stars as usize - 1));
+        }
+        if self.config.difficulty == Difficulty::Easy {
+            v += 100;
+        }
+        let m = &self.diplomacy.memory;
+        v += m.bonus.get(&pair(from, to)).copied().unwrap_or(0);
+        v.min(REL_MAX as i64 - self.relation(from, to) as i64)
+    }
+
+    /// Ответ державы `to` на предложение `from` (`x:5ac390`): дары берут не глядя, прочее — если стоит не меньше
+    /// нужного; нужное гуляет на ±2500 от раза к разу. Недостаёт — может попросить прибавки: её не просят за мир и
+    /// за помощь на войне (`conv_layout.in2`).
+    pub fn dipl_answer(&self, t: &SimTables, from: usize, to: usize, p: &Proposal) -> Answer {
+        if matches!(p, Proposal::Gift(_)) {
+            return Answer::Yes;
+        }
+        let dt = DiplTables::from_sim(t);
+        let bonus = self.talk_bonus(t, &dt, from, to);
+        let rel = self.relation(from, to) as i64 + bonus;
+        let gold = matches!(p, Proposal::Demand(Gift::Gold(_)));
+        if gold {
+            let state = self.pair_state(from, to);
+            let near = state == PairState::Cold || self.has_trade(from, to) || self.kin(from, to);
+            if rel < 500 || state == PairState::War || !near {
+                return Answer::No;
+            }
+        }
+        let v = self.ai_view(t);
+        let x = self.whole_value(t, &dt, &v, (from, to), p, (None, bonus));
+        let seed = ((from as u64) << 32 | to as u64) ^ (self.tick_time_ms() << 8);
+        let mut rng = SimRng::stream(self.seed ^ seed, Stream::Diplomacy, 0x5ac3);
+        let need = if gold {
+            -rel
+        } else if self.at_war(from, to) {
+            0
+        } else {
+            -(rel / 100) * 200 + 2500 - rng.below(5000) as i64
+        };
+        if x >= need {
+            return Answer::Yes;
+        }
+        if gold || matches!(p, Proposal::Peace(_) | Proposal::CallToArms(_)) {
+            return Answer::No;
+        }
+        let opts = self.sweeteners(t, &dt, &v, (from, to), p, need - x, bonus);
+        match opts.is_empty() {
+            true => Answer::No,
+            false => Answer::More(opts[rng.below(opts.len() as u64) as usize].1),
+        }
+    }
+
+    /// Чем ИИ `from` подсластит предложение, от которого игрок `to` отмахнулся (`x:5ac7d0`): одной прибавкой, если
+    /// по его расчёту игроку и правда невыгодно. Мира и призыва не подслащивает.
+    pub(crate) fn dipl_sweeten(
+        &self,
+        t: &SimTables,
+        from: usize,
+        to: usize,
+        p: &Proposal,
+    ) -> Option<PeaceItem> {
+        if matches!(p, Proposal::Peace(_) | Proposal::CallToArms(_)) {
+            return None;
+        }
+        let dt = DiplTables::from_sim(t);
+        let v = self.ai_view(t);
+        let mut rng = SimRng::stream(self.seed ^ self.tick_time_ms(), Stream::Diplomacy, 0x5ac7);
+        let x = self.offer_value(t, &dt, &v, (from, to), p, 0);
+        let need = self.offer_need(from, to) + 2500 - rng.below(5000) as i64;
+        if x >= need {
+            return None;
+        }
+        let opts = self.sweeteners(t, &dt, &v, (from, to), p, need - x, 0);
+        (!opts.is_empty()).then(|| opts[rng.below(opts.len() as u64) as usize].1)
     }
 
     /// Чего стоит державе `to` вступить в войну с `x` по зову `from` (`x:5a98a0`, 0xd…0xf); вассал за сюзереном
@@ -734,14 +1021,14 @@ impl SimWorld {
         t: &SimTables,
         dt: &DiplTables,
         v: &View,
-        from: usize,
-        to: usize,
+        (from, to): (usize, usize),
         x: usize,
+        gift: i64,
     ) -> i64 {
         if self.kingdoms[to].suzerain == Some(from) && self.at_war(from, x) {
             return 10_000;
         }
-        let e = self.ai_eval(t, dt, v, (to, x), Ask::Join(from), 0);
+        let e = self.ai_eval(t, dt, v, (to, x), Ask::Join(from), gift);
         let d = e.wp - e.war_need();
         d * if d < 0 { 1000 } else { 500 }
     }
@@ -763,28 +1050,40 @@ impl SimWorld {
         }
     }
 
-    /// Цена провинции на торге (`x:702490`): жители, ресурсы, выработка; своя по праву — +10 %, чужой веры —
-    /// −10 %.
-    fn land_price(&self, t: &SimTables, to: usize, p: ProvinceId) -> i64 {
+    /// Цена провинции для державы `to` (`x:702490`): жители, особенности, которых у неё мало, и выработка ×300; своя
+    /// по праву — +10 %, взятая, но ещё не своя — от −10 % до полной, чужой веры — −10 %.
+    pub(crate) fn land_price(&self, t: &SimTables, to: usize, p: ProvinceId) -> i64 {
         let Some(ps) = self.province(p) else { return 0 };
+        let ours = ps.owner == Some(to);
         let have = |f: Feature| {
             let lands = self.kingdoms[to].provinces.iter();
             lands
                 .filter(|&&q| self.province(q).is_some_and(|x| x.features.has(f)))
                 .count() as i64
-                + 1
+                + !ours as i64
         };
         let res: i64 = (Feature::ALL.into_iter())
             .filter(|&f| ps.features.has(f))
-            .map(|f| match have(f) {
+            .map(|f| match have(f).max(1) {
                 n @ 1..=4 => 10 / n * 1000,
                 _ => 0,
             })
             .sum();
-        let pop = super::town::base_max_pop(t, ps.town.level) + 2 * ps.town.population();
-        let mut v = (200 + pop) * 100 + res;
+        let max = ps
+            .output
+            .max_pop
+            .max(super::town::base_max_pop(t, ps.town.level));
+        let y = &ps.output.yield_;
+        let mut v = (max + 200 + 2 * ps.town.population()) * 100
+            + res
+            + 300 * (y.gold + y.workers)
+            + 300 * y.food / 2;
         if self.home_of(p) == Some(to) {
-            v = v * 110 / 100;
+            if !ours {
+                v = v * 110 / 100;
+            }
+        } else if ours {
+            v = v * (90 + 10 * self.assimilated_pct(p) / 100) / 100;
         }
         if ps.faith != self.kingdoms[to].religion.faith() {
             v = v * 90 / 100;
@@ -794,7 +1093,7 @@ impl SimWorld {
 
     /// Во сколько отношений обойдётся получателю золото дарителя (`x:5a47b0`): бедному от богатого — до
     /// полутора, богатому от бедного — меньше.
-    fn gift_weight(&self, t: &SimTables, giver: usize, taker: usize, rel: i64) -> i64 {
+    pub(crate) fn gift_weight(&self, t: &SimTables, giver: usize, taker: usize, rel: i64) -> i64 {
         let cap =
             |k: usize| super::treasury::treasury_cap(t, self.kingdoms[k].balance.income).max(1);
         let (g, k) = (cap(giver), cap(taker));
@@ -813,7 +1112,7 @@ impl SimWorld {
         dt: &DiplTables,
         v: &View,
         (payer, other): (usize, usize),
-        rng: &mut super::rng::SimRng,
+        rng: &mut SimRng,
     ) -> Option<PeaceDeal> {
         let white = Proposal::Peace(PeaceTerms::White);
         let base = self.offer_value(t, dt, v, (payer, other), &white, 0);
@@ -822,93 +1121,7 @@ impl SimWorld {
             return None;
         }
         let cap = need + 100_000;
-        let mut opts: Vec<(i64, PeaceItem)> = Vec::new();
-        for &p in &self.kingdoms[payer].provinces {
-            if self.kingdoms[payer].capital == Some(p)
-                || !(self.home_of(p) == Some(other) || v.borders(p, other))
-            {
-                continue;
-            }
-            opts.push((self.land_price(t, other, p), PeaceItem::Land(p)));
-        }
-        let me = self.player;
-        for x in 0..v.n {
-            let boss = self.kingdoms[x].suzerain;
-            if x == payer
-                || x == other
-                || me == Some(x)
-                || !self.alive(x)
-                || boss == Some(payer)
-                || boss == Some(other)
-                || self.at_war(x, payer)
-                || !v.near(x, payer)
-                || !v.near(x, other)
-            {
-                continue;
-            }
-            let tied = self.has_trade(x, payer) || self.pair_state(x, payer) != PairState::Cold;
-            // напасть на третьего ИИ друг друга не просят, только игрока или по просьбе игрока
-            if !tied && me != Some(payer) && me != Some(other) {
-                continue;
-            }
-            let e = self.ai_eval(t, dt, v, (other, x), Ask::Provoke(payer), 0);
-            let d = e.wp - e.join_need();
-            let price = d * if d < 0 { 1000 } else { 500 };
-            let item = if tied {
-                PeaceItem::BreakWith(x)
-            } else {
-                PeaceItem::Attack(x)
-            };
-            opts.push((price, item));
-        }
-        if !v.kin(payer, other)
-            && let Some((ours, theirs)) = self.marriage_pair(payer, other)
-        {
-            let f = &self.kingdoms[payer].court.family;
-            let bride =
-                (f.king.iter().chain(&f.children)).any(|m| m.id == ours && m.sex == Sex::Female);
-            // невесту отдают они — в убыток тем больше, чем хуже отношения
-            let price = if !bride {
-                (self.relation(payer, other) as i64 + 1000) * 10 - 20_000
-            } else {
-                let o = &self.kingdoms[other].court.family;
-                if o.king.as_ref().is_some_and(|k| k.id == theirs) {
-                    15_000
-                } else {
-                    10_000
-                }
-            };
-            opts.push((price, PeaceItem::Marriage));
-        }
-        let mut gold: Option<(i64, u8)> = None;
-        for tier in 0..4u8 {
-            if self.gift_cost(t, payer, tier) > self.kingdoms[payer].treasury.gold {
-                break;
-            }
-            let rel = self.gift_weight(t, payer, other, dt.gift_rel(tier as usize));
-            let x = self.offer_value(t, dt, v, (payer, other), &white, rel) - base;
-            if x < 0 {
-                continue;
-            }
-            if x > cap || gold.is_some_and(|(g, _)| x <= g) {
-                break;
-            }
-            gold = Some((x, tier));
-        }
-        if let Some((x, tier)) = gold {
-            opts.push((x, PeaceItem::Gold(tier)));
-        }
-        let lands = |k: usize| self.kingdoms[k].provinces.len() as i64;
-        if !self.is_vassal(payer)
-            && !self.is_vassal(other)
-            && v.near(payer, other)
-            && lands(payer) <= lands(other)
-        {
-            // доля земель в exe считается нацело и упирается в нижний предел 50
-            let pct = (lands(other) / lands(payer).max(1)).clamp(50, 200);
-            opts.push((lands(payer) * 100_000 / pct + 10_000, PeaceItem::Vassal));
-        }
-        opts.retain(|&(x, _)| (0..=cap).contains(&x));
+        let mut opts = self.bargain_items(t, dt, v, (payer, other), &white, (0, cap), 0);
 
         let mut deal = PeaceDeal::default();
         let mut sum = 0;
@@ -927,6 +1140,126 @@ impl SimWorld {
         (sum >= need).then_some(deal)
     }
 
+    /// Прибавки, каждая из которых одна закрывает нехватку `lack`.
+    #[allow(clippy::too_many_arguments)]
+    fn sweeteners(
+        &self,
+        t: &SimTables,
+        dt: &DiplTables,
+        v: &View,
+        (payer, other): (usize, usize),
+        main: &Proposal,
+        lack: i64,
+        gift: i64,
+    ) -> Vec<(i64, PeaceItem)> {
+        self.bargain_items(t, dt, v, (payer, other), main, (lack, lack + 100_000), gift)
+    }
+
+    /// Что `payer` может добавить к предложению `main` для `other` (`x:5ab320`) ценой от `least` до `cap`: землю,
+    /// войну или разрыв с третьей, свадьбу, следующий договор, золото, а за мир — и присягу.
+    #[allow(clippy::too_many_arguments)]
+    fn bargain_items(
+        &self,
+        t: &SimTables,
+        dt: &DiplTables,
+        v: &View,
+        (payer, other): (usize, usize),
+        main: &Proposal,
+        (least, cap): (i64, i64),
+        gift: i64,
+    ) -> Vec<(i64, PeaceItem)> {
+        let price = |i: PeaceItem| self.item_value(t, dt, v, (payer, other), main, i, false, gift);
+        let peace = matches!(main, Proposal::Peace(_));
+        let mut opts: Vec<(i64, PeaceItem)> = Vec::new();
+        if *main != Proposal::Trade {
+            for &p in &self.kingdoms[payer].provinces {
+                if self.kingdoms[payer].capital != Some(p)
+                    && (self.home_of(p) == Some(other) || v.borders(p, other))
+                {
+                    opts.push((price(PeaceItem::Land(p)), PeaceItem::Land(p)));
+                }
+            }
+        }
+        let me = self.player;
+        for x in 0..v.n {
+            let boss = self.kingdoms[x].suzerain;
+            if x == payer
+                || x == other
+                || me == Some(x)
+                || !self.alive(x)
+                || boss == Some(payer)
+                || boss == Some(other)
+                || self.at_war(x, payer)
+                || !v.near(x, payer)
+                || !v.near(x, other)
+            {
+                continue;
+            }
+            let tied = self.has_trade(x, payer) || self.pair_state(x, payer) != PairState::Cold;
+            // напасть на третьего ради мира ИИ друг друга не просят, только игрока или по просьбе игрока
+            if peace && !tied && me != Some(payer) && me != Some(other) {
+                continue;
+            }
+            let item = if tied {
+                PeaceItem::BreakWith(x)
+            } else {
+                PeaceItem::Attack(x)
+            };
+            opts.push((price(item), item));
+        }
+        // пару exe ищет со стороны того, кто просит: сперва его жених и наша невеста
+        if !matches!(main, Proposal::Marriage | Proposal::Wedding(..))
+            && !v.kin(payer, other)
+            && let Some((ours, theirs)) = self.deal_pair(payer, other)
+        {
+            let x = self.bride_price((payer, other), (ours, theirs), gift);
+            opts.push((x, PeaceItem::Marriage));
+        }
+        let ladder = matches!(
+            main,
+            Proposal::Peace(_) | Proposal::Trade | Proposal::NonAggression | Proposal::Alliance
+        );
+        if !ladder {
+            let next = match self.pair_state(payer, other) {
+                PairState::Nap => Some(PeaceItem::Alliance),
+                PairState::Cold | PairState::Neutral if self.has_trade(payer, other) => {
+                    Some(PeaceItem::NonAggression)
+                }
+                PairState::Cold | PairState::Neutral => Some(PeaceItem::Trade),
+                PairState::War | PairState::Ally => None,
+            };
+            opts.extend(next.map(|i| (price(i), i)));
+        }
+        let mut gold: Option<(i64, u8)> = None;
+        for tier in 0..4u8 {
+            if self.gift_cost(t, payer, tier) > self.kingdoms[payer].treasury.gold {
+                break;
+            }
+            let x = price(PeaceItem::Gold(tier));
+            if x < least {
+                continue;
+            }
+            if x > cap || gold.is_some_and(|(g, _)| x <= g) {
+                break;
+            }
+            gold = Some((x, tier));
+        }
+        if let Some((x, tier)) = gold {
+            opts.push((x, PeaceItem::Gold(tier)));
+        }
+        let lands = |k: usize| self.kingdoms[k].provinces.len() as i64;
+        if peace
+            && !self.is_vassal(payer)
+            && !self.is_vassal(other)
+            && v.near(payer, other)
+            && lands(payer) <= lands(other)
+        {
+            opts.push((self.vassal_price(payer, other), PeaceItem::Vassal));
+        }
+        opts.retain(|&(x, _)| (least..=cap).contains(&x));
+        opts
+    }
+
     // -----------------------------------------------------------------------------------------
     // поступки и отношения
     // -----------------------------------------------------------------------------------------
@@ -934,12 +1267,14 @@ impl SimWorld {
     /// Поступок `a` перед `b` меняет их отношение на `v`, а отношения соседей — по их привязанности (`x:5a7440`):
     /// друзья `b` рады добру и помнят зло, враги `b` — наоборот. Договор (`mutual`) — дело обоих: каждому
     /// половина молвы. Обиды игрока ИИ не считает: он помнит их сам.
-    pub(crate) fn pair_event(&mut self, a: usize, b: usize, v: i64, mutual: bool) {
+    pub(crate) fn pair_event(&mut self, a: usize, b: usize, v: i64, mutual: bool, deed: Deed) {
         if v == 0 || self.diplomacy.memory.warming || (self.player == Some(b) && !mutual) {
             return;
         }
         let (va, vb) = if mutual { (v - v / 2, v / 2) } else { (v, 0) };
         self.diplomacy.relations.add(a, b, v);
+        self.note_deed(a, b, va, deed, None);
+        self.note_deed(b, a, vb, deed, None);
         for x in self.witnesses(a, b) {
             let (da, db) = (
                 self.attachment(b, x) * va / 1000,
@@ -947,18 +1282,40 @@ impl SimWorld {
             );
             self.diplomacy.relations.add(a, x, da);
             self.diplomacy.relations.add(b, x, db);
+            self.note_deed(a, x, da, deed, Some(b));
+            self.note_deed(b, x, db, deed, Some(a));
         }
     }
 
     /// Бесчестье `a` перед `b` (коды `0x1e…0x27`): отношение ко всем соседям обоих падает поровну.
-    pub(crate) fn pair_shame(&mut self, a: usize, b: usize, amount: i64) {
+    pub(crate) fn pair_shame(&mut self, a: usize, b: usize, amount: i64, deed: Deed) {
         if self.player == Some(b) || self.diplomacy.memory.warming {
             return;
         }
         self.diplomacy.relations.add(a, b, -amount);
+        self.note_deed(a, b, -amount, deed, None);
         for x in self.witnesses(a, b) {
             self.diplomacy.relations.add(a, x, -amount);
+            self.note_deed(a, x, -amount, deed, Some(b));
         }
+    }
+
+    /// Запомнить поступок игрока: держава `to` может отозваться на него письмом.
+    fn note_deed(&mut self, who: usize, to: usize, v: i64, deed: Deed, about: Option<usize>) {
+        if self.player != Some(who) || v == 0 || deed.key().is_none() {
+            return;
+        }
+        let at_ms = self.tick_time_ms();
+        let deeds = &mut self.diplomacy.memory.deeds;
+        deeds.retain(|d| d.at_ms + DEED_TTL_MS >= at_ms);
+        deeds.push(PlayerDeed {
+            at_ms,
+            to,
+            v,
+            deed,
+            about,
+            place: self.diplomacy.memory.place,
+        });
     }
 
     /// Живые державы рядом с `a` или `b`.
@@ -993,44 +1350,48 @@ impl SimWorld {
         let land = |p: ProvinceId| self.province(p).and_then(|x| x.owner) == Some(b);
         let inside = self.armies.of_kingdom(a).any(|x| land(x.province));
         let shame = [
-            (self.allied(a, b), dt.rel_alliance_break),
-            (!self.allied(a, b) && self.kin(a, b), dt.rel_break_marriage),
+            (
+                self.allied(a, b),
+                dt.rel_alliance_break,
+                Deed::BreakAlliance,
+            ),
+            (
+                !self.allied(a, b) && self.kin(a, b),
+                dt.rel_break_marriage,
+                Deed::BrokenMarriage,
+            ),
             (
                 !self.allied(a, b) && !self.kin(a, b) && self.has_nap(a, b),
                 dt.rel_na_not_keep,
+                Deed::NotKeptNap,
             ),
-            (inside, dt.rel_abuse_passage),
+            (inside, dt.rel_abuse_passage, Deed::AbusePassage),
         ];
         let near = self.witnesses(a, b);
-        self.pair_event(a, b, cost, false);
+        self.pair_event(a, b, cost, false, Deed::War);
         for x in near {
             if flock.contains(&x) {
                 self.diplomacy.relations.add(a, x, -wrath);
             }
         }
-        for (_, amount) in shame.into_iter().filter(|s| s.0) {
-            self.pair_shame(a, b, amount);
+        for (_, amount, deed) in shame.into_iter().filter(|s| s.0) {
+            self.pair_shame(a, b, amount, deed);
         }
     }
 
     /// Такт памяти: законные хозяева, войска на чужой земле (`RelInvadeFirst`, `RelInvadeLong`), идущие бои.
     pub(crate) fn dipl_memory_tick(&mut self, dt: &DiplTables) {
         let now = self.tick_time_ms();
-        if self.diplomacy.memory.home.len() != self.provinces.len() {
-            let mut home = vec![None; self.provinces.len()];
-            for p in &self.provinces {
-                if let Some(h) = home.get_mut(p.id as usize - 1) {
-                    *h = p.owner;
-                }
-            }
-            self.diplomacy.memory.home = home;
-        }
+        self.dipl_homes();
         let fights: Vec<_> = (self.armies.battles.values())
             .filter_map(|b| Some(pair(b.attacker_kingdom?, b.defender_kingdom?)))
             .collect();
         for p in fights {
             self.diplomacy.memory.last_battle.insert(p, now);
         }
+        let m = &mut self.diplomacy.memory;
+        m.bonus.values_mut().for_each(|v| *v -= 3);
+        m.bonus.retain(|_, v| *v > 0);
         let step = self.clock.tick_ms;
         let mut inside = std::collections::BTreeMap::new();
         let mut hurt = Vec::new();
@@ -1055,11 +1416,11 @@ impl SimWorld {
         }
         self.diplomacy.memory.invaders = inside;
         for (k, host, v) in hurt {
-            self.pair_event(k, host, -v, false);
+            self.pair_event(k, host, -v, false, Deed::Invade);
         }
     }
 
-    /// Начался бой двух держав: `RelAttack` / `RelHarass` / `RelSiege`, бойцы сторон — для счёта войны.
+    /// Начался бой двух держав: `RelAttack` / `RelHarass` / `RelSiege`, и место, где игрок это сделал.
     pub(crate) fn dipl_battle_started(&mut self, t: &SimTables, b: &Battle) {
         let (Some(a), Some(d)) = (b.attacker_kingdom, b.defender_kingdom) else {
             return;
@@ -1068,57 +1429,73 @@ impl SimWorld {
             return;
         }
         let dt = DiplTables::from_sim(t);
-        let men = [Side::Attacker, Side::Defender].map(|s| self.battle_side_men(b, s));
-        self.diplomacy.memory.battle_men.insert(b.id, men);
-        let v = match b.kind {
-            BattleKind::Siege | BattleKind::TownAssault => dt.rel_siege,
-            BattleKind::Plunder => dt.rel_harass,
-            _ => dt.rel_attack,
+        let (v, deed) = match b.kind {
+            BattleKind::Siege | BattleKind::TownAssault => (dt.rel_siege, Deed::Besiege),
+            BattleKind::Plunder => (dt.rel_harass, Deed::Plunder),
+            _ => (dt.rel_attack, Deed::Fight),
         };
-        self.pair_event(a, d, -v, false);
+        self.diplomacy.memory.place = Some(b.province);
+        self.pair_event(a, d, -v, false, deed);
+        self.diplomacy.memory.place = None;
     }
 
-    fn battle_side_men(&self, b: &Battle, side: Side) -> u32 {
-        let ids = match side {
-            Side::Attacker => &b.attackers,
-            Side::Defender => &b.defenders,
-        };
-        let field: u32 = (ids.iter())
-            .filter_map(|&id| self.armies.get(id))
-            .map(|a| a.men())
-            .sum();
-        let walls = (b.garrison && side == Side::Defender)
-            .then(|| self.armies.garrisons.get(b.province as usize - 1))
-            .flatten()
-            .map_or(0, |g| g.squads.iter().map(|s| s.men).sum());
-        field + walls
-    }
-
-    /// Бой кончен (`x:572220`): победителю в счёт войны — убитые, взятые знатные (по 300) и штурм (500), всё
-    /// / 250, и ещё 10 нападавшему за город.
-    pub(crate) fn dipl_battle_ended(&mut self, b: &Battle, winner: Side, nobles: usize) {
-        let Some(start) = self.diplomacy.memory.battle_men.remove(&b.id) else {
+    /// Армия третьей державы вступила в бой (`x:5a7440`, код 1 → 2): союзник одной стороны и враг другой вступился
+    /// за союзника — `RelDefend`.
+    pub(crate) fn dipl_battle_joined(&mut self, t: &SimTables, battle: u32, k: usize) {
+        let Some(b) = self.armies.battles.get(&battle) else {
             return;
         };
         let (Some(a), Some(d)) = (b.attacker_kingdom, b.defender_kingdom) else {
             return;
         };
-        let (win, loser, had) = match winner {
-            Side::Attacker => (a, Side::Defender, start[1]),
-            Side::Defender => (d, Side::Attacker, start[0]),
-        };
-        let killed = had.saturating_sub(self.battle_side_men(b, loser)) as i64;
-        let town = matches!(b.kind, BattleKind::Siege | BattleKind::TownAssault);
-        let storm = if b.kind == BattleKind::TownAssault {
-            500
-        } else {
-            0
-        };
-        let mut points = (killed + 300 * nobles as i64 + storm) / 250;
-        if town && winner == Side::Attacker {
-            points += 10;
+        if k == a || k == d {
+            return;
         }
+        for (friend, foe) in [(a, d), (d, a)] {
+            if self.allied(friend, k) && self.at_war(foe, k) {
+                let v = DiplTables::from_sim(t).rel_defend;
+                self.pair_event(k, friend, v, false, Deed::DefendAlly);
+                return;
+            }
+        }
+    }
+
+    /// Бой кончен (`x:572220`): победителю в счёт войны — боевой опыт его стороны / 250: по очку за убитого,
+    /// прибавки за знатных, `ExperienceBattle` 300 за победу, нападавшему ещё за осаду 200 или штурм 500; и сверх
+    /// того 10 — за город.
+    pub(crate) fn dipl_battle_ended(&mut self, t: &SimTables, b: &Battle, winner: Side) {
+        let spoils = self.combat.spoils.take().filter(|s| s.0 == b.id);
+        let (Some(a), Some(d)) = (b.attacker_kingdom, b.defender_kingdom) else {
+            return;
+        };
+        let xp = &t.battle.xp;
+        let town = winner == Side::Attacker;
+        let (win, storm) = match (winner, b.kind) {
+            (Side::Defender, _) => (d, 0),
+            (_, BattleKind::Siege) => (a, xp.siege),
+            (_, BattleKind::TownAssault) => (a, xp.assault),
+            _ => (a, 0),
+        };
+        let town = town && matches!(b.kind, BattleKind::Siege | BattleKind::TownAssault);
+        let killed = spoils.map_or(0, |s| s.1[(winner == Side::Defender) as usize]);
+        let points = ((killed + xp.battle + storm) / 250) as i64 + if town { 10 } else { 0 };
         let i = (win == a.max(d)) as usize;
         self.diplomacy.memory.score.entry(pair(a, d)).or_default()[i] += points;
+    }
+
+    /// Каким тоном `a` говорит с игроком `me` (`x:5a6ad0`, пороги `[default]` из `personalities.in2`): сильный по
+    /// войскам и крепостям — свысока, слабый — робко; дружба сглаживает.
+    pub fn dipl_tone(&self, t: &SimTables, a: usize, me: usize) -> Tone {
+        let v = self.ai_view(t);
+        let mut r = self.army_ratio(&v, a, me) * self.castle_ratio(&v, a, me) / 100;
+        let rel = self.relation(a, me) as i64 / 100;
+        if r > 100 && rel > 0 {
+            r += (100 - r) * rel / 10;
+        }
+        match r {
+            ..75 => Tone::Weak,
+            75..125 => Tone::Normal,
+            _ => Tone::Strong,
+        }
     }
 }

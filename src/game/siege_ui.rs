@@ -5,7 +5,7 @@
 //!   баллиста) с полосками прочности; строка работ сверху поля. Рисуется процедурно поверх декора Q16
 //!   и под фигурками, пересобирается по подписи работ.
 //! * **Строка работ** в панели боя Q15 ([`panel_works`]) и время до голода ([`mm_ss`]).
-//! * **Взятие власти** — фиолетовый знак над замком провинции с лоялистами (`loyalists_ms`) и
+//! * **Взятие власти** — фиолетовый знак над замком новой провинции (`authority_ms`) и
 //!   обратный отсчёт.
 //! * **Shift+S** (отладка, смоук `web/smoke_q17.cjs`): первая — выбранная (или первая свободная)
 //!   армия игрока получает отряды и машины и садится в осаду ближайшего чужого города
@@ -322,7 +322,7 @@ fn siege_watch(
             && let Some(t) = w.sieges.taken.last()
         {
             {
-                let authority = w.province(t.province).map_or(0, |p| p.mood.loyalists_ms);
+                let authority = w.province(t.province).map_or(0, |p| p.mood.authority_ms);
                 let s = format!(
                     "город {} взят{} — взятие власти {}",
                     province_name(&data, t.province),
@@ -774,8 +774,8 @@ fn authority_marks(
     let now: Vec<(ProvinceId, u64)> = w
         .provinces
         .iter()
-        .filter(|p| p.mood.loyalists_ms > 0 && p.owner.is_some())
-        .map(|p| (p.id, p.mood.loyalists_ms / 1000))
+        .filter(|p| p.mood.authority_ms > 0 && p.owner.is_some())
+        .map(|p| (p.id, p.mood.authority_ms / 1000))
         .collect();
     if *last == now {
         return;

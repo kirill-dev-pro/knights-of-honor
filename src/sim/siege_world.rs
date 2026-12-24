@@ -711,7 +711,7 @@ impl SimWorld {
     // -----------------------------------------------------------------------------------------
 
     /// Бой у города закрыт (`finish_battle`): работы сняты; если город сменил хозяина — «взятие
-    /// власти» (фиолетовый город, `loyalists_ms`, Q12/Q18) и запись для таблички и полит-карты.
+    /// власти» (фиолетовый город, `authority_ms`, Q38) и запись для таблички и полит-карты.
     pub(crate) fn siege_closed(&mut self, b: &Battle, winner: Side) {
         let works = self.sieges.works.remove(&b.id);
         if !matches!(b.kind, BattleKind::Siege | BattleKind::TownAssault)
@@ -726,7 +726,7 @@ impl SimWorld {
         if Some(o) == b.defender_kingdom {
             return;
         }
-        let authority_ms = p.mood.loyalists_ms;
+        let authority_ms = p.mood.authority_ms;
         let by_siege = b.kind == BattleKind::Siege;
         self.sieges.taken.push(Taken {
             province: b.province,

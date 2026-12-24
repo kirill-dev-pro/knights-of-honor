@@ -726,6 +726,7 @@ fn herald_for_event(e: &SimEvent, w: &crate::sim::SimWorld, k: usize) -> Option<
     let owns = |p: ProvinceId| w.province(p).is_some_and(|s| s.owner == Some(k));
     Some(match e {
         SimEvent::BuildingDone { province, .. } if owns(*province) => "construction ends",
+        SimEvent::AuthorityOver { province } if owns(*province) => "assimilation over",
         SimEvent::RebelsRose { kingdom, .. } if *kingdom == k => "rebellion",
         SimEvent::LoyalistsRose { kingdom, .. } if *kingdom == k => "loyalists",
         SimEvent::AdvantageGained { kingdom, .. } if *kingdom == k => "gained advantage",

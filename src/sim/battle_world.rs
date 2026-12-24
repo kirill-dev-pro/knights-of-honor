@@ -326,6 +326,9 @@ impl SimWorld {
         side: Side,
     ) -> Result<(), ArmyError> {
         self.reinforce(bid, army, side)?;
+        if let Some(k) = self.armies.get(army).and_then(|a| a.owner) {
+            self.dipl_battle_joined(t, bid, k);
+        }
         let b = self.armies.battles.get_mut(&bid).unwrap();
         if side == Side::Defender && b.kind == BattleKind::Plunder {
             // защитник подошёл — грабёж больше не кончается сам
@@ -1776,6 +1779,11 @@ impl SimWorld {
         };
         // Q14: судьбы, грабёж, взятие, счастье, отход, роспуск пустых
         let sally = self.siege_sally(bid);
+        let mut spoils = [0; 2];
+        for x in &f.fighters {
+            spoils[side_index(x.side)] += x.kill_xp;
+        }
+        self.combat.spoils = Some((bid, spoils));
         let _ = self.finish_battle(t, bid, winner, &fates);
         let conquered = matches!(b.kind, BattleKind::TownAssault | BattleKind::Siege)
             && winner == Side::Attacker

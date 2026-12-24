@@ -866,17 +866,18 @@ fn rebuild_window(
                 pa.line(
                     format!(
                         "Город ещё не под нашей властью: {}",
-                        mmss(pr.mood.loyalists_ms)
+                        mmss(pr.mood.authority_ms)
                     ),
                     Color::srgb(0.75, 0.45, 0.85),
                     x1,
                     y,
                 );
                 y += 16;
-                let act = if kd.treasury.gold < rt.realm_convert_gold {
-                    Err(RelError::NoGold(rt.realm_convert_gold).text_ru())
-                } else if kd.treasury.piety < rt.realm_convert_piety {
-                    Err(RelError::NoPiety(rt.realm_convert_piety).text_ru())
+                let (gold, piety) = w.authority_price(t, id);
+                let act = if kd.treasury.gold < gold {
+                    Err(RelError::NoGold(gold).text_ru())
+                } else if kd.treasury.piety < piety {
+                    Err(RelError::NoPiety(piety).text_ru())
                 } else {
                     Ok(Act::Authority(id))
                 };
@@ -884,10 +885,7 @@ fn rebuild_window(
                     x1,
                     y,
                     320,
-                    &format!(
-                        "Взять власть сейчас ({} зол. + {} благ.)",
-                        rt.realm_convert_gold, rt.realm_convert_piety
-                    ),
+                    &format!("Взять власть сейчас ({gold} зол. + {piety} благ.)"),
                     act,
                     "",
                 );

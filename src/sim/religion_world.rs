@@ -412,22 +412,30 @@ impl SimWorld {
         Ok(books)
     }
 
-    /// Город ещё не под нашей властью (фиолетовый): идут 30 мин лоялистов после завоевания
-    /// (`PopConvertTime` 1 800 000 = `RRLoyalists`, `FLAG_AUTHORITY`).
+    /// Город ещё не под нашей властью (фиолетовый): 5 минут после завоевания (`x:665750`, Q38). Лоялисты живут
+    /// дольше — 30 минут.
     pub fn authority_pending(&self, id: ProvinceId) -> bool {
-        self.province(id).is_some_and(|p| p.mood.loyalists_ms > 0)
+        self.province(id).is_some_and(|p| p.mood.authority_ms > 0)
     }
 
-    /// Немедленное взятие власти: `RealmConvertGold` 6000 + `RealmConvertPiety` 1000 — лоялисты кончаются.
+    /// Цена власти сейчас (`x:65c3c0`): `RealmConvertGold` 6000 за вычетом уже взятого и `RealmConvertPiety` 1000.
+    pub fn authority_price(&self, t: &SimTables, id: ProvinceId) -> (i64, i64) {
+        let rt = RelTables::from_sim(t);
+        let left = self.province(id).map_or(0, |p| p.mood.authority_ms) as i64;
+        let all = super::happiness::AUTHORITY_MS as i64;
+        (rt.realm_convert_gold * left / all, rt.realm_convert_piety)
+    }
+
+    /// Немедленное взятие власти за [`Self::authority_price`]: провинция наша по праву.
     pub fn take_authority(&mut self, t: &SimTables, id: ProvinceId) -> Result<(), RelError> {
         let p = self.province(id).ok_or(RelError::NoProvince)?;
         let k = p.owner.ok_or(RelError::NotOwner)?;
-        if p.mood.loyalists_ms == 0 {
+        if p.mood.authority_ms == 0 {
             return Err(RelError::NothingToDo);
         }
-        let rt = RelTables::from_sim(t);
-        self.spend(k, rt.realm_convert_gold, rt.realm_convert_piety)?;
-        self.provinces[idx(id)].mood.loyalists_ms = 0;
+        let (gold, piety) = self.authority_price(t, id);
+        self.spend(k, gold, piety)?;
+        self.dipl_rightful(id);
         self.rel_event(ReligionEvent::AuthorityTaken {
             kingdom: k,
             province: id as u16,
@@ -1063,6 +1071,7 @@ impl SimWorld {
         self.conquer(t, rome.0, pa)
             .map_err(|_| RelError::NothingToDo)?;
         self.provinces[idx(rome.0)].mood.loyalists_ms = 0;
+        self.dipl_rightful(rome.0);
         self.provinces[idx(rome.0)].mood.nostalgia.set(0);
         if destroyed {
             self.religion.papacy_destroyed = false;

@@ -1613,8 +1613,7 @@ impl SimWorld {
             .remove(&battle)
             .ok_or(ArmyError::NoBattle)?;
         // Q35: счёт войны — до того, как погибших и пленных уберут с карты
-        let nobles = fates.iter().filter(|f| f.1 != Fate::Survives).count();
-        self.dipl_battle_ended(&b, winner, nobles);
+        self.dipl_battle_ended(t, &b, winner);
         let (win_ids, lose_ids) = match winner {
             Side::Attacker => (&b.attackers, &b.defenders),
             Side::Defender => (&b.defenders, &b.attackers),

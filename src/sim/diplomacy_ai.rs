@@ -308,7 +308,7 @@ impl SimWorld {
             if self.offer_value(t, dt, v, (a, c), &p, 0) < self.offer_need(a, c) {
                 self.ai_let_down(t, dt, a, c, &p, b);
             } else {
-                self.ai_join(t, dt, a, c, &p, b);
+                self.ai_join(t, a, c, &p, b);
             }
             return Step::Done;
         }
@@ -316,30 +316,39 @@ impl SimWorld {
     }
 
     /// `c` согласилась на просьбу `a` против `b` (`x:5aaf30`, 0xd…0xf).
-    fn ai_join(
-        &mut self,
-        t: &SimTables,
-        dt: &DiplTables,
-        a: usize,
-        c: usize,
-        p: &Proposal,
-        b: usize,
-    ) {
+    pub(crate) fn ai_join(&mut self, t: &SimTables, a: usize, c: usize, p: &Proposal, b: usize) {
         let now = self.tick_time_ms();
         if matches!(p, Proposal::BreakWith(_)) {
             self.break_all(t, c, b);
             return;
         }
-        self.start_war(t, c, b);
-        let thanks = if self.allied(a, c) && self.at_war(a, b) {
-            dt.rel_honor_alliance
+        if self.dipl_declare_war(t, c, b).is_err() {
+            return;
+        }
+        let dt = DiplTables::from_sim(t);
+        let (thanks, deed) = if self.allied(a, c) && self.at_war(a, b) {
+            (dt.rel_honor_alliance, Deed::KeptAlliance)
         } else if self.kin(a, c) {
-            dt.rel_honor_marriage
+            (dt.rel_honor_marriage, Deed::KeptMarriage)
         } else {
-            dt.rel_join_war
+            (dt.rel_join_war, Deed::JoinWar)
         };
-        self.pair_event(c, a, thanks, false);
+        self.pair_event(c, a, thanks, false, deed);
+        if self.player == Some(b) {
+            let why = PlayerDeed {
+                at_ms: now,
+                to: c,
+                v: 0,
+                deed,
+                about: Some(a),
+                place: None,
+            };
+            self.ai_write(t, c, LetterKind::War, true, Some(why));
+        }
         self.diplomacy.rumor(now, RumorKind::JoinWar, c, a);
+        if self.player == Some(c) {
+            return;
+        }
         self.ai.stats.wars += 1;
         let note = format!("война → {} по зову {}", self.ai_kkey(b), self.ai_kkey(a));
         self.ai.note(now, c, note);
@@ -362,11 +371,12 @@ impl SimWorld {
         let ally = self.allied(a, c);
         if self.kin(a, c) && !ally {
             self.lose_power(t, c, KpLoss::DishonorMarriage);
-            self.pair_shame(c, a, dt.rel_dishonor_marriage);
+            self.pair_shame(c, a, dt.rel_dishonor_marriage, Deed::NotKeptMarriage);
         }
         if ally {
             self.lose_power(t, c, KpLoss::DishonorAlliance);
-            self.break_relations(t, c, a, dt.rel_dishonor_alliance);
+            let shame = (dt.rel_dishonor_alliance, Deed::NotKeptAlliance);
+            self.break_relations(t, c, a, Some(shame));
         }
         if ally || self.kin(a, c) {
             let now = self.tick_time_ms();
@@ -375,7 +385,8 @@ impl SimWorld {
     }
 
     /// Объявить войну или порвать (`x:5a6c00`). Мимо проходят чаще, чем в предложениях: 20 из 100 соседям, 40
-    /// дальним, +20 — если есть договор или торговля, +30 — игроку.
+    /// дальним, +20 — если есть договор или торговля, +30 — игроку, который ничего не натворил. Игроку ИИ пишет: о
+    /// войне и разрыве; грозит, когда до них не хватает двух доводов; отзывается на его дела последней минуты.
     fn ai_break_or_war(
         &mut self,
         t: &SimTables,
@@ -386,16 +397,27 @@ impl SimWorld {
         rng: &mut SimRng,
     ) -> Step {
         let state = self.pair_state(a, b);
+        let human = self.player == Some(b);
+        let act = human.then(|| self.player_deed(a)).flatten();
+
+        if let Some(d) = act.filter(|d| d.v > 0) {
+            if self.ai_may_write(a, b) {
+                self.ai_write(t, a, LetterKind::Pleased, false, act);
+                let bonus = self.diplomacy.memory.bonus.entry(pair(a, b)).or_default();
+                *bonus += (d.v * 10).clamp(100, 500);
+                return Step::Done;
+            }
+            return Step::Pass;
+        }
         if state == PairState::War {
             return Step::Pass;
         }
-        let human = self.player == Some(b);
         let trade = self.has_trade(a, b);
         let mut skip = if v.near(a, b) { 20 } else { 40 };
         if state != PairState::Cold || trade {
             skip += 20;
         }
-        if human {
+        if human && act.is_none() {
             skip += 30;
         }
         if !self.diplomacy.memory.warming && (rng.below(101) as i64) < skip {
@@ -408,25 +430,91 @@ impl SimWorld {
             self.start_war(t, a, b);
             self.ai.stats.wars += 1;
             self.ai.note(now, a, note);
+            if human {
+                self.ai_write(t, a, LetterKind::War, true, act);
+            }
             return Step::Done;
         }
-        // игроку exe ещё грозит, когда до войны (или разрыва) не хватает двух доводов, — окна угроз у нас нет
-        if e.wp >= e.war_need() - 2 {
-            return Step::Pass;
-        }
-        let breaks = match state {
-            PairState::Cold => trade && e.pp < e.peace_need() - 2,
-            PairState::Nap | PairState::Ally => e.breaks(),
-            _ => false,
+        // сколько доводов за мир ещё держат договор: меньше нуля — рвёт, меньше двух — грозит
+        let (slack, kind) = match state {
+            _ if e.wp >= e.war_need() - 2 => (0, LetterKind::War),
+            PairState::Cold if trade => (e.pp - e.peace_need() + 2, LetterKind::BreakTrade),
+            PairState::Nap | PairState::Ally => (e.pp - e.peace_need(), LetterKind::BreakNap),
+            _ => (2, LetterKind::Disappointed),
         };
-        if !breaks || (human && self.ai_too_soon(a, b)) {
+        let (kind, breaks) = match (slack, act) {
+            (..0, _) => (kind, true),
+            (..2, _) => (kind, false),
+            (_, None) => return Step::Pass,
+            (_, Some(d)) if d.deed == Deed::War && rng.below(101) < 50 => {
+                (LetterKind::Espionage, false)
+            }
+            _ => (LetterKind::Disappointed, false),
+        };
+        if human && !self.ai_may_write(a, b) || !human && !breaks {
             return Step::Pass;
         }
-        self.break_all(t, a, b);
+        // выгода пути считается до разрыва
+        let poor = kind == LetterKind::BreakTrade && self.trade_profit(t, a, b) < 1;
+        if breaks {
+            self.break_all(t, a, b);
+        }
         if human {
-            self.ai_contacted(a, b);
+            self.ai_write(t, a, kind, breaks, act);
+            if let Some(l) = self.diplomacy.letters.last_mut() {
+                l.poor = poor && act.is_none();
+            }
         }
         Step::Done
+    }
+
+    /// Свежайший поступок игрока, о котором держава `a` может сказать слово (`x:5a6690`).
+    fn player_deed(&self, a: usize) -> Option<PlayerDeed> {
+        let now = self.tick_time_ms();
+        let deeds = self.diplomacy.memory.deeds.iter().rev();
+        (deeds.copied()).find(|d| d.to == a && now <= d.at_ms + DEED_TTL_MS)
+    }
+
+    /// Можно ли державе `a` писать игроку (`x:5a6c00`): своя пауза пары — если с ней уже что-то было, — полминуты
+    /// после чужого письма.
+    fn ai_may_write(&self, a: usize, me: usize) -> bool {
+        let d = &self.diplomacy;
+        let p = pair(a, me);
+        let known = d.memory.contact.contains_key(&p) || d.memory.since.contains_key(&p);
+        let last = d.memory.wrote;
+        !(known && self.ai_too_soon(a, me))
+            && last.is_none_or(|x| self.tick_time_ms() >= x + LETTER_PAUSE_MS)
+    }
+
+    /// Письмо игроку от державы `a`: `done` — уже сделано, а не обещано.
+    fn ai_write(
+        &mut self,
+        t: &SimTables,
+        a: usize,
+        kind: LetterKind,
+        done: bool,
+        why: Option<PlayerDeed>,
+    ) {
+        let Some(me) = self.player else { return };
+        let at_ms = self.tick_time_ms();
+        let tone = self.dipl_tone(t, a, me);
+        self.diplomacy.memory.contact.insert(pair(a, me), at_ms);
+        // предложения этой державы за спором устарели
+        self.diplomacy.offers.retain(|o| o.from != a);
+        let letters = &mut self.diplomacy.letters;
+        if letters.len() >= LETTERS_CAP {
+            letters.remove(0);
+        }
+        letters.push(Letter {
+            from: a,
+            kind,
+            done,
+            why,
+            tone,
+            at_ms,
+            poor: false,
+        });
+        self.diplomacy.memory.wrote = Some(at_ms);
     }
 }
 

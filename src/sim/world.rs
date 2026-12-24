@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use crate::data::politmap::ProvinceId;
 use crate::data::world::{Period, ProvinceInfo, WorldData};
 
+use super::army::BattleKind;
 use super::clock::SimClock;
 use super::court::{Court, CourtError, Knight, KnightId, RoyalRole, hire_cost};
 use super::economy::{Balance, PietyBook, ProvinceOutput, SimConfig, province_output};
@@ -34,7 +35,7 @@ use super::power::{self, KP_MAX, KP_MIN, KpLoss};
 use super::rng::{SimRng, Stream};
 use super::tables::{
     Advantage, AdvantageSet, BuildingId, Faith, FeatureSet, GoodId, GoodSet, Profession,
-    ReligionState, SimTables, culture_family,
+    ReligionState, SimTables, Yield, culture_family,
 };
 use super::town::{
     Availability, BuildCtx, Construction, Lock, POP_SCALE, Town, TownUpgrade, start_pop_range,
@@ -108,6 +109,10 @@ pub struct KingdomState {
 /// События такта (для UI и журнала).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SimEvent {
+    /// Q38: власть в завоёванной провинции игрока взята (`voice/messages/assimilation over`).
+    AuthorityOver {
+        province: ProvinceId,
+    },
     BuildingDone {
         province: ProvinceId,
         building: BuildingId,
@@ -594,6 +599,7 @@ impl SimWorld {
         }
 
         // 2–3. провинции: выход, настроение, риск
+        let works = self.working_provinces();
         let h = &t.happiness;
         let now = self.tick_time_ms();
         for pi in 0..self.provinces.len() {
@@ -608,6 +614,10 @@ impl SimWorld {
             let p = &self.provinces[pi];
             let gov = p.governor.and_then(|id| kd.court.get(id));
             let mut out = province_output(t, &self.config, &p.town, &p.zones, kd.advantages, gov);
+            if !works[pi] {
+                out.yield_ = Yield::ZERO;
+                out.piety = PietyBook::default();
+            }
             let other_religion = p.faith != kd.religion.faith();
             // код 1.05: чужая или языческая вера провинции — благочестия нет вовсе
             if other_religion || p.faith == Faith::Pagan {
@@ -668,15 +678,17 @@ impl SimWorld {
         let mut balances = vec![Balance::default(); nk];
         let mut payers_milli = vec![0i64; nk];
         let mut towns = vec![0i64; nk];
-        for p in &self.provinces {
+        let mut working = vec![0i64; nk];
+        for (pi, p) in self.provinces.iter().enumerate() {
             let Some(k) = p.owner else { continue };
             towns[k] += 1;
-            // Q23d: налоги = Tax[ставка] × население / 100, целые жители, от риска не зависят
-            // (exe `FUN_005f9480`, флаг `TAX_PAYERS`). Q5b: город в беспорядках налог не платит
-            // (флаг `DISORDER_EFFECTS`)
-            if !(self.config.unrest.no_taxes && p.unrest.in_riot()) {
-                payers_milli[k] += p.town.population() * POP_SCALE;
+            if !works[pi] {
+                continue;
             }
+            working[k] += 1;
+            // Q23d: налоги = Tax[ставка] × население / 100, целые жители, от риска не зависят
+            // (exe `FUN_005f9480`, флаг `TAX_PAYERS`)
+            payers_milli[k] += p.town.population() * POP_SCALE;
             balances[k].town_tributes += p.output.yield_.gold;
             books_raw[k] += p.output.yield_.books;
             piety_raw[k].add(&p.output.piety);
@@ -686,7 +698,7 @@ impl SimWorld {
             let b = &mut balances[k];
             b.taxes = payers_milli[k] * kd.tax.gold_per_100(t) / (100 * POP_SCALE);
             b.trade = self.trade_line(t, k);
-            b.king = t.king_economy.town_gold(kd.king_economy) * towns[k];
+            b.king = t.king_economy.town_gold(kd.king_economy) * working[k];
             base0[k] = b.base();
             let rel = t.religion_mod(kd.religion).gold_pct;
             let income0 =
@@ -756,6 +768,24 @@ impl SimWorld {
             kd.piety = pb;
             kd.books = books;
         }
+    }
+
+    /// Какие провинции кормят державу (`x:65d2e0`, Q38): не в беспорядках (`DISORDER_EFFECTS`), не в осаде и уже
+    /// под властью хозяина. Остальные не дают ничего — ни налогов, ни товаров земли, ни работы на стройке.
+    fn working_provinces(&self) -> Vec<bool> {
+        let mut works: Vec<bool> = (self.provinces.iter())
+            .map(|p| {
+                p.mood.authority_ms == 0 && !(self.config.unrest.no_taxes && p.unrest.in_riot())
+            })
+            .collect();
+        for b in self.armies.battles.values() {
+            if matches!(b.kind, BattleKind::TownAssault | BattleKind::Siege)
+                && let Some(w) = works.get_mut(b.province as usize - 1)
+            {
+                *w = false;
+            }
+        }
+        works
     }
 
     /// Торговый потенциал державы: доход пути с купцом нулевого уровня («Экономика» чужой державы).
@@ -923,7 +953,18 @@ impl SimWorld {
         }
         for p in &mut self.provinces {
             let peace = p.owner.is_none_or(|k| !at_war[k]);
+            let taking = p.mood.authority_ms > 0;
             p.mood.advance(h, dt, peace);
+            // Q38 (`x:665750`): власть взята — провинция наша по праву
+            if taking
+                && p.mood.authority_ms == 0
+                && let Some(h) = self.diplomacy.memory.home.get_mut(p.id as usize - 1)
+            {
+                *h = p.owner;
+                if p.owner == self.player {
+                    events.push(SimEvent::AuthorityOver { province: p.id });
+                }
+            }
         }
         // Q5b: беспорядки (порог, угроза отложиться, конец честного слова)
         self.unrest_tick(t, now, &mut events);
@@ -1202,11 +1243,11 @@ impl SimWorld {
         k: usize,
         id: KnightId,
     ) -> Result<Knight, ActionError> {
+        self.merchant_recalled(t, k, id);
         let knight = self.kingdoms[k]
             .court
             .remove(id)
             .ok_or(ActionError::NoKnight)?;
-        self.kingdoms[k].routes.retain(|r| r.merchant != id);
         for p in &mut self.provinces {
             if p.owner == Some(k) && p.governor == Some(id) {
                 p.governor = None;
@@ -1384,6 +1425,7 @@ impl SimWorld {
         if old == Some(new_owner) {
             return Err(ActionError::NothingToDo);
         }
+        self.dipl_homes();
         if let Some(o) = old {
             self.kingdoms[o].provinces.retain(|&x| x != id);
         }
@@ -1399,12 +1441,18 @@ impl SimWorld {
         let p = self.province_mut(id)?;
         p.mood.nostalgia.set(h);
         p.mood.loyalists_ms = LOYALISTS_MS;
+        p.mood.authority_ms = super::happiness::AUTHORITY_MS;
         // Q18: за кого лоялисты (прежний владелец) и первая проверка — сразу
         p.mood.loyal_patron = old;
         if let Some(o) = old {
             self.diplomacy_on_capture(t, id, new_owner, o);
         }
         self.religion_on_capture(t, id, new_owner, old);
+        // Q38 (`x:65c3c0`): вернул своё — власть брать не надо
+        if self.home_of(id) == Some(new_owner) {
+            let mood = &mut self.provinces[id as usize - 1].mood;
+            (mood.loyalists_ms, mood.authority_ms) = (0, 0);
+        }
         // Q18: лоялисты исчезают, когда провинция сменила владельца
         self.rebels_dismiss_loyalists(id, old);
         self.rebels.ensure_loyal(self.provinces.len());

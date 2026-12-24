@@ -858,35 +858,37 @@ fn conquest_goes_along_the_border() {
 /// Не больше четырёх армий вторжения на врага (`x:70ffd0`), лагерь держится минуту (`x:705390`).
 #[test]
 fn four_armies_per_enemy_and_a_minute_in_camp() {
-    let mut w = live(Period::High, 3, Difficulty::Normal);
-    w.player = None;
     let (mut camps, mut invading) = (0, 0);
-    let mut since = std::collections::BTreeMap::new();
-    for _ in 0..12 * 40 {
-        w.advance(t(), 5000);
-        for kd in &w.ai.kingdoms {
-            let mut per = std::collections::BTreeMap::new();
-            for (_, m) in &kd.missions {
-                if let Mission::Invade { enemy, .. } = m {
-                    *per.entry(*enemy).or_insert(0) += 1;
+    for seed in 3..6 {
+        let mut w = live(Period::High, seed, Difficulty::Normal);
+        w.player = None;
+        let mut since = std::collections::BTreeMap::new();
+        for _ in 0..12 * 40 {
+            w.advance(t(), 5000);
+            for kd in &w.ai.kingdoms {
+                let mut per = std::collections::BTreeMap::new();
+                for (_, m) in &kd.missions {
+                    if let Mission::Invade { enemy, .. } = m {
+                        *per.entry(*enemy).or_insert(0) += 1;
+                    }
+                }
+                for n in per.values() {
+                    assert!(*n <= super::ai_military::AI_INVADERS_PER_ENEMY);
+                    invading = invading.max(*n);
                 }
             }
-            for n in per.values() {
-                assert!(*n <= super::ai_military::AI_INVADERS_PER_ENEMY);
-                invading = invading.max(*n);
-            }
-        }
-        let now = w.armies.time_ms;
-        for a in w.armies.armies.values() {
-            if let super::army::ArmyState::Camping { since_ms } = a.state {
-                since.insert(a.id, since_ms);
-            } else if let Some(s) = since.remove(&a.id)
-                && a.is_marching()
-                && let Some(super::army::Target::Province(_)) = a.target
-            {
-                // в провинцию по своей воле уходят только с лагеря, простоявшего минуту
-                assert!(now >= s + super::ai_military::AI_CAMP_MS, "{}", a.id);
-                camps += 1;
+            let now = w.armies.time_ms;
+            for a in w.armies.armies.values() {
+                if let super::army::ArmyState::Camping { since_ms } = a.state {
+                    since.insert(a.id, since_ms);
+                } else if let Some(s) = since.remove(&a.id)
+                    && a.is_marching()
+                    && let Some(super::army::Target::Province(_)) = a.target
+                {
+                    // в провинцию по своей воле уходят только с лагеря, простоявшего минуту
+                    assert!(now >= s + super::ai_military::AI_CAMP_MS, "{}", a.id);
+                    camps += 1;
+                }
             }
         }
     }

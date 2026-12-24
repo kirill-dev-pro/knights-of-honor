@@ -29,6 +29,13 @@ pub const REL_MAX: i32 = 1000;
 pub const RUMORS_CAP: usize = 200;
 /// Предложений ИИ игроку, ждущих ответа, — не больше.
 pub const OFFERS_CAP: usize = 8;
+/// Писем игроку, ждущих прочтения, — не больше; старое письмо уходит само.
+pub const LETTERS_CAP: usize = 8;
+pub const LETTER_TTL_MS: u64 = 300_000;
+/// Поступок игрока помнится для писем столько (`x:5a6c00`, 60000).
+pub const DEED_TTL_MS: u64 = 60_000;
+/// Письма игроку от разных держав — не чаще.
+pub const LETTER_PAUSE_MS: u64 = 30_000;
 /// Предложение ИИ игроку гаснет через 2 мин игрового времени (`OFFER_TTL`, в данных срока нет).
 pub const OFFER_TTL_MS: u64 = 120_000;
 
@@ -292,8 +299,7 @@ impl Trait {
         }
     }
 
-    /// Сдвиг шкал профиля (`TRAIT_SCALES`, ±25 по «своей» шкале; благодарность — множитель подарков
-    /// в [`Ruler::gift_pct`]).
+    /// Сдвиг шкал профиля (`TRAIT_SCALES`, ±25 по «своей» шкале).
     fn adjust(self, p: &mut Personality) {
         match self {
             Trait::Militarist => p.pacifism -= 25,
@@ -354,15 +360,6 @@ impl Profile {
         }
     }
 
-    /// «Тон» речи по соотношению сил, %: `TongueWeakMax / NeutralMin / NeutralMax / StrongMin`.
-    pub fn tongue(self) -> [i64; 4] {
-        match self {
-            Profile::Default => [85, 75, 150, 125],
-            Profile::Evil => [50, 40, 110, 100],
-            Profile::Good => [125, 100, 175, 150],
-        }
-    }
-
     pub fn name_ru(self) -> &'static str {
         match self {
             Profile::Default => "уравновешенный",
@@ -372,20 +369,11 @@ impl Profile {
     }
 }
 
-/// Общие числа `[default]` `personalities.in2` для договоров (у evil/good не переопределены).
+/// Соотношения сил, %, из `[default]` `personalities.in2`: дальше страх и надменность не растут.
 pub mod agree {
-    /// `AgrPeaceBase` — порог согласия на мир (и торговлю, `AGREE_TRADE`).
-    pub const PEACE_BASE: i64 = 0;
-    /// `AgrAllianceBase` — порог согласия на союз.
-    pub const ALLIANCE_BASE: i64 = 500;
-    /// `AgrFearMaxEffect`, `AgrArrogMaxEffect` — наибольший сдвиг порога страхом и надменностью.
-    pub const FEAR_MAX_EFFECT: i64 = 250;
-    pub const ARROG_MAX_EFFECT: i64 = 250;
-    /// `FearMaxRatio`, `ArrogMaxRatio` — соотношение сил, %, при котором сдвиг наибольший.
+    /// `FearMaxRatio`, `ArrogMaxRatio`.
     pub const FEAR_MAX_RATIO: i64 = 200;
     pub const ARROG_MAX_RATIO: i64 = 200;
-    /// `GratMaxFear`, `GratArrogMax` — потолок благодарности (подарок не даёт больше).
-    pub const GRAT_MAX: i64 = 500;
 }
 
 /// Правитель державы для дипломатии: профиль и черта (у игрока тоже есть — ИИ-соседи судят по ней).
@@ -466,17 +454,6 @@ impl Ruler {
         p
     }
 
-    /// Во сколько процентов правитель ценит подарок (`GIFT_GRATITUDE`: благодарный 150, неблагодарный 50).
-    pub fn gift_pct(&self) -> i64 {
-        if self.has(Trait::Grateful) {
-            150
-        } else if self.has(Trait::Ungrateful) {
-            50
-        } else {
-            100
-        }
-    }
-
     /// Подпись под портретом: «жадный захватчик» — черта + профиль.
     pub fn title_ru(&self) -> String {
         format!("{}, {}", self.trait_.name_ru(), self.profile.name_ru())
@@ -523,6 +500,8 @@ pub struct DiplTables {
     /// Бои войны (Q35): `RelAttack` в поле, `RelHarass` набег, `RelSiege` осада и штурм.
     pub rel_attack: i64,
     pub rel_harass: i64,
+    /// `RelDefend`: третья армия вступилась в бою за союзника.
+    pub rel_defend: i64,
     pub rel_siege: i64,
     /// Армия на чужой земле: `RelInvadeFirst` через `InvadeFirstTime`, `RelInvadeLong` раз в `InvadeLongTime`.
     pub rel_invade: (i64, i64),
@@ -591,6 +570,7 @@ impl DiplTables {
             rel_provoke_war: g("RelProvokeWar", 0),
             rel_attack: g("RelAttack", 10),
             rel_harass: g("RelHarass", 10),
+            rel_defend: g("RelDefend", 100),
             rel_siege: g("RelSiege", 50),
             rel_invade: (g("RelInvadeFirst", 50), g("RelInvadeLong", 10)),
             invade_ms: (
@@ -647,7 +627,7 @@ impl DiplTables {
     }
 
     /// Штраф к отношениям за разрыв торговли (`TPKS<талант>`, со знаком минус).
-    pub fn trade_break_rel(&self, diplomacy_stars: u8) -> i64 {
+    pub fn merchant_recall_rel(&self, diplomacy_stars: u8) -> i64 {
         self.tpks[(diplomacy_stars as usize).min(3)]
     }
 
@@ -734,6 +714,10 @@ pub enum PeaceItem {
     Vassal,
     BreakWith(usize),
     Attack(usize),
+    /// Договор вдобавок к просьбе (`x:5ab320`): только в прибавках мирного времени, в листе мира его нет.
+    Trade,
+    NonAggression,
+    Alliance,
 }
 
 /// Четыре места листа условий (`peaceresolution`).
@@ -856,17 +840,13 @@ impl DiplError {
     }
 }
 
-/// Оценка ИИ: согласие при `score ≥ threshold`.
+/// Ответ державы на предложение (`x:5ac390`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Verdict {
-    pub score: i64,
-    pub threshold: i64,
-}
-
-impl Verdict {
-    pub fn yes(&self) -> bool {
-        self.score >= self.threshold
-    }
+pub enum Answer {
+    Yes,
+    No,
+    /// Согласна, если добавить вот это.
+    More(PeaceItem),
 }
 
 /// Предложение ИИ игроку, ждущее ответа (аудиенция «входящие»).
@@ -875,6 +855,148 @@ pub struct IncomingOffer {
     pub from: usize,
     pub proposal: Proposal,
     pub until_ms: u64,
+    /// Прибавка, которой ИИ ответил на первый отказ (`x:5ac7d0`).
+    #[serde(default)]
+    pub extra: Option<PeaceItem>,
+    #[serde(default)]
+    pub tone: Tone,
+}
+
+/// Тон речи державы (`x:5a6ad0`): какую из таблиц `… normal|weak|strong` читать.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Tone {
+    #[default]
+    Normal,
+    Weak,
+    Strong,
+}
+
+impl Tone {
+    pub fn key(self) -> &'static str {
+        match self {
+            Tone::Normal => "normal",
+            Tone::Weak => "weak",
+            Tone::Strong => "strong",
+        }
+    }
+}
+
+/// Поступок державы (коды событий `x:5a7440`); имена — ключи причин в речах `ai negative|positive …`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Deed {
+    Fight,
+    DefendAlly,
+    Plunder,
+    Besiege,
+    Capture,
+    War,
+    Peace,
+    Nap,
+    Alliance,
+    Marriage,
+    Trade,
+    BreakTrade,
+    JoinWar,
+    Invade,
+    GoldGift,
+    LandGift,
+    BreakNap,
+    NotKeptNap,
+    AbusePassage,
+    BreakAlliance,
+    KeptAlliance,
+    NotKeptAlliance,
+    KeptMarriage,
+    NotKeptMarriage,
+    BrokenMarriage,
+}
+
+impl Deed {
+    /// Ключ причины (таблица `0x8624a8`); `None` — у exe слова для него нет.
+    pub fn key(self) -> Option<&'static str> {
+        Some(match self {
+            Deed::Fight => "fight_common_enemy",
+            Deed::DefendAlly => "fight_defend_ally",
+            Deed::Plunder => "plunder",
+            Deed::Besiege => "castle_besieged",
+            Deed::Capture => "castle_captured",
+            Deed::War => "declared_war",
+            Deed::Peace => "sign_peace",
+            Deed::Nap => "sign_nonaggression",
+            Deed::Alliance => "sign_alliance",
+            Deed::Marriage => "marry",
+            Deed::Trade => "sign_trade",
+            Deed::BreakTrade => "broken_trade",
+            Deed::JoinWar => "paid_action",
+            Deed::Invade => "invade_lands",
+            Deed::GoldGift => "grateful_gold_tribute",
+            Deed::LandGift => "grateful_land_tribute",
+            Deed::BreakNap => "broken_nonaggression",
+            Deed::NotKeptNap => "not_kept_nap",
+            Deed::AbusePassage => return None,
+            Deed::BreakAlliance => "broken_alliance",
+            Deed::KeptAlliance => "kept_alliance",
+            Deed::NotKeptAlliance => "not_kept_alliance",
+            Deed::KeptMarriage => "kept_marriage",
+            Deed::NotKeptMarriage => "not_kept_marriage",
+            Deed::BrokenMarriage => "broken_marriage",
+        })
+    }
+}
+
+/// Поступок игрока глазами державы `to` (журнал exe `+0x158`): ИИ отзывается на него минуту.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerDeed {
+    pub at_ms: u64,
+    pub to: usize,
+    /// На сколько сдвинулось отношение.
+    pub v: i64,
+    pub deed: Deed,
+    /// Молва: дело касалось не `to`, а этой державы.
+    pub about: Option<usize>,
+    /// Где это было, если было где.
+    pub place: Option<ProvinceId>,
+}
+
+/// О чём письмо игроку (`x:5a6c00`, таблица `0x86254c`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LetterKind {
+    War,
+    BreakTrade,
+    BreakNap,
+    BreakAlliance,
+    Espionage,
+    Disappointed,
+    Pleased,
+}
+
+impl LetterKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            LetterKind::War => "war",
+            LetterKind::BreakTrade => "break_trade",
+            LetterKind::BreakNap => "break_nonaggression",
+            LetterKind::BreakAlliance => "break_alliance",
+            LetterKind::Espionage => "espionage",
+            LetterKind::Disappointed => "dissapointed",
+            LetterKind::Pleased => "pleased",
+        }
+    }
+}
+
+/// Письмо державы игроку: угроза, похвала или известие о войне и разрыве.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Letter {
+    pub from: usize,
+    pub kind: LetterKind,
+    /// Уже сделано (`action`), а не обещано (`message`).
+    pub done: bool,
+    /// Поступок игрока, за который пишут; у войны по чужому зову — дело самого автора.
+    pub why: Option<PlayerDeed>,
+    pub tone: Tone,
+    pub at_ms: u64,
+    /// Торговля рвётся без причины, но и выгоды в ней не было (`no_trade_profit`).
+    pub poor: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -970,16 +1092,24 @@ pub struct AiMemory {
     #[serde(with = "pair_map")]
     pub contact: BTreeMap<(u16, u16), u64>,
     pub contact_any: Option<u64>,
+    /// Когда игроку писали последний раз (`0x912de0`).
+    pub wrote: Option<u64>,
     /// Кого рассматривает каждая держава (второй курсор `x:5acd40`).
     pub looks_at: Vec<usize>,
     /// Законный хозяин провинции (`+0x2c`; индекс = id − 1): первый владелец, при мирной передаче — новый.
     pub home: Vec<Option<usize>>,
-    /// Бойцы сторон в начале боя — счёт войны растёт от убитых.
-    pub battle_men: BTreeMap<u32, [u32; 2]>,
     /// Армии на чужой земле: где и с какого времени.
     pub invaders: BTreeMap<u32, (ProvinceId, u64)>,
     /// Начало партии разыграно (`SimWorld::settle_europe`): пар, которым «ещё ничего не было», не осталось.
     pub settled: bool,
+    /// Недавние поступки игрока: на них ИИ отзывается письмами.
+    pub deeds: Vec<PlayerDeed>,
+    /// Место поступка, который сейчас запоминают ([`PlayerDeed::place`]).
+    #[serde(skip)]
+    pub place: Option<ProvinceId>,
+    /// Прибавка благодарности к отношению пары в переговорах с игроком (`+0x24`), тает по 3 за такт.
+    #[serde(with = "pair_map")]
+    pub bonus: BTreeMap<(u16, u16), i64>,
     /// Идёт этот розыгрыш: молвы и бросков «пройти мимо» нет.
     #[serde(skip)]
     pub warming: bool,
@@ -1013,6 +1143,9 @@ pub struct Diplomacy {
     #[serde(default)]
     pub rumors_total: u64,
     pub offers: Vec<IncomingOffer>,
+    /// Письма игроку, ещё не прочитанные (Q38).
+    #[serde(default)]
+    pub letters: Vec<Letter>,
     /// Короли умерли / взошли (хук `family_event`): обработать на такте.
     pub pending_deaths: Vec<usize>,
     pub pending_crowned: Vec<usize>,

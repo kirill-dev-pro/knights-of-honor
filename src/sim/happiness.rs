@@ -170,10 +170,16 @@ pub struct ProvinceMood {
     /// «исчезают, когда провинцию вернули»; ставит [`SimWorld::conquer`].
     #[serde(default)]
     pub loyal_patron: Option<usize>,
+    /// Сколько ещё мс брать власть (`x:665750`, Q38): пока идёт — провинция не наша по праву и ничего не даёт.
+    #[serde(default)]
+    pub authority_ms: u64,
 }
 
 /// 30 минут лоялистов после завоевания (комментарий `rconst RRLoyalists`).
 pub const LOYALISTS_MS: u64 = 30 * 60_000;
+
+/// Власть в завоёванной провинции берётся за `RealmConvertGold` 6000 по `RealmConvertUpkeep` 100 за такт 5 с.
+pub const AUTHORITY_MS: u64 = 5 * 60_000;
 
 impl ProvinceMood {
     pub fn advance(&mut self, h: &HappinessConst, dt_ms: u64, at_peace: bool) {
@@ -185,6 +191,7 @@ impl ProvinceMood {
                 .decay(dt_ms, h.peacenostalgy_val, h.peacenostalgy_time);
         }
         self.loyalists_ms = self.loyalists_ms.saturating_sub(dt_ms);
+        self.authority_ms = self.authority_ms.saturating_sub(dt_ms);
     }
 }
 

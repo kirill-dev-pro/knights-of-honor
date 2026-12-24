@@ -79,7 +79,9 @@ fn treaty_ladder() {
     w.diplomacy.relations.set(en, fr, 900);
     assert_eq!(w.propose(tt, en, fr, Proposal::Trade), Ok(Reply::Accepted));
     assert!(w.has_trade(en, fr));
-    assert_eq!(w.relation(en, fr), 910);
+    // доход пути при отношении 900, × `RelTradeSign` / 10
+    let profit = (w.trade_potential(tt, fr) * 1900 + 1000) / 2000;
+    assert_eq!(w.relation(en, fr) as i64, 900 + profit);
     assert_eq!(
         w.propose(tt, en, fr, Proposal::NonAggression),
         Ok(Reply::Accepted)
@@ -112,8 +114,7 @@ fn ai_refuses_from_hatred() {
     let mut w = world(1, Some("England"));
     let (en, fr) = (kingdom(&w, "England"), kingdom(&w, "France"));
     w.diplomacy.relations.set(en, fr, -900);
-    let v = w.dipl_verdict(t(), en, fr, &Proposal::Trade);
-    assert!(!v.yes(), "{v:?}");
+    assert_ne!(w.dipl_answer(t(), en, fr, &Proposal::Trade), Answer::Yes);
     assert_eq!(w.propose(t(), en, fr, Proposal::Trade), Ok(Reply::Refused));
     assert!(!w.has_trade(en, fr));
 }
@@ -129,11 +130,8 @@ fn nap_expires_unless_friends() {
     w.diplomacy.ai_paused = true;
     for (a, b, r) in [(en, fr, 300), (sc, ir, 900)] {
         w.diplomacy.relations.set(a, b, r);
-        w.propose(t(), a, b, Proposal::Trade).unwrap();
-        assert_eq!(
-            w.propose(t(), a, b, Proposal::NonAggression),
-            Ok(Reply::Accepted)
-        );
+        w.apply_proposal(t(), a, b, Proposal::Trade);
+        w.apply_proposal(t(), a, b, Proposal::NonAggression);
     }
     let left = w.diplomacy.nap_left_ms(en, fr, w.clock.game_ms).unwrap();
     assert_eq!(left, 600_000);
@@ -164,18 +162,16 @@ fn gold_gift_price_and_gratitude() {
     assert_eq!(cost, gift_price(&dt(), 2, cap));
     assert!(cost > 0);
     let fr_gold = w.kingdoms[fr].treasury.gold;
-    w.diplomacy.rulers[fr] = Ruler {
-        profile: Profile::Default,
-        trait_: Trait::Grateful,
-        more: [None; 2],
-    };
+    // благодарны по весу казны: дар богатого бедному дороже (`x:5a2700`)
+    let thanks = w.gift_weight(t(), en, fr, 250);
+    assert!(thanks >= 250);
     assert_eq!(
         w.propose(t(), en, fr, Proposal::Gift(Gift::Gold(2))),
         Ok(Reply::Accepted)
     );
     assert_eq!(w.kingdoms[en].treasury.gold, 100_000 - cost);
     assert_eq!(w.kingdoms[fr].treasury.gold, fr_gold + cost);
-    assert_eq!(w.relation(en, fr), 250 * 150 / 100);
+    assert_eq!(w.relation(en, fr) as i64, thanks);
     // мелкие подарки дороже за единицу отношений
     let c1 = w.gift_cost(t(), en, 0) * 1000 / 50;
     let c5 = w.gift_cost(t(), en, 4);
@@ -351,6 +347,7 @@ fn capture_and_votes_change_relations() {
 #[test]
 fn family_hook_relations_and_king_death() {
     let mut w = world(11, None);
+    w.diplomacy.ai_paused = true;
     let (en, fr) = (kingdom(&w, "England"), kingdom(&w, "France"));
     w.diplomacy_family_hook(&FamilyEvent::Relation {
         a: en,
@@ -586,4 +583,205 @@ fn the_loser_pays_for_peace() {
     let mut rng = SimRng::stream(8, Stream::Diplomacy, 1);
     assert!(w.offer_value(t(), &d, &v, (en, sc), &white, 0) >= 0);
     assert!(w.bargain(t(), &d, &v, (en, sc), &mut rng).is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Q38: торг с игроком, письма, право на землю
+// ---------------------------------------------------------------------------------------------
+
+/// Англия-игрок и Франция ИИ, соседи без договоров; ИИ сам не ходит.
+fn talk(rel: i32) -> (SimWorld, usize, usize) {
+    let mut w = world(5, Some("England"));
+    let (en, fr) = (kingdom(&w, "England"), kingdom(&w, "France"));
+    w.diplomacy.ai_paused = true;
+    w.diplomacy.relations.set(en, fr, rel);
+    w.kingdoms[en].treasury.gold = 200_000;
+    w.kingdoms[fr].treasury.gold = 200_000;
+    (w, en, fr)
+}
+
+/// Недовольная держава просит прибавки (`x:5ac390`); заплатили — предложение принято, а плата дружбы не прибавляет.
+#[test]
+fn ai_asks_for_more() {
+    let mut seen = 0;
+    for rel in [-900, -600, -300, 0] {
+        for tick in 0..12 {
+            let (mut w, en, fr) = talk(rel);
+            (w.ticks_done, w.clock.game_ms) = (tick, tick * w.clock.tick_ms);
+            let p = Proposal::Trade;
+            let Answer::More(x) = w.dipl_answer(t(), en, fr, &p) else {
+                continue;
+            };
+            // за торговлю землю не просят
+            assert!(!matches!(x, PeaceItem::Land(_)), "{x:?}");
+            if w.propose_paid(t(), en, fr, p, x) == Ok(Reply::Accepted) {
+                assert!(w.has_trade(en, fr));
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 0);
+}
+
+/// За мир и помощь на войне прибавок не просят, дары берут всегда, дань — только друзья.
+#[test]
+fn answers_without_haggling() {
+    let (mut w, en, fr) = talk(-1000);
+    assert_eq!(
+        w.dipl_answer(t(), en, fr, &Proposal::Gift(Gift::Gold(0))),
+        Answer::Yes
+    );
+    let tribute = Proposal::Demand(Gift::Gold(0));
+    assert_eq!(w.dipl_answer(t(), en, fr, &tribute), Answer::No);
+    w.declare_war(t(), en, fr);
+    let score = if en < fr { [0, 50] } else { [50, 0] };
+    w.diplomacy.memory.score.insert(pair(en, fr), score);
+    let demand = Proposal::Peace(PeaceTerms::DemandVassal);
+    assert_eq!(w.dipl_answer(t(), en, fr, &demand), Answer::No);
+}
+
+/// Первый отказ ИИ старается задобрить (`x:5ac7d0`), второй — окончательный; закрытый свиток — отказ сразу.
+#[test]
+fn a_declined_offer_comes_back_sweeter() {
+    let mut sweet = 0;
+    for tick in 0..20 {
+        let (mut w, en, fr) = talk(0);
+        (w.ticks_done, w.clock.game_ms) = (tick, tick * w.clock.tick_ms);
+        w.propose(t(), fr, en, Proposal::Trade).unwrap();
+        let mut again = w.clone();
+        again.ignore_offer(t(), 0);
+        assert!(again.diplomacy.offers.is_empty());
+        if w.answer_offer(t(), 0, false) != Ok(Reply::Sweetened) {
+            continue;
+        }
+        sweet += 1;
+        assert!(w.diplomacy.offers[0].extra.is_some());
+        let mut no = w.clone();
+        assert_eq!(no.answer_offer(t(), 0, false), Ok(Reply::Refused));
+        assert!(no.diplomacy.offers.is_empty());
+        assert_eq!(w.answer_offer(t(), 0, true), Ok(Reply::Accepted));
+        assert!(w.has_trade(en, fr));
+    }
+    assert!(sweet > 0);
+}
+
+/// Дело игрока не проходит незамеченным (`x:5a6c00`): за помощь благодарят, и в торге это помнят, пока не растает.
+#[test]
+fn neighbours_write_about_the_players_deeds() {
+    let mut w = world(4, Some("England"));
+    let en = kingdom(&w, "England");
+    w.diplomacy.ai_paused = false;
+    let fr = kingdom(&w, "France");
+    w.pair_event(en, fr, 60, false, Deed::JoinWar);
+    let d = w.diplomacy.memory.deeds[0];
+    assert_eq!((d.to, d.v, d.about), (fr, 60, None));
+    for _ in 0..12 {
+        w.run_ticks(t(), 1);
+        if let Some(l) = w.diplomacy.letters.iter().find(|l| l.from == fr) {
+            assert_eq!(l.kind, LetterKind::Pleased);
+            assert_eq!(l.why.unwrap().deed, Deed::JoinWar);
+            let bonus = w.diplomacy.memory.bonus[&pair(en, fr)];
+            assert!((400..=500).contains(&bonus), "{bonus}");
+            w.run_ticks(t(), 200);
+            assert!(!w.diplomacy.memory.bonus.contains_key(&pair(en, fr)));
+            return;
+        }
+    }
+    // за минуту до Франции очередь могла не дойти — но поступок обязан забыться
+    w.pair_event(en, fr, 1, false, Deed::JoinWar);
+    assert!(
+        w.diplomacy
+            .memory
+            .deeds
+            .iter()
+            .all(|d| d.v == 1 || d.to != fr)
+    );
+}
+
+/// Угрозы и письма приходят сами: за час игры игроку пишут не раз, и объявленная ему война — тоже письмом.
+#[test]
+fn letters_arrive_in_play() {
+    let mut kinds = std::collections::BTreeSet::new();
+    for seed in 0..6 {
+        let mut w = world(seed, Some("Germany"));
+        w.settle_europe(t());
+        let me = w.player.unwrap();
+        for _ in 0..240 {
+            w.run_ticks(t(), 3);
+            for l in std::mem::take(&mut w.diplomacy.letters) {
+                assert!(l.from != me);
+                if l.done && l.kind == LetterKind::War {
+                    assert!(w.at_war(me, l.from));
+                }
+                kinds.insert(format!("{:?} {}", l.kind, l.done));
+            }
+        }
+    }
+    assert!(
+        kinds.contains("War true") && kinds.contains("War false"),
+        "{kinds:?}"
+    );
+}
+
+/// Взятое на войне — ещё не своё (`x:65c3c0`): право на землю остаётся у прежнего хозяина, пока власть не возьмут временем
+/// или золотом; отбитое своё и подаренное — своё сразу.
+#[test]
+fn land_becomes_rightful() {
+    let (mut w, en, fr) = talk(0);
+    let id = *(w.kingdoms[fr].provinces.iter())
+        .find(|&&p| Some(p) != w.kingdoms[fr].capital)
+        .unwrap();
+    w.declare_war(t(), en, fr);
+    w.conquer(t(), id, en).unwrap();
+    assert_eq!((w.home_of(id), w.assimilated_pct(id)), (Some(fr), 0));
+    let raw = w.land_price(t(), en, id);
+    let half = super::happiness::AUTHORITY_MS / 2;
+    w.provinces[id as usize - 1].mood.authority_ms = half;
+    assert_eq!(w.authority_price(t(), id), (3000, 1000));
+    assert!(w.land_price(t(), en, id) > raw);
+    let mut back = w.clone();
+    back.conquer(t(), id, fr).unwrap();
+    assert!(!back.authority_pending(id) && back.home_of(id) == Some(fr));
+    w.provinces[id as usize - 1].mood.authority_ms = 1;
+    // до того провинция ничего не даёт (`x:65d2e0`)
+    w.refresh(t());
+    assert_eq!(
+        w.province(id).unwrap().output.yield_,
+        super::tables::Yield::ZERO
+    );
+    w.run_ticks(t(), 1);
+    assert_eq!(w.home_of(id), Some(en));
+    assert!(w.province(id).unwrap().mood.loyalists_ms > 0);
+    w.provinces[id as usize - 1].unrest = Default::default(); // бунт глушит доход так же
+    w.refresh(t());
+    assert_ne!(
+        w.province(id).unwrap().output.yield_,
+        super::tables::Yield::ZERO
+    );
+    // дар — законный сразу
+    w.make_peace(t(), en, fr);
+    w.apply_proposal(t(), en, fr, Proposal::Gift(Gift::Province(id)));
+    assert!(!w.authority_pending(id) && w.home_of(id) == Some(fr));
+}
+
+/// Отозванный купец обижает партнёра (`x:62dbf0`, `TPKS0…3`), разрыв торговли — на двадцать доходов пути.
+#[test]
+fn trade_ends_with_a_grudge() {
+    let (mut w, en, fr) = talk(500);
+    w.apply_proposal(t(), en, fr, Proposal::Trade);
+    let job = super::tables::Profession::Merchant;
+    let id = w.hire(t(), en, job, 1).unwrap();
+    let mode = super::goods::TradeMode::Gold;
+    w.open_trade_route(t(), en, fr, id, mode).unwrap();
+    let rel = w.relation(en, fr);
+    let stars = w.king_talent(en, super::family::Talent::Diplomacy);
+    w.stop_trade(t(), en, id).unwrap();
+    assert_eq!(
+        w.relation(en, fr) as i64,
+        rel as i64 + dt().merchant_recall_rel(stars)
+    );
+    let rel = w.relation(en, fr) as i64;
+    let profit = w.trade_profit(t(), fr, en);
+    w.break_trade(t(), en, fr).unwrap();
+    assert_eq!(w.relation(en, fr) as i64, (rel - profit * 20).max(-1000));
 }

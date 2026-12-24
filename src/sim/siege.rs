@@ -345,7 +345,7 @@ pub enum SiegeEvent {
         battle: BattleId,
         province: ProvinceId,
     },
-    /// Город взят: дальше «взятие власти» (фиолетовый) — `authority_ms` лоялистов.
+    /// Город взят: дальше «взятие власти» (фиолетовый) — ещё `authority_ms`.
     TownTaken {
         province: ProvinceId,
         kingdom: usize,

@@ -479,6 +479,7 @@ impl SimWorld {
         ) {
             return self.defiltrate(t, k, id);
         }
+        self.merchant_recalled(t, k, id);
         self.release_duties(k, id);
         self.refresh(t);
         Ok(())
@@ -489,7 +490,7 @@ impl SimWorld {
         if !self.kingdoms[k].routes.iter().any(|r| r.merchant == id) {
             return Err(ActionError::NothingToDo);
         }
-        self.kingdoms[k].routes.retain(|r| r.merchant != id);
+        self.merchant_recalled(t, k, id);
         self.refresh(t);
         Ok(())
     }

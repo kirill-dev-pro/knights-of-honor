@@ -1144,6 +1144,9 @@ pub struct Combat {
     pub shift: u64,
     /// Опыт маршалам ждёт `KnightTables` (`refresh_battle_edges`): (держава, рыцарь, опыт).
     pub pending_xp: Vec<(usize, KnightId, u32)>,
+    /// Боевой опыт сторон в бою, который сейчас закрывают, — из него счёт войны (Q38, `x:572220`).
+    #[serde(skip)]
+    pub spoils: Option<(BattleId, [u32; 2])>,
     /// Последние исходы (новые в конце).
     pub reports: Vec<BattleReport>,
     /// Памятки ИИ по боям: потери сторон, кто проигрывает, кто решил уйти (Q32).

@@ -1,6 +1,7 @@
 //! Аудиенция у правителя (`message_audience.in2`, дерево разговора — `Defs/Misc/conv_layout.in2`, речь —
 //! `Texts/diplomacy/conv_*.ini`, `ai accept|decline *.ini`) и свиток его предложения
-//! (`message_diploffer.in2`, `ai offer *.in2`) с печатью-значком слева на экране.
+//! (`message_diploffer.in2`, `ai offer *.in2`) с печатью-значком слева на экране. Письма — угрозы, похвалы, вести
+//! о войне и разрыве (`message_diplnotify.in2`, `ai negative|positive message|action *.in2`) — тем же значком.
 //!
 //! Правила меню сняты с 1.05 (Москва, кадры `62`–`67`, `137`…): недоступное — серое, чего ступень
 //! договоров ещё не открыла — нет вовсе; у сюзерена вместо «Объявить войну» — «Провозгласить
@@ -71,7 +72,7 @@ enum Page {
     WedWho,
     WedWhom(MemberId),
     Ok,
-    AskMore(Proposal, u8),
+    AskMore(Proposal, PeaceItem),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -104,6 +105,7 @@ struct Talk {
     first: usize,
     deal: PeaceDeal,
     seed: usize,
+    tone: Tone,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -112,7 +114,7 @@ enum Act {
     Pick(usize),
     Scroll(i32),
     Propose(Proposal, Param),
-    Pay(Proposal, u8),
+    Pay(Proposal, PeaceItem),
     Refuse,
     BreakAll,
     War,
@@ -126,6 +128,8 @@ enum Act {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum OfferAct {
     Answer(bool),
+    Audience,
+    Close,
 }
 
 /// Строка игрока: `&` перед буквицей.
@@ -148,10 +152,33 @@ struct Hits {
     offer: Vec<Hit<OfferAct>>,
 }
 
-/// Показанное предложение: от кого и что.
+/// Развёрнутый свиток.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Scroll {
+    /// От кого и что предлагают.
+    Offer(usize, Proposal),
+    Letter(Letter),
+}
+
+/// Свиток, пришедший раньше прочих.
+fn next_scroll(w: &SimWorld) -> Option<Scroll> {
+    let d = &w.diplomacy;
+    let offer = d.offers.first();
+    match d.letters.first() {
+        Some(l) if offer.is_none_or(|o| l.at_ms + OFFER_TTL_MS < o.until_ms) => {
+            Some(Scroll::Letter(*l))
+        }
+        _ => offer.map(|o| Scroll::Offer(o.from, o.proposal)),
+    }
+}
+
+fn scrolls(w: &SimWorld) -> usize {
+    w.diplomacy.offers.len() + w.diplomacy.letters.len()
+}
+
 #[derive(Resource, Default)]
 struct OfferUi {
-    shown: Option<(usize, Proposal)>,
+    shown: Option<Scroll>,
     /// Курсор над значком, не закрытым окнами.
     icon: bool,
 }
@@ -219,22 +246,15 @@ struct Cx<'a> {
     texts: &'a OrigTexts,
     me: usize,
     k: usize,
+    tone: Tone,
+    /// О чём письмо: `<OTHER_…>`, `<REALM>`.
+    why: Option<PlayerDeed>,
 }
 
 impl Cx<'_> {
     /// Тон собеседника: `conv_strong`, `conv_weak` или `conv_normal`.
     fn tone(&self) -> &'static str {
-        let ratio = self
-            .w
-            .strength_ratio(&DiplTables::from_sim(self.t), self.k, self.me);
-        let [weak, _, _, strong] = self.w.diplomacy.ruler(self.k).profile.tongue();
-        if ratio >= strong {
-            "strong"
-        } else if ratio <= weak {
-            "weak"
-        } else {
-            "normal"
-        }
+        self.tone.key()
     }
 
     fn king(&self, k: usize, case: &str) -> String {
@@ -264,6 +284,7 @@ impl Cx<'_> {
         let who = |s: &str| match s {
             "PLR" => Some(self.me),
             "AI" => Some(self.k),
+            "OTHER" => self.why?.about,
             _ => None,
         };
         let s = match name.split_once('_') {
@@ -271,6 +292,8 @@ impl Cx<'_> {
             Some((a, "NAME")) => self.king(who(a)?, case),
             Some((a, "KINGDOM")) => self.n.kingdom(who(a)?, case),
             _ => match (name, p) {
+                ("REALM", _) => self.n.realm(self.why?.place?, case),
+                ("EUROPE_TITLE", _) => self.texts.one("knights;ultimate emperor"),
                 ("PARAM", Param::Kingdom(x)) => self.n.kingdom(x, case),
                 ("PARAM", Param::Land(x)) => self.n.realm(x, case),
                 ("PARAM", Param::Gold(g)) => g.to_string(),
@@ -637,7 +660,7 @@ fn menu(cx: &Cx, talk: &Talk) -> (Vec<Row>, Vec<Line>) {
                         .collect();
                     let wed = other.items().next().is_some()
                         && !has(|x| *x == PeaceItem::Marriage)
-                        && w.marriage_pair(me, k).is_some();
+                        && w.wedding_pair(me, k).is_some();
                     let bow = !has(|x| *x == PeaceItem::Vassal)
                         && !w.is_vassal(me)
                         && !w.is_vassal(k)
@@ -776,6 +799,31 @@ fn picked_line(cx: &Cx, key: &str, p: Option<Param>, act: Option<Act>) -> Line {
 // ввод
 // ---------------------------------------------------------------------------------------------
 
+/// Прибавка словами: ключ просьбы (`conv_*`), ключ посула (`ai offer *`) и чем их заполнить.
+fn add_on(cx: &Cx, payer: usize, x: PeaceItem) -> (&'static str, &'static str, Param) {
+    let other = if payer == cx.me { cx.k } else { cx.me };
+    match x {
+        PeaceItem::Gold(g) => {
+            let cost = cx.w.gift_cost(cx.t, payer, g);
+            ("askmoregold", "add_otg", Param::Gold(cost))
+        }
+        PeaceItem::Land(p) => ("askmoreland", "add_otl", Param::Land(p)),
+        PeaceItem::Attack(x) => ("askmoreattack", "add_oat", Param::Kingdom(x)),
+        PeaceItem::BreakWith(x) => ("askmorebreaktreaties", "add_obr", Param::Kingdom(x)),
+        PeaceItem::Marriage => {
+            let pair = cx.w.deal_pair(payer, other).map_or(Param::None, |(a, b)| {
+                let (a, b) = if payer == cx.me { (a, b) } else { (b, a) };
+                Param::Pair(a, b)
+            });
+            ("askmoremarriage", "add_mar", pair)
+        }
+        PeaceItem::Trade => ("askmoretrade", "add_trd", Param::None),
+        PeaceItem::NonAggression => ("askmorenap", "add_nap", Param::None),
+        PeaceItem::Alliance => ("askmorealliance", "add_all", Param::None),
+        PeaceItem::Vassal => ("askmorevassal", "add_pce", Param::None),
+    }
+}
+
 /// Реплика собеседника при переходе на страницу; `None` — прежняя остаётся.
 fn page_text(cx: &Cx, page: Page, seed: usize) -> Option<String> {
     let key = match page {
@@ -827,6 +875,7 @@ fn talk_input(
     };
     let act = if talk.with != Some(k) {
         talk.with = Some(k);
+        talk.tone = world.dipl_tone(&t, k, me);
         Act::Go(Page::Main)
     } else {
         if !buttons.just_pressed(MouseButton::Left) {
@@ -842,19 +891,19 @@ fn talk_input(
     let seed = talk.seed;
     // подтверждённое дело меняет мир до ответа
     let mut done: Option<Result<Reply, DiplError>> = None;
-    let mut extra: Option<u8> = None;
+    let mut extra: Option<PeaceItem> = None;
     match act {
         Act::Propose(p, _) => {
-            // нехватка невелика — просит прибавки, мир не трогаем
-            let no = world.dipl_check(&t, me, k, &p).is_ok()
-                && !matches!(p, Proposal::Gift(_))
-                && !world.dipl_verdict(&t, me, k, &p).yes();
-            extra = no.then(|| world.ask_more(&t, me, k, &p)).flatten();
-            if extra.is_none() {
+            // просит прибавки — мир не трогаем
+            if world.dipl_check(&t, me, k, &p).is_ok()
+                && let Answer::More(x) = world.dipl_answer(&t, me, k, &p)
+            {
+                extra = Some(x);
+            } else {
                 done = Some(world.propose(&t, me, k, p));
             }
         }
-        Act::Pay(p, tier) => done = Some(world.propose_paid(&t, me, k, p, tier)),
+        Act::Pay(p, x) => done = Some(world.propose_paid(&t, me, k, p, x)),
         Act::BreakAll => world.break_all(&t, me, k),
         Act::War => done = Some(world.dipl_declare_war(&t, me, k).map(|()| Reply::Accepted)),
         Act::Independence => {
@@ -882,6 +931,8 @@ fn talk_input(
         texts: &texts,
         me,
         k,
+        tone: talk.tone,
+        why: None,
     };
     let go = |talk: &mut Talk, page: Page, text: Option<String>| {
         talk.page = page;
@@ -905,10 +956,10 @@ fn talk_input(
         Act::Pick(i) => talk.picked = Some(i),
         Act::Scroll(d) => talk.first = talk.first.saturating_add_signed(d as isize),
         Act::Propose(p, prm) => {
-            if let Some(tier) = extra {
-                let cost = Param::Gold(w.gift_cost(&t, me, tier));
-                let s = cx.conv("askmoregold", cost, seed);
-                go(&mut talk, Page::AskMore(p, tier), Some(s));
+            if let Some(x) = extra {
+                let (key, _, what) = add_on(&cx, me, x);
+                let s = cx.conv(key, what, seed);
+                go(&mut talk, Page::AskMore(p, x), Some(s));
                 return;
             }
             let yes = matches!(done, Some(Ok(Reply::Accepted)));
@@ -1022,6 +1073,8 @@ fn draw_talk(
         texts: &texts,
         me,
         k,
+        tone: talk.tone,
+        why: None,
     };
     let mut c: Canvas<Act> = Canvas::new(
         &art,
@@ -1140,6 +1193,8 @@ fn draw_slot(
             c.shield(data, period, x, false, 81, y + 5);
             (key("dat", "oat"), Param::Kingdom(x))
         }
+        // договоров в листе мира не бывает
+        Some(PeaceItem::Trade | PeaceItem::NonAggression | PeaceItem::Alliance) => return,
     };
     let pad = IRect::new(20, y + 2, 268, SLOT_H - 4);
     let color = if c.hover(pad) { RUST_HOT } else { RUST };
@@ -1178,10 +1233,16 @@ fn draw_icon(
     let (Some(art), Some(fonts), Some(w), Some(data)) = (art, fonts, world, data) else {
         return;
     };
-    let mut c: Canvas<()> = Canvas::new(&art, &fonts, (ICON.x, ICON.y), pointer.at(Place::BottomLeft), false);
-    let n = w.diplomacy.offers.len();
+    let mut c: Canvas<()> = Canvas::new(
+        &art,
+        &fonts,
+        (ICON.x, ICON.y),
+        pointer.at(Place::BottomLeft),
+        false,
+    );
+    let n = scrolls(&w);
     let shown = usize::from(open.is_open(WinKind::Offer));
-    if let Some(o) = w.diplomacy.offers.first().filter(|_| n > shown) {
+    if let Some(next) = next_scroll(&w).filter(|_| n > shown) {
         let many = n - shown > 1;
         let y = if many { ICON.h } else { 0 };
         c.part("msgi/diplomacy", IRect::new(0, y, ICON.w, ICON.h), 0, 0);
@@ -1194,21 +1255,29 @@ fn draw_icon(
             ft: ft.as_ref().map(|f| &f.0),
             w: &w,
         };
-        let title = texts.one(&format!("ai offer normal;title/{}", code(&o.proposal)));
-        let third = match o.proposal {
-            Proposal::BreakWith(x) | Proposal::AttackOn(x) | Proposal::CallToArms(x) => Some(x),
-            _ => None,
+        let (from, title, third) = match next {
+            Scroll::Offer(from, p) => {
+                let third = match p {
+                    Proposal::BreakWith(x) | Proposal::AttackOn(x) | Proposal::CallToArms(x) => {
+                        Some(x)
+                    }
+                    _ => None,
+                };
+                let title = texts.one(&format!("ai offer normal;title/{}", code(&p)));
+                (from, title, third)
+            }
+            Scroll::Letter(l) => (l.from, letter_title(&texts, &l), None),
         };
         let title = expand(&title, 0, |name, case| {
             let case = if case.is_empty() { "base" } else { case };
             match name {
-                "AI_KINGDOM" => Some(names.kingdom(o.from, case)),
+                "AI_KINGDOM" => Some(names.kingdom(from, case)),
                 "PARAM" => third.map(|x| names.kingdom(x, case)),
                 _ => None,
             }
         });
         let title = if title.is_empty() {
-            names.kingdom(o.from, "base")
+            names.kingdom(from, "base")
         } else {
             title
         };
@@ -1227,18 +1296,17 @@ fn icon_pointer(
     mut pointer: ResMut<UiPointer>,
     mut ui: ResMut<OfferUi>,
 ) {
-    let n = world.map_or(0, |w| w.diplomacy.offers.len());
-    let on = ui.shown.is_none()
-        && n > 0
-        && !pointer.over_ui
-        && pointer.over(Place::BottomLeft, ICON);
+    let n = world.map_or(0, |w| scrolls(&w));
+    let on =
+        ui.shown.is_none() && n > 0 && !pointer.over_ui && pointer.over(Place::BottomLeft, ICON);
     ui.icon = on;
     if on {
         pointer.claim(Place::BottomLeft);
     }
 }
 
-/// Щелчок по значку, «Принять» и «Отказать»; закрытый без ответа свиток — отказ.
+/// Щелчок по значку и кнопки свитка. На первый отказ держава может добавить прибавку — свиток остаётся; закрытый без
+/// ответа — отказ.
 #[allow(clippy::too_many_arguments)]
 fn offer_input(
     buttons: Res<ButtonInput<MouseButton>>,
@@ -1248,49 +1316,113 @@ fn offer_input(
     world: Option<ResMut<SimWorldRes>>,
     mut open: ResMut<OpenWindows>,
     mut ui: ResMut<OfferUi>,
+    mut diplo: ResMut<DiploUi>,
 ) {
     let (Some(t), Some(mut w)) = (tables, world) else {
         return;
     };
-    let find = |w: &SimWorld, (from, p): (usize, Proposal)| {
-        w.diplomacy
-            .offers
-            .iter()
-            .position(|o| o.from == from && o.proposal == p)
-    };
-    if let Some(key) = ui.shown {
-        let Some(i) = find(&w, key) else {
-            // срок вышел
-            ui.shown = None;
-            open.close(WinKind::Offer);
-            return;
-        };
-        let answer = if !open.is_open(WinKind::Offer) {
-            Some(false)
-        } else if buttons.just_pressed(MouseButton::Left) {
-            pointer
-                .at(Place::Center)
-                .and_then(|v| hit_at(&hits.offer, v))
-                .and_then(|h| h.act)
-                .map(|OfferAct::Answer(yes)| yes)
-        } else {
-            None
-        };
-        if let Some(yes) = answer {
-            let r = w.answer_offer(&t, i, yes);
-            info!("предложение {key:?}: {yes} → {r:?}");
-            ui.shown = None;
-            open.close(WinKind::Offer);
+    let click = buttons.just_pressed(MouseButton::Left);
+    let Some(shown) = ui.shown else {
+        if ui.icon && click {
+            ui.shown = next_scroll(&w);
+            open.open(WinKind::Offer);
         }
         return;
+    };
+    let act = click
+        .then(|| pointer.at(Place::Center))
+        .flatten()
+        .and_then(|v| hit_at(&hits.offer, v))
+        .and_then(|h| h.act)
+        .filter(|_| open.is_open(WinKind::Offer));
+    let closed = !open.is_open(WinKind::Offer);
+    let d = &w.diplomacy;
+    let done = match shown {
+        Scroll::Offer(from, p) => {
+            match (d.offers.iter()).position(|o| o.from == from && o.proposal == p) {
+                // срок вышел
+                None => true,
+                Some(i) if closed => {
+                    w.ignore_offer(&t, i);
+                    true
+                }
+                Some(i) => match act {
+                    Some(OfferAct::Answer(yes)) => {
+                        let r = w.answer_offer(&t, i, yes);
+                        info!("предложение {shown:?}: {yes} → {r:?}");
+                        r != Ok(Reply::Sweetened)
+                    }
+                    _ => false,
+                },
+            }
+        }
+        Scroll::Letter(l) => {
+            let gone = !d.letters.contains(&l);
+            let done = gone || closed || act.is_some();
+            if done {
+                w.diplomacy.letters.retain(|x| *x != l);
+            }
+            if act == Some(OfferAct::Audience) {
+                diplo.aim(Some(l.from));
+                open.open(WinKind::Diplomacy);
+            }
+            done
+        }
+    };
+    if done {
+        ui.shown = None;
+        open.close(WinKind::Offer);
     }
-    if ui.icon
-        && buttons.just_pressed(MouseButton::Left)
-        && let Some(o) = w.diplomacy.offers.first()
-    {
-        ui.shown = Some((o.from, o.proposal));
-        open.open(WinKind::Offer);
+}
+
+/// Таблица письма: `ai negative|positive message|action <тон>`; вторая — о пленных.
+fn letter_table(l: &Letter, tone: &str) -> String {
+    let mood = if l.kind == LetterKind::Pleased {
+        "positive"
+    } else {
+        "negative"
+    };
+    let what = if l.done { "action" } else { "message" };
+    format!("ai {mood} {what} {tone}")
+}
+
+fn letter_title(texts: &OrigTexts, l: &Letter) -> String {
+    let table = letter_table(l, "normal");
+    let s = texts.one(&format!("{table};title/{}", l.kind.key()));
+    if s.is_empty() {
+        texts.one(&format!("{table};title/default"))
+    } else {
+        s
     }
+}
+
+/// Письмо державы (`x:5a2e30`): сперва своим тоном и с причиной, потом ровным, потом без причины. О чужом деле
+/// говорят строки, где названа третья держава.
+fn letter_text(cx: &Cx, l: &Letter, seed: usize) -> String {
+    let why = l.why.and_then(|d| d.deed.key());
+    let why = why.or(l.poor.then_some("no_trade_profit"));
+    for reason in why.into_iter().chain(["no_reason"]) {
+        for tone in [l.tone.key(), "normal"] {
+            let table = letter_table(l, tone);
+            let all = cx.texts.all(&format!("{table};{}/{reason}", l.kind.key()));
+            let gossip = |s: &&String| s.contains("<OTHER_");
+            let about = l.why.is_some_and(|d| d.about.is_some()) && all.iter().any(|s| gossip(&s));
+            let fit: Vec<_> = all.iter().filter(|s| gossip(s) == about).collect();
+            let greet = cx
+                .say(&format!("{table};greetings"), Param::None, seed)
+                .unwrap_or_default();
+            for i in 0..fit.len() {
+                let s = expand(fit[(seed + i) % fit.len()], seed / 3, |n, c| match n {
+                    "GREET" => Some(greet.clone()),
+                    _ => cx.tag(Param::None, n, c),
+                });
+                if !s.contains('<') {
+                    return s.replace('@', "\n");
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 /// Условия мира словами: `pce1` … `pce5` из `ai peace offer`.
@@ -1318,6 +1450,9 @@ fn terms(cx: &Cx, p: PeaceTerms) -> Option<(bool, Vec<String>)> {
                 PeaceItem::Vassal => ("btn_ovs", Param::None),
                 PeaceItem::BreakWith(x) => ("btn_dbr", Param::Kingdom(x)),
                 PeaceItem::Attack(x) => ("btn_dat", Param::Kingdom(x)),
+                PeaceItem::Trade => ("trade", Param::None),
+                PeaceItem::NonAggression => ("nap", Param::None),
+                PeaceItem::Alliance => ("alliance", Param::None),
             };
             plain(&cx.label(key, p))
         })
@@ -1325,10 +1460,18 @@ fn terms(cx: &Cx, p: PeaceTerms) -> Option<(bool, Vec<String>)> {
     Some((claim, words))
 }
 
-fn offer_text(cx: &Cx, o: &Proposal, seed: usize) -> String {
+fn offer_text(cx: &Cx, o: &Proposal, extra: Option<PeaceItem>, seed: usize) -> String {
+    if let Some(x) = extra {
+        let (_, key, what) = add_on(cx, cx.k, x);
+        return cx
+            .say(&format!("ai offer {};{key}", cx.tone()), what, seed)
+            .or_else(|| cx.say(&format!("ai offer normal;{key}"), what, seed))
+            .unwrap_or_default()
+            .replace('@', "\n");
+    }
     // вассальная пара и свадьба ИИ: имена — как у первой подходящей пары
-    let prm = match (o, cx.w.marriage_pair(cx.me, cx.k)) {
-        (Proposal::Marriage, Some((a, b))) => Param::Pair(a, b),
+    let prm = match (o, cx.w.wedding_pair(cx.k, cx.me)) {
+        (Proposal::Marriage, Some((b, a))) => Param::Pair(a, b),
         _ => param(cx.w, cx.t, cx.k, cx.me, o),
     };
     let greet = cx
@@ -1386,7 +1529,7 @@ fn draw_offer(
     mut root: Single<(Entity, &mut Surface), With<OfferRoot>>,
 ) {
     hits.offer.clear();
-    let Some((k, prop)) = ui.shown.filter(|_| open.is_open(WinKind::Offer)) else {
+    let Some(shown) = ui.shown.filter(|_| open.is_open(WinKind::Offer)) else {
         return;
     };
     let (Some(art), Some(fonts), Some(data), Some(session), Some(t), Some(kt), Some(w)) =
@@ -1395,6 +1538,20 @@ fn draw_offer(
         return;
     };
     let Some(me) = w.player else { return };
+    let offer = match shown {
+        Scroll::Offer(k, p) => {
+            let mut all = w.diplomacy.offers.iter();
+            let Some(o) = all.find(|o| o.from == k && o.proposal == p) else {
+                return;
+            };
+            Some(o)
+        }
+        Scroll::Letter(_) => None,
+    };
+    let (k, tone, why) = match shown {
+        Scroll::Offer(k, _) => (k, offer.map_or(Tone::Normal, |o| o.tone), None),
+        Scroll::Letter(l) => (l.from, l.tone, l.why),
+    };
     let cx = Cx {
         w: &w,
         t: &t,
@@ -1407,6 +1564,8 @@ fn draw_offer(
         texts: &texts,
         me,
         k,
+        tone,
+        why,
     };
     let mut c: Canvas<OfferAct> =
         Canvas::new(&art, &fonts, (OFFER.x, OFFER.y), pointer.at(Place::Center), false);
@@ -1471,28 +1630,49 @@ fn draw_offer(
         None,
         IRect::new(50, 243, 340, 36),
     );
-    let seed = w
-        .diplomacy
-        .offers
-        .iter()
-        .find(|o| o.from == k && o.proposal == prop)
-        .map_or(0, |o| (o.until_ms / 1000) as usize);
+    let text = match (shown, offer) {
+        (Scroll::Letter(l), _) => letter_text(&cx, &l, (l.at_ms / 1000) as usize),
+        (Scroll::Offer(_, p), Some(o)) => {
+            offer_text(&cx, &p, o.extra, (o.until_ms / 1000) as usize)
+        }
+        _ => return,
+    };
+    let (at, wide) = match shown {
+        Scroll::Offer(..) => ((36, 286), 360),
+        Scroll::Letter(_) => ((35, 281), 376),
+    };
+    let ink = rgb(19, 14, 14);
     c.text(
-        offer_text(&cx, &prop, seed),
+        text,
         "dipl_title",
-        rgb(19, 14, 14),
+        ink,
         None,
-        36,
-        286,
+        at.0,
+        at.1,
         Align::Left,
-        Some(360),
+        Some(wide),
     );
-    for (key, y, yes) in [("accept", 401, true), ("decline", 420, false)] {
+    // кнопка по центру места шириной `room`: `draw_line` ставит от правого края
+    let mut button = |key: &str, (x, y): (i32, i32), room: i32, act: OfferAct| {
         let label = texts.one(&format!("diplui;{key}"));
         let w = fonts.measure(FONT, &plain(&label)) as i32;
-        // по центру 65 px: `draw_line` ставит от правого края
-        let r = IRect::new(342, y, (65 + w) / 2, 19);
-        draw_line(&mut c, &label, true, r.offset(0, 5), OfferAct::Answer(yes));
+        draw_line(
+            &mut c,
+            &label,
+            true,
+            IRect::new(x, y, (room + w) / 2, 19),
+            act,
+        );
+    };
+    match shown {
+        Scroll::Offer(..) => {
+            button("accept", (342, 406), 65, OfferAct::Answer(true));
+            button("decline", (342, 425), 65, OfferAct::Answer(false));
+        }
+        Scroll::Letter(_) => {
+            button("audience", (290, 395), 120, OfferAct::Audience);
+            button("close", (290, 420), 120, OfferAct::Close);
+        }
     }
     let (e, s) = &mut *root;
     hits.offer = c.finish(&mut commands, *e, s);
