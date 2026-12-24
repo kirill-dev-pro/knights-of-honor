@@ -2,7 +2,9 @@
 
   python3 battle_rt_fixture.py start.bin [rest.bin ...] > docs/calibration/battle-rt/NAME.json
 
-The first sample gives both armies (type, men, level, morale, position, facing by the army axis); the whole
+The first sample gives both armies (type, men, level, morale, position, facing by the army axis; `target` is the index
+of the enemy squad or null), the last created squad first: the memory order is not the creation order, and the AI takes
+its tasks by the latter. The whole
 recording gives the curve [game seconds since the first sample, men of army A, men of army B].
 """
 import json, sys
@@ -27,10 +29,13 @@ def main():
             if t0 is None:
                 t0 = g
                 armies = sorted({s.army for s in sq if s.army})
-                for s in sq:
+                made = sorted(sq, key=lambda s: -s.h)
+                at = {s.h: i for i, s in enumerate(made)}
+                for s in made:
                     home[s.a] = armies.index(s.army)
                     squads.append(dict(army=armies.index(s.army), unit=TYPES[s.type], men=s.n, level=s.lvl & 255,
-                                       morale=s.morale, marshal=s.type in (2, 3), x=s.x, y=s.y, layer=s.k))
+                                       morale=s.morale, marshal=s.type in (2, 3), x=s.x, y=s.y, layer=s.k,
+                                       target=at.get(s.enemy)))
             if g - last < 5000: continue
             last = g; men = [0, 0]
             for s in sq:

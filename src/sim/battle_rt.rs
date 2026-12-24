@@ -584,6 +584,9 @@ pub struct RtSquad {
     pub path_to: P,
     #[serde(default)]
     pub path_ms: u64,
+    /// Чем занят по раздаче ИИ прошлого круга — вражеский отряд (`+0x1d4`); стоящий в «Hold» его помнит.
+    #[serde(default)]
+    pub duty: Option<u16>,
     pub stamina: i32,
     /// Запас натиска после контакта (0 — контакта не было).
     pub charge: i32,
@@ -1092,6 +1095,7 @@ impl RtBattle {
             route: Vec::new(),
             path_to: n.pos,
             path_ms: 0,
+            duty: None,
             stamina: if u.hp > 0 { 0 } else { STAMINA },
             charge: 0,
             charge_ms: 0,
@@ -2057,10 +2061,9 @@ impl RtBattle {
             .last()
             .is_some_and(|&t| now.saturating_sub(t) < 2000);
         let again = s.status != Status::Retreating;
-        // `x:69cc80`: одного касания мало, нужна свежая потеря — иначе отряд подходит и отходит без конца. В штурме
-        // касание оставлено: без него к 75-й секунде у обороны 97 человек вместо 138, а в записи VM — 180
-        let pressed = self.wall.is_some() && s.contact_ms + 5000 > now;
-        if m <= lv.retreat && !s.stand && again && (recent || pressed) {
+        // `x:69cc80`: одного касания мало, нужна свежая потеря — иначе отряд подходит и отходит без конца. В замке и
+        // на его стене (`GetCastleIn`, `x:68ec20`) не отходит никто, ни город, ни осаждающие
+        if m <= lv.retreat && !s.stand && again && recent && !self.in_castle(i) {
             self.retreat(bt, i, now);
         }
     }
@@ -2218,6 +2221,12 @@ impl RtBattle {
             .filter(|&j| self.squads[j].status != Status::Fleeing)
             .map(|j| (self.gap(i, j), j))
             .filter(|&(d, j)| d <= range && !self.walled_off(i, j))
+            // `x:6999d0`: ближний бой замечает лишь тех, кто на том же слое и по ту же сторону стены
+            .filter(|&(_, j)| {
+                self.squads[i].arrows_max > 0
+                    || self.squads[i].up == self.squads[j].up
+                        && self.in_castle(i) == self.in_castle(j)
+            })
             .min()
             .map(|(_, j)| j)
     }
@@ -2497,19 +2506,14 @@ impl RtBattle {
         t.pos + r.along(off.clamp(-half, half))
     }
 
-    /// Шаг центра к точке. `true` — дошёл. Центр ждёт бойцов, если они отстали в среднем больше чем на два
-    /// шага строя (в схватке их держат удары), — кроме отхода и бегства.
+    /// Шаг центра к точке. `true` — дошёл.
     fn advance(&mut self, bt: &BattleTables, i: usize, to: Spot, now: u64, flight: bool) -> bool {
         let u = bt.rt(self.squads[i].unit);
         let s = &self.squads[i];
         let afloat = self.in_water(s.pos);
-        let late = if afloat {
-            let mut men = self.men_of(i).map(|m| &self.men[m]);
-            men.any(|x| x.alive() && x.pos.dist(s.pos) > ABOARD)
-        } else {
-            self.lag(i) > 2 * s.spacing as i64 * PX
-        };
-        if !flight && late {
+        // на плоту ждут всех; на суше центр отставших не ждёт: в VM строй в схватке отстаёт на 80…280 px, а центр идёт
+        let mut men = self.men_of(i).map(|m| &self.men[m]);
+        if afloat && !flight && men.any(|x| x.alive() && x.pos.dist(s.pos) > ABOARD) {
             return false;
         }
         let mut v = match s.gait {
@@ -2621,36 +2625,56 @@ impl RtBattle {
         if dir.dot(s.face) * 1000 > 924 * DIR * DIR || self.in_water(s.pos) {
             return;
         }
-        let side = dir.right();
+        // путь целиком: дальше слой другой — туда центр не перескочит (`x:69e1e0`, флаг 1 узла)
+        let up = s.up;
+        let mut path = vec![s.pos];
+        if s.route.is_empty() {
+            path.push(way);
+        }
+        path.extend(
+            s.route
+                .iter()
+                .take_while(|&&(_, u)| u == up)
+                .map(|&(p, _)| p),
+        );
+        let ahead = |p: P| {
+            let (mut best, mut at, mut gone) = (i64::MAX, 0, 0);
+            for w in path.windows(2) {
+                let d = w[1] - w[0];
+                let l = d.norm();
+                let k = d
+                    .unit()
+                    .map_or(0, |u| ((p - w[0]).dot(u) / DIR).clamp(0, l));
+                let q = d.unit().map_or(w[0], |u| w[0] + u.along(k));
+                if p.dist(q) < best {
+                    (best, at) = (p.dist(q), gone + k);
+                }
+                gone += l;
+            }
+            (best <= FRONT_NEAR).then_some(at)
+        };
         let lead = self
             .men_of(i)
             .map(|m| &self.men[m])
-            .filter(|x| x.alive() && x.up == s.up && x.climb.is_none())
-            .map(|x| x.pos - s.pos)
-            .filter(|a| (a.dot(side) / DIR).abs() <= FRONT_NEAR)
-            .map(|a| a.dot(dir) / DIR)
+            .filter(|x| x.alive() && x.up == up && x.climb.is_none())
+            .filter_map(|x| ahead(x.pos))
             .max()
-            .unwrap_or(0)
-            .min(d.norm());
-        if lead > 0 {
-            self.leap(bt, i, s.pos + dir.along(lead), dir, now);
+            .unwrap_or(0);
+        if lead == 0 {
+            return;
         }
-    }
-
-    /// Среднее отставание бойцов от мест. Один считается не дальше четырёх шагов строя: двое, застрявшие в
-    /// чужом строю, отряд не держат.
-    fn lag(&self, i: usize) -> i64 {
-        let s = &self.squads[i];
-        let far = 4 * s.spacing as i64 * PX;
-        let sum: i64 = self
-            .men_of(i)
-            .filter(|&m| self.men[m].alive())
-            .map(|m| {
-                let at = s.slot_pos(self.men[m].slot as usize);
-                self.men[m].pos.dist(at).min(far)
-            })
-            .sum();
-        sum / s.alive.max(1) as i64
+        let (mut left, mut to, mut k) = (lead, s.pos, 0);
+        for w in path.windows(2) {
+            let l = w[0].dist(w[1]);
+            if left <= l {
+                to = w[0] + (w[1] - w[0]).unit().map_or(P::default(), |u| u.along(left));
+                break;
+            }
+            (left, to, k) = (left - l, w[1], k + 1);
+        }
+        let s = &mut self.squads[i];
+        s.route.drain(..k.min(s.route.len()));
+        self.leap(bt, i, to, dir, now);
     }
 
     pub fn in_water(&self, p: P) -> bool {
@@ -3169,8 +3193,7 @@ impl RtBattle {
         let s = &self.squads[me.squad as usize];
         let r = 32 * PX + s.spacing as i64 * PX * 3 / 4;
         let away = me.pos.dist(s.slot_pos(me.slot as usize)) > s.spacing as i64 * PX
-            && now.saturating_sub(s.moved_ms) < 500
-            && s.enemy.is_some();
+            && now.saturating_sub(s.moved_ms) < 200;
         let nav = self.ground();
         let mut best: Option<(i64, u32)> = None;
         grid.near(me.pos, |j| {

@@ -123,7 +123,7 @@ impl RtBattle {
     }
 
     /// Отряд в городе или на его стене.
-    fn in_castle(&self, i: usize) -> bool {
+    pub(super) fn in_castle(&self, i: usize) -> bool {
         let s = &self.squads[i];
         self.wall.is_some() && (s.up || self.ground().is_some_and(|n| n.inside(s.pos)))
     }
@@ -397,12 +397,14 @@ impl RtBattle {
         let mut assigned = 0;
         let mut seen = [0usize; 5];
         let mut held: Vec<Option<usize>> = vec![None; self.squads.len()];
+        let mut lists: Vec<usize> = Vec::new();
         for (k, t) in self.tasks(side, &mine, machines).into_iter().enumerate() {
             let marshal = matches!(t, Task::Squad(j) if self.squads[j].guard);
             let q = t.quota(side, marshal);
             let rank = &mut seen[t.kind()];
             *rank += 1;
             if q.tasks > 0 && *rank > q.tasks {
+                lists.push(0);
                 continue;
             }
             let melee = matches!(t, Task::Tower(_) | Task::Gate(_));
@@ -421,7 +423,7 @@ impl RtBattle {
                         if self.duel(bt, i, j, far).is_none() {
                             continue;
                         }
-                        (s.order == Order::Attack { squad: j as u16 }, self.gap(i, j))
+                        (s.duty == Some(j as u16), self.gap(i, j))
                     }
                     Task::Gate(p) | Task::Tower(p) | Task::Ladders(p) | Task::Breach(p) => {
                         (s.home.dist(p) < 100 * PX, s.pos.dist(p))
@@ -436,24 +438,46 @@ impl RtBattle {
                     d,
                 };
                 let at = can.iter().position(|o| self.sooner(bt, t, o, &c));
+                // последнего отряда у задачи не отнимают, и занятый встаёт не дальше, чем их там останется
+                let spare = held[i].map(|h| lists[h].saturating_sub(1));
+                if spare.is_some_and(|n| at.unwrap_or(can.len()) >= n) {
+                    continue;
+                }
+                let r = far as usize;
+                let kind = |can: &[Cand]| can.iter().filter(|c| c.shoots == far).count();
+                if at.is_none() && kind(&can) >= q.men[r] {
+                    continue;
+                }
                 can.insert(at.unwrap_or(can.len()), c);
+                if kind(&can) > q.men[r]
+                    && let Some(last) = can.iter().rposition(|c| c.shoots == far)
+                {
+                    can.remove(last);
+                }
+                if q.total > 0 && can.len() > q.total {
+                    can.pop();
+                }
             }
+            lists.push(can.len());
             let mut n = [0; 2];
             for Cand { i, shoots, .. } in can {
                 let r = shoots as usize;
-                if n[r] >= q.men[r] || q.total > 0 && n[0] + n[1] >= q.total {
-                    continue;
-                }
                 n[r] += 1;
                 if task[i].is_none() {
                     assigned += 1;
                 }
-                if task[i].is_some() || n[0] + n[1] <= q.first || n[r] <= q.keep[r] {
+                if n[0] + n[1] <= q.first || n[r] <= q.keep[r] {
                     pool.retain(|&x| x != i);
                 }
                 task[i] = Some(t);
                 held[i] = Some(k);
             }
+        }
+        for &i in &mine {
+            self.squads[i].duty = match task[i] {
+                Some(Task::Squad(j)) => Some(j as u16),
+                _ => None,
+            };
         }
         let front: Vec<usize> = mine
             .iter()
@@ -711,6 +735,12 @@ impl RtBattle {
             (s.legs, s.legs_ms, s.legs_to) = (legs, now + 1000, to);
         }
         let s = &mut self.squads[i];
+        // вошёл в блок — идёт уже к середине следующего: в VM (`field-idle-2`) курс меняется ровно на границах блоков
+        let block = |p: P| (p.x / PX / BLOCK, p.y / PX / BLOCK);
+        let here = s.legs.iter().rposition(|&p| block(p) == block(s.pos));
+        if let Some(k) = here {
+            s.legs.drain(..=k);
+        }
         // шаг в сторону мимо своих мог провести мимо точки
         while let [p, q, ..] = s.legs[..]
             && s.pos.dist(q) < p.dist(q)
@@ -838,15 +868,7 @@ impl RtBattle {
             at = back[id(at.0, at.1)];
         }
         way.reverse();
-        // точки на одной прямой — одна
-        let mut out: Vec<P> = Vec::new();
-        for (k, &p) in way.iter().enumerate() {
-            let straight = k > 0 && way.get(k + 1).is_some_and(|&q| q - p == p - way[k - 1]);
-            if !straight {
-                out.push(p);
-            }
-        }
-        out
+        way
     }
 
     /// Силы вокруг отряда в [`BattleTables::nearby_range`] px по сторонам [`quarter`]: врага и своих

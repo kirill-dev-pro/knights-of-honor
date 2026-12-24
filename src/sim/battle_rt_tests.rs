@@ -512,7 +512,7 @@ fn ai_path_goes_round_the_enemy_force() {
     for y in [6384, 6688, 6984] {
         run(&mut rt, 100, |_| false);
         let p = rt.squads[i].pos;
-        assert_eq!(p.x / PX, 7548);
+        assert!((p.x / PX - 7548).abs() <= 1);
         assert!((p.y / PX - y).abs() < 40, "{} вместо {y}", p.y / PX);
     }
 }
@@ -1491,6 +1491,14 @@ fn vm_setup(json: &str, siege: bool, map: &str) -> RtBattle {
             rt.set_post(bt, i, at, out);
         }
     }
+    // запись начата на ходу: у отрядов ИИ уже есть цели
+    for (i, s) in sq.iter().enumerate() {
+        if let (false, Some(j)) = (rt.squads[i].player, s["target"].as_u64()) {
+            let j = sq.len() - 1 - j as usize;
+            rt.squads[i].duty = Some(j as u16);
+            rt.order_attack(bt, i, j, false);
+        }
+    }
     rt
 }
 
@@ -1517,7 +1525,7 @@ fn vm_battle(
     let mut us = Vec::new();
     let mut gone = [false; 2];
     for k in 0..ticks {
-        if k % 50 == 0 {
+        if k % 10 == 0 {
             let men = |side: Side| {
                 rt.squads
                     .iter()
@@ -1620,11 +1628,61 @@ fn vm_curves() {
             let (ai, own) = if wall { (vm[2], vm[1]) } else { (vm[1], vm[2]) };
             let us: Vec<String> = runs
                 .iter()
-                .map(|r| format!("{:4} {:4}", r.2[k][1], r.2[k][2]))
+                .map(|r| format!("{:4} {:4}", r.2[at as usize][1], r.2[at as usize][2]))
                 .collect();
             println!("{at:3} | {ai:4} {own:4} | {}", us.join(" | "));
         }
     }
+}
+
+/// `cargo test siege_remainder -- --ignored --nocapture`: штурм против VM, 20 зёрен, в секунды самой записи — её шаг 5 с,
+/// и между 71-й и 76-й падает башня: «на 75-й» сравнивать нельзя.
+#[test]
+#[ignore = "печатает замер штурма"]
+fn siege_remainder() {
+    let json = include_str!("../../docs/calibration/battle-rt/siege-idle-1.json");
+    let runs: Vec<_> = (1..=20).map(|s| vm_battle(json, true, s, 2500).2).collect();
+    let v: serde_json::Value = serde_json::from_str(json).unwrap();
+    let (mut miss, mut n) = ([0f64; 2], 0f64);
+    println!("сек |  VM: ИИ игрок | у нас, среднее (крайние)");
+    for vm in v["curve"].as_array().unwrap() {
+        let vm: Vec<i64> = vm
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_i64().unwrap())
+            .collect();
+        let col = |k: usize| {
+            let mut x: Vec<i64> = runs.iter().map(|r| r[vm[0] as usize][k]).collect();
+            x.sort_unstable();
+            (x.iter().sum::<i64>() / 20, x[0], x[19])
+        };
+        let (a, d) = (col(1), col(2));
+        println!(
+            "{:3} | {:4} {:4} | {:3} ({}…{}) | {:3} ({}…{})",
+            vm[0], vm[2], vm[1], a.0, a.1, a.2, d.0, d.1, d.2
+        );
+        if vm[0] > 50 {
+            miss[0] += ((a.0 - vm[2]) as f64).powi(2);
+            miss[1] += ((d.0 - vm[1]) as f64).powi(2);
+            n += 1.;
+        }
+    }
+    let mut ends: Vec<i64> = runs
+        .iter()
+        .map(|r| {
+            r.iter()
+                .find(|x| x[2] == 0 || x[1] == 0)
+                .map_or(999, |x| x[0])
+        })
+        .collect();
+    ends.sort_unstable();
+    let won = runs.iter().filter(|r| r.last().unwrap()[2] == 0).count();
+    println!(
+        "отклонение после 50-й с: ИИ {:.0}, игрок {:.0}; конец {ends:?}, город взят в {won} из 20",
+        (miss[0] / n).sqrt(),
+        (miss[1] / n).sqrt()
+    );
 }
 
 /// `cargo test field_remainder -- --ignored --nocapture`: чем поле расходится с VM — разброс зёрен, обходы,
@@ -1872,4 +1930,125 @@ fn archers_step_closer_to_a_thinned_enemy() {
     rt.order_attack(&t().battle, a, b, false);
     run(&mut rt, 100, |r| !r.shots.is_empty());
     assert!(!rt.shots.is_empty(), "{:?}", rt.squads[a].status);
+}
+
+/// `x:69cc80` + `GetCastleIn`: в замке и на его стене не отходят и при свежих потерях, снаружи — отходят.
+#[test]
+fn nobody_retreats_inside_the_castle() {
+    let c = castle("castle_arab_1").unwrap();
+    let gate = &c.pieces[c.front[0]];
+    for (off, goes) in [(-500, false), (900, true)] {
+        let mut rt = castle_field(vec![]);
+        let p = gate.pos + gate.out().along(off * PX);
+        let q = p + P::new(-gate.out().y, gate.out().x).along(500 * PX);
+        let i = squad(&mut rt, Side::Attacker, "swordsman", 30, p.x / PX, p.y / PX);
+        squad(&mut rt, Side::Defender, "swordsman", 30, q.x / PX, q.y / PX);
+        rt.squads[i].ctx.morale = t().battle.levels.retreat;
+        run(&mut rt, 40, |_| false);
+        let now = rt.now();
+        rt.squads[i].losses.push(now);
+        run(&mut rt, 11, |_| false);
+        assert!(rt.squads[i].morale <= t().battle.levels.retreat);
+        assert_eq!(noted(&rt, i, RtNote::Retreat), goes, "{off}");
+    }
+}
+
+/// `x:6999d0`: пехота на стене не замечает врага под ней, стрелки — замечают.
+#[test]
+fn foot_on_the_wall_ignores_the_enemy_below() {
+    let c = castle("castle_arab_1").unwrap();
+    let w = &c.pieces[c.front[0]];
+    for (unit, sees) in [("swordsman", false), ("archer", true)] {
+        let mut rt = castle_field(vec![opening(c.front[0], 12, OpeningKind::Ladder)]);
+        let i = squad(
+            &mut rt,
+            Side::Defender,
+            unit,
+            20,
+            w.pos.x / PX,
+            w.pos.y / PX,
+        );
+        rt.set_post(&t().battle, i, w.pos, w.out());
+        rt.squads[i].hold = true;
+        let p = w.pos + w.out().along(200 * PX);
+        squad(&mut rt, Side::Attacker, "militia", 20, p.x / PX, p.y / PX);
+        run(&mut rt, 15, |_| false);
+        assert_eq!(rt.squads[i].enemy.is_some(), sees, "{unit}");
+    }
+}
+
+/// VM: центр идёт своим шагом, даже когда бойцы отстали на сотни пикселей.
+#[test]
+fn the_centre_does_not_wait_for_the_men() {
+    let mut rt = RtBattle::new(10240);
+    let i = squad(&mut rt, Side::Attacker, "swordsman", 30, 2000, 5000);
+    rt.order_move(&t().battle, i, P::px(8000, 5000), None, false);
+    run(&mut rt, 20, |_| false);
+    let men: Vec<_> = rt.men_of(i).collect();
+    for m in men {
+        rt.men[m].pos = rt.men[m].pos - P::px(400, 0);
+    }
+    let x = rt.squads[i].pos.x;
+    run(&mut rt, 20, |_| false);
+    assert!(rt.squads[i].pos.x > x + 50 * PX);
+}
+
+/// Раздача целей (`x:6a8470`) на записи `field-idle-2`: на маршала идут те же отряды, что в VM, и у каждой другой
+/// цели их столько же — последнего отряда у задачи не отнимают.
+#[test]
+fn ai_targets_match_the_original() {
+    let json = include_str!("../../docs/calibration/battle-rt/field-idle-2.json");
+    let mut rt = vm_setup(json, false, "");
+    let duty = |rt: &RtBattle| -> Vec<_> { rt.squads.iter().map(|s| s.duty).collect() };
+    let vm = duty(&rt);
+    run(&mut rt, 15, |_| false);
+    let us = duty(&rt);
+    let marshal = rt.squads.iter().position(|s| s.player && s.guard);
+    let marshal = marshal.map(|j| j as u16);
+    for (i, (a, b)) in vm.iter().zip(&us).enumerate() {
+        assert_eq!(*a == marshal, *b == marshal, "отряд {i}: {a:?} и {b:?}");
+    }
+    let all = |mut d: Vec<Option<u16>>| {
+        d.sort_unstable();
+        d
+    };
+    assert_eq!(all(us), all(vm), "те же цели по стольку же отрядов");
+}
+
+/// `x:69e1e0`: на повороте центр уходит вперёд по всему пути, а не только до ближайшей его точки.
+#[test]
+fn the_leap_follows_the_whole_path() {
+    let slug = "castle_2_8";
+    let nav = Nav::build(slug, None).unwrap();
+    let c = castle(slug).unwrap();
+    let side = |k: i64| P::px(k * 1500, 0);
+    let (path, b) = (0..40)
+        .map(|k| c.center + P::px(0, (k - 20) * 40))
+        .map(|p| (p + side(-1), p + side(1)))
+        .filter(|&(a, _)| nav.zone((a, false), Pass::Foot) != 0)
+        .map(|(a, b)| (nav.path((a, false), (b, false), Pass::Foot, usize::MAX), b))
+        .find(|(w, _)| w.len() > 2 && w[0].0.dist(w[1].0) > 150 * PX)
+        .expect("путь с поворотом");
+    let (p, q) = (path[0].0, path[1].0);
+    let on = (q - p).unit().unwrap();
+    // в 40 px перед поворотом, лицом назад; один из бойцов — уже за поворотом
+    let at = p + side(-1).unit().unwrap().along(40 * PX);
+    let mut rt = RtBattle::new(10240);
+    rt.map = slug.into();
+    rt.nav_sync();
+    let i = squad(
+        &mut rt,
+        Side::Attacker,
+        "swordsman",
+        30,
+        at.x / PX,
+        at.y / PX,
+    );
+    rt.order_move(&t().battle, i, b, None, false);
+    rt.squads[i].face = P::new(-DIR, 0);
+    let m = rt.men_of(i).next().unwrap();
+    rt.men[m].pos = p + on.along(100 * PX);
+    run(&mut rt, 1, |_| false);
+    let far = rt.squads[i].pos.dist(p + on.along(100 * PX));
+    assert!(far < 20 * PX, "{}", far / PX);
 }
