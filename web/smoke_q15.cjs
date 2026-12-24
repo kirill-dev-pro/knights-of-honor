@@ -55,7 +55,10 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await click(...mid(861, 687, 126, 53), 600);
   await waitLog('карта партии', before);
   await page.waitForTimeout(2500);
-  // 1. Tab — король в столице: панель города с армией (f9bea0c); «Вербовать войска» — ополчение и лучники края
+  // 1. Tab — король у столицы, входит в неё: панель города с армией (f9bea0c); «Вербовать войска» — ополчение и лучники края
+  await key('Tab', 1200);
+  // король стоит у ворот (Q38, `x:5fb4f0`): нанимать — войти в город, ПКМ по замку
+  await click(430, 290, 3000, 'right');
   await key('Tab', 1200);
   await click(573, 660, 1200);
   for (const x of [591, 591, 591, 683]) await click(x, 434, 700);

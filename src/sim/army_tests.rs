@@ -90,6 +90,8 @@ pub(super) fn england() -> (SimWorld, usize, ProvinceId, super::army::ArmyId) {
     arm_town(&mut w, t, cap);
     let king = w.kingdoms[k].court.king().unwrap();
     let a = w.create_army(t, kt(), k, king, cap).expect("армия короля");
+    // встаёт у ворот; в город входит по приказу
+    assert!(!w.armies.get(a).unwrap().in_town && w.enter_town(a));
     (w, k, cap, a)
 }
 
@@ -705,6 +707,37 @@ fn wagon_eats_outside_refills_home_camp_halves() {
     assert!(w.provinces[cap as usize - 1].town.food < store);
 }
 
+/// `x:5fb4f0`, запись Q38: король (и игрока тоже) с первых секунд стоит армией из одной гвардии у ворот столицы, не
+/// внутри; следующие маршалы — рядом, а не на нём.
+#[test]
+fn kings_start_with_an_army_at_the_gate() {
+    let t = t();
+    let mut w = high();
+    w.init_courts(kt(), wd());
+    let k = kingdom(&w, "England");
+    w.player = Some(k);
+    let cap = w.kingdoms[k].capital.unwrap();
+    w.set_army_map(line_map(&w, &[cap], 600));
+    let ids = w.raise_armies(t, kt(), k);
+    assert_eq!(ids.len(), 1, "король один");
+    let a = w.armies.get(ids[0]).unwrap();
+    assert_eq!(a.marshal, w.kingdoms[k].court.king());
+    assert_eq!((a.guard, a.squads.len(), a.engines.len()), (10, 0, 0));
+    assert_eq!((a.province, a.in_town), (cap, false));
+    let pos = a.pos;
+    assert!(w.raise_armies(t, kt(), k).is_empty());
+    w.kingdoms[k].treasury.gold = 100_000;
+    for _ in 0..2 {
+        w.hire(t, k, super::tables::Profession::Marshal, 0).unwrap();
+    }
+    let more = w.raise_armies(t, kt(), k);
+    let mut at: Vec<_> = more.iter().map(|&x| w.armies.get(x).unwrap().pos).collect();
+    at.push(pos);
+    at.sort();
+    at.dedup();
+    assert_eq!(at.len(), 3, "никто ни на ком не стоит: {at:?}");
+}
+
 #[test]
 fn army_enters_and_leaves_own_town() {
     let (mut w, k, cap, a) = england();
@@ -713,7 +746,7 @@ fn army_enters_and_leaves_own_town() {
     w.kingdoms[k].treasury.gold = 100_000;
     let other = *w.kingdoms[k].provinces.iter().find(|&&p| p != cap).unwrap();
     w.set_army_map(line_map(&w, &[cap, other], 600));
-    // маршала назначают в город: он внутри и нанимает; в чужом поле — нет
+    // в городе маршал нанимает, в поле — нет
     assert_eq!(w.town_visitor(cap), Some(a));
     let sw = w.recruit_options(t, k, cap, RecruitInto::Army(a));
     let sw = sw.iter().find(|o| o.ok()).unwrap().unit;
@@ -1074,7 +1107,7 @@ fn stub_auto_resolve_after_delay() {
     add_squads(&mut w, a, &["swordsman"; 3]);
     w.order_army(t, a, Order::Attack, Some(Target::Army(b)))
         .unwrap();
-    run_secs(&mut w, 60);
+    run_secs(&mut w, 75);
     assert!(w.armies.battles.is_empty());
     assert!(w.armies.get(b).is_none(), "слабейший разбит");
     let ev = army_events(&mut w);

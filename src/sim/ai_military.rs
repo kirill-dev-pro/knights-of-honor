@@ -25,11 +25,10 @@ use super::army::{
 };
 use super::army_map::{REL_LAND, REL_LAND2, REL_SEA, REL_SEA_FAR, REL_SEA2, dist_mpx};
 use super::army_world::{RecruitBlock, RecruitInto, SquadRef};
-use super::court::Task;
 use super::knights::Skill;
 use super::knights_skills::UnitClass;
 use super::rng::SimRng;
-use super::tables::{Profession, SimTables};
+use super::tables::SimTables;
 use super::world::SimWorld;
 use super::zones::ZoneKind;
 
@@ -104,32 +103,17 @@ impl SimWorld {
         }
     }
 
-    /// Маршалы при дворе без армии, и король тоже, выводят армию у столицы: в памяти игры у каждой державы с
-    /// первых секунд в поле армия короля, через 5 с — и нанятых маршалов (Q38).
+    /// Маршалы двора и король выводят армии ([`SimWorld::raise_armies`]).
     fn ai_raise_armies(&mut self, t: &SimTables, k: usize, now: u64) {
         let Some(kt) = self.ai.kt.0.clone() else {
             return;
         };
-        let marshals: Vec<_> = self.kingdoms[k]
-            .court
-            .knights
-            .iter()
-            .filter(|(_, kn)| kn.profession == Profession::Marshal && kn.task == Task::Court)
-            .map(|(&id, _)| id)
-            .filter(|&id| self.armies.led_by(k, id).is_none())
-            .collect();
-        for m in marshals {
-            let home = self.kingdoms[k]
-                .capital
-                .filter(|&c| self.province(c).and_then(|p| p.owner) == Some(k))
-                .or_else(|| self.kingdoms[k].provinces.first().copied());
-            let Some(home) = home else { return };
-            if let Ok(id) = self.create_army(t, &kt, k, m, home) {
-                self.ai.stats.armies += 1;
-                self.ai.set_mission(k, id, Mission::Recruit);
-                self.ai
-                    .note(now, k, format!("армия {id} у {}", self.ai_pkey(home)));
-            }
+        for id in self.raise_armies(t, &kt, k) {
+            self.ai.stats.armies += 1;
+            self.ai.set_mission(k, id, Mission::Recruit);
+            let home = self.armies.get(id).map_or(0, |a| a.province);
+            self.ai
+                .note(now, k, format!("армия {id} у {}", self.ai_pkey(home)));
         }
     }
 

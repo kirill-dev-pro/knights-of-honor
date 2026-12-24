@@ -676,6 +676,8 @@ fn passive_player() {
             let mut w = live(Period::High, seed, Difficulty::Normal);
             let me = w.kingdoms.iter().position(|k| k.key == key).unwrap();
             w.player = Some(me);
+            // в игре это делает слой Bevy (`auto_armies`)
+            w.raise_armies(t(), &kt(), me);
             let what = if peace { " мирится" } else { "" };
             let mut line = format!("{key}{what} {seed}: {}", w.kingdoms[me].provinces.len());
             for _ in 0..8 {

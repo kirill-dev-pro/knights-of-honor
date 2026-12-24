@@ -27,9 +27,8 @@ use super::ui::{OpenWindows, UiPointer, UiWindow, WinKind, Z_WINDOW};
 use crate::data::screens::IRect;
 use crate::sim::army::{ARMY_ENGINES, ARMY_SQUADS, Army, ArmyState, CampId, MPX, Order, Squad};
 use crate::sim::army_world::SquadRef;
-use crate::sim::court::{RoyalRole, Task};
+use crate::sim::court::RoyalRole;
 use crate::sim::knights::{MAX_SKILLS, Skill};
-use crate::sim::tables::Profession;
 use crate::sim::{SimTables, SimWorld};
 
 /// Начало раскладок панели армии (`wndrectwh = 0,580,1024,200`).
@@ -176,44 +175,12 @@ fn auto_armies(
     if w.army_map().is_empty() {
         return;
     }
-    let mut todo = Vec::new();
-    // только держава игрока: у ИИ своих приказов армиям пока нет (слой ИИ), а стоящая армия
-    // ест со склада столицы
-    for (k, kd) in w.kingdoms.iter().enumerate() {
-        if Some(k) != w.player {
-            continue;
-        }
-        for (&id, kn) in &kd.court.knights {
-            if kn.profession == Profession::Marshal
-                && kn.task == Task::Court
-                && kn.spy_of.is_none()
-                && w.armies.led_by(k, id).is_none()
-            {
-                let home = kd
-                    .capital
-                    .filter(|&p| w.province(p).is_some_and(|x| x.owner == Some(k)));
-                let home = home.or_else(|| {
-                    w.provinces
-                        .iter()
-                        .position(|p| p.owner == Some(k))
-                        .map(|i| (i + 1) as crate::data::politmap::ProvinceId)
-                });
-                if let Some(p) = home {
-                    todo.push((k, id, p));
-                }
-            }
-        }
-    }
-    let changed = !todo.is_empty();
-    for (k, id, p) in todo {
-        if let Err(e) = w.create_army(&tables, &kt, k, id, p) {
-            warn!("армия маршала {id} державы {k}: {e:?}");
-        }
-    }
+    // только держава игрока — короли и маршалы ИИ выходят своим ходом (`ai_raise_armies`)
+    let raised = (w.player).map_or(0, |k| w.raise_armies(&tables, &kt, k).len());
     w.refresh_army_bonuses(&kt);
     // Q15: снимки боевых навыков маршалов и отложенный опыт маршалам после боёв
     w.refresh_battle_edges(&kt);
-    if changed {
+    if raised > 0 {
         world.set_changed();
     }
 }

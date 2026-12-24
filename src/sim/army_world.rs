@@ -200,7 +200,8 @@ impl SimWorld {
     // армия маршала
     // -----------------------------------------------------------------------------------------
 
-    /// Маршал при дворе `k` выводит армию в своей провинции: гвардия 10 рыцарей, полный обоз.
+    /// Маршал при дворе `k` выводит армию в своей провинции: гвардия 10 рыцарей, полный обоз. Встаёт у ворот, а не
+    /// в городе (`x:5fb4f0` → `x:55eaa0`: точка «entry» замка, Q38): в записи так стоит и король игрока.
     pub fn create_army(
         &mut self,
         t: &SimTables,
@@ -225,13 +226,47 @@ impl SimWorld {
         }
         let bonus = ArmyBonus::of(&MarshalBonuses::of(kt, kn));
         let id = self.spawn_army(t, Some(k), None, Some(marshal), province, Vec::new());
-        self.armies.armies.get_mut(&id).unwrap().bonus = bonus;
-        self.enter_town(id);
+        // место у ворот, не занятое своими: +70, −70, +140… px
+        let gate = self.army_map().camp_of(province).unwrap_or([0, 0]);
+        let taken = |x: i64| {
+            let near = |a: &Army| !a.in_town && !a.at_sea && (a.pos[0] - x).abs() < 35 * MPX;
+            (self.armies.armies.values())
+                .any(|a| a.id != id && a.province == province && a.pos[1] == gate[1] && near(a))
+        };
+        let x = (1..)
+            .flat_map(|i| [gate[0] + i * 70 * MPX, gate[0] - i * 70 * MPX])
+            .find(|&x| !taken(x))
+            .unwrap_or(gate[0]);
+        let a = self.armies.armies.get_mut(&id).unwrap();
+        a.bonus = bonus;
+        if gate != [0, 0] {
+            a.pos = [x, gate[1]];
+        }
         self.events.push(ev(ArmyEvent::Created {
             army: id,
             kingdom: k,
         }));
         Ok(id)
+    }
+
+    /// Маршалы двора `k` без армии, и король тоже, выводят армии у столицы, а нет её — в первой своей провинции
+    /// (`x:5fb4f0`, Q38): в памяти игры у каждой державы с первых секунд в поле армия короля, у игрока тоже.
+    pub fn raise_armies(&mut self, t: &SimTables, kt: &KnightTables, k: usize) -> Vec<ArmyId> {
+        let kd = &self.kingdoms[k];
+        let home = (kd.capital)
+            .filter(|&c| self.province(c).and_then(|p| p.owner) == Some(k))
+            .or_else(|| kd.provinces.first().copied());
+        let Some(home) = home else { return Vec::new() };
+        let marshals: Vec<KnightId> = (kd.court.knights.iter())
+            .filter(|(_, kn)| kn.profession == Profession::Marshal && kn.task == Task::Court)
+            // чужой шпион под видом маршала у игрока армии не выводит, как и было
+            .filter(|(_, kn)| kn.spy_of.is_none() || Some(k) != self.player)
+            .filter(|&(&id, _)| self.armies.led_by(k, id).is_none())
+            .map(|(&id, _)| id)
+            .collect();
+        (marshals.into_iter())
+            .filter_map(|m| self.create_army(t, kt, k, m, home).ok())
+            .collect()
     }
 
     pub(super) fn spawn_army(
