@@ -1,7 +1,7 @@
-// Smoke дипломатии (Q11) в headless Chromium → кадры docs/smoke/q11/: старт кампании, аудиенция (D) с соседом,
-// панель «Предложить…» с оценкой ответа, торговый договор (согласие — по логу консоли; при отказе берём
-// следующую державу списка), лестница договоров, слухи (Shift+F7) и бегущая строка, значок торговли у
-// столицы соседа на политкарте (Num9 — «Дип. отношения»), раскраска по отношениям (Num8).
+// Smoke дипломатии (Q11) в headless Chromium → кадры docs/smoke/q11/: старт кампании, свиток «Аудиенция» (D) с
+// соседом, «Предложить…» → торговый договор (просит прибавки — платим), ответ и бегущая строка, политкарта:
+// Num9 — «Дип. отношения», Num8 — раскраска по отношению и мешок торговли у соседа.
+// Код возврата 2 — договор не подписан (по логу консоли).
 // Запуск как у web/smoke.cjs (PWCORE, CHROME, URL; SMOKE_LOGS=1 — консоль):
 //
 //   URL=http://127.0.0.1:8131/ node web/smoke_q11.cjs docs/smoke/q11
@@ -49,12 +49,8 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
     await page.keyboard.press(k, { delay: 80 });
     await page.waitForTimeout(wait);
   };
-  // окно аудиенции (162, 96) 700×560 — src/game/diplomacy.rs: список держав слева (строки по 15 от y = 66),
-  // кнопки действий в правой части: колонка x = 244, строки y = 196 + 23·i, ширина 214
-  const W = { x: 162, y: 96 };
-  const win = (x, y) => [W.x + x, W.y + y];
-  const action = (i, col = 0) => win(244 + col * 222 + 107, 196 + i * 23 + 9);
-  const listRow = (i) => win(110, 66 + i * 15 + 6);
+  // свиток «Аудиенция» (242, 184) 540×400 — src/game/audience.rs: строки по правому краю x = 734, по 25 от y = 370
+  const line = (i) => [719, 382 + i * 25];
 
   // старт кампании: «Один игрок» → «Европа» → «Начать» (держава по умолчанию — как в web/smoke_start.cjs)
   await click(890, 271, 900);
@@ -73,49 +69,39 @@ const { chromium } = require(process.env.PWCORE || 'playwright-core');
   await key('d', 1200);
   await shot('02_audience_neighbour');
 
-  // 2. «Предложить…» → торговый договор; подсказка оценки ответа в нижней строке окна
-  let accepted = false;
-  for (let row = 0; row < 12 && !accepted; row++) {
-    if (row > 0) await click(...listRow(row), 900);
-    await click(...action(0), 900);
-    await hover(...action(0), 900);
-    if (row === 0) await shot('03_offer_panel_trade_verdict');
-    const n = logs.length;
-    await click(...action(0), 1200);
-    const said = logs.slice(n).filter((l) => l.includes('дипломатия: Propose(Trade)'));
-    said.forEach((l) => console.log(l));
-    accepted = said.some((l) => l.includes('согласие'));
-  }
-  if (!accepted) console.log('торговый договор никто не принял — кадры дальше без значка');
-  await hover(...win(600, 140), 700);
-  await shot('04_trade_signed_ladder');
-
-  // 3. Shift+F7 — слухи (справа), бегущая строка внизу карты
-  await page.keyboard.down('Shift');
-  await page.waitForTimeout(150);
-  await page.keyboard.press('F7', { delay: 100 });
-  await page.waitForTimeout(150);
-  await page.keyboard.up('Shift');
-  await page.waitForTimeout(900);
-  await shot('05_rumors');
-  // окна по центру и справа взаимоисключающие (ui.rs): открытые слухи закрыли аудиенцию — один Esc
+  // 2. «Предложить…» → «Торговый договор»
+  await click(...line(0), 900);
+  await hover(...line(1), 700);
+  await shot('03_offer_lines');
+  const n = logs.length;
+  const said = (s) => logs.slice(n).some((l) => l.includes('аудиенция: Trade') && l.includes(s));
+  await click(...line(1), 1200);
+  // ответа в логе нет — просят прибавки: «согласен»
+  if (!said('→')) await click(...line(0), 1200);
+  const accepted = said('Ok(');
+  await shot('04_trade_answer');
+  // «Хорошо» возвращает к началу разговора, Esc закрывает свиток
+  await click(...line(0), 700);
+  await shot('05_back_to_talk');
   await key('Escape', 500);
 
-  // 4. Num9 — политкарта «Дип. отношения»: значок торговли у столицы соседа
+  // 3. Политкарта: Num9 — договоры; карта отдалена и сдвинута на север, к соседу
   await key('Numpad9', 1500);
-  // отдалить: столица соседа (Шотландии у Англии) уходит за верхний край
   await hover(512, 300, 300);
   await page.mouse.wheel(0, 200);
   await page.waitForTimeout(1200);
-  await hover(512, 120, 600);
-  await shot('06_polit_stance_trade_icon');
+  await page.keyboard.down('ArrowUp');
+  await page.waitForTimeout(700);
+  await page.keyboard.up('ArrowUp');
+  await page.waitForTimeout(600);
+  await shot('06_polit_stance');
 
-  // 5. Num8 — раскраска по отношениям к нам
+  // 4. Num8 — раскраска по отношению к нам, значки договоров
   await key('Numpad8', 1500);
   await shot('07_polit_relations');
 
   if (process.env.SMOKE_LOGS) console.log(logs.join('\n'));
-  logs.filter((l) => l.includes('дипломатия:')).forEach((l) => console.log(l));
+  logs.filter((l) => /дипломатия:|аудиенция:/.test(l)).forEach((l) => console.log(l));
   const bad = logs.filter((l) => /pageerror|panicked|error:/.test(l));
   if (bad.length) console.log('ошибки консоли:\n' + bad.join('\n'));
   await browser.close();

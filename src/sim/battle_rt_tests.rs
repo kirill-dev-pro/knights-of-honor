@@ -337,22 +337,21 @@ fn fleeing_army_runs_off_the_field() {
     assert_eq!(rt.squads[a].alive, 30, "ушли живыми");
 }
 
+/// `sq_idle.s`, `x:699d9e`: без приказа отряд идёт лишь на врага, чья середина в 100 px от его места.
 #[test]
 fn stand_ground_keeps_the_place() {
-    let place = |stand: bool| {
+    let place = |stand: bool, far: i64| {
         let mut rt = RtBattle::new(4000);
         let a = squad(&mut rt, Side::Attacker, "swordsman", 30, 2000, 2000);
-        squad(&mut rt, Side::Defender, "spearman", 30, 2230, 2000);
+        squad(&mut rt, Side::Defender, "spearman", 30, 2000 + far, 2000);
         rt.squads[a].stand = stand;
         let p = rt.squads[a].pos;
         run(&mut rt, 80, |_| false);
         rt.squads[a].pos.dist(p)
     };
-    assert_eq!(place(true), 0);
-    assert!(
-        place(false) > 0,
-        "без приказа отряд сам идёт на близкого врага"
-    );
+    assert_eq!(place(true, 95), 0);
+    assert!(place(false, 95) > 0, "идёт на близкого врага");
+    assert_eq!(place(false, 150), 0, "дальнего ждёт на месте");
 }
 
 /// Лагерь застали врасплох: отряд в палатке врага не ищет и не стреляет, бьют его вдвое; приказ поднимает.
@@ -1970,7 +1969,7 @@ fn foot_on_the_wall_ignores_the_enemy_below() {
         );
         rt.set_post(&t().battle, i, w.pos, w.out());
         rt.squads[i].hold = true;
-        let p = w.pos + w.out().along(200 * PX);
+        let p = w.pos + w.out().along(90 * PX);
         squad(&mut rt, Side::Attacker, "militia", 20, p.x / PX, p.y / PX);
         run(&mut rt, 15, |_| false);
         assert_eq!(rt.squads[i].enemy.is_some(), sees, "{unit}");

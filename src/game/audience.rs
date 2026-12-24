@@ -917,6 +917,7 @@ fn talk_input(
         }
         Act::Pay(p, _) => {
             let yes = matches!(done, Some(Ok(_)));
+            info!("аудиенция: {p:?} с прибавкой → {done:?}");
             let prm = param(w, &t, me, k, &p);
             go(&mut talk, Page::Ok, Some(cx.answer(yes, code(&p), prm, seed)));
         }

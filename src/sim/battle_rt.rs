@@ -2215,11 +2215,12 @@ impl RtBattle {
         (x.pos.dist(y.pos) - x.radius() - y.radius()).max(0)
     }
 
-    fn nearest_enemy(&self, i: usize, range: i64) -> Option<usize> {
+    /// Ближайший враг для отряда `i`: расстояние — от `at` до середины врага (`x:699d9e`), без размеров строя.
+    fn nearest_enemy(&self, i: usize, at: P, range: i64) -> Option<usize> {
         (0..self.squads.len())
             .filter(|&j| self.squads[j].side != self.squads[i].side && self.squads[j].targetable())
             .filter(|&j| self.squads[j].status != Status::Fleeing)
-            .map(|j| (self.gap(i, j), j))
+            .map(|j| (at.dist(self.squads[j].pos), j))
             .filter(|&(d, j)| d <= range && !self.walled_off(i, j))
             // `x:6999d0`: ближний бой замечает лишь тех, кто на том же слое и по ту же сторону стены
             .filter(|&(_, j)| {
@@ -2319,7 +2320,7 @@ impl RtBattle {
                         (s.home, s.home_up) = s.spot();
                         self.note(i, RtNote::FallBack);
                         // разворот к врагу
-                        if let Some(j) = self.nearest_enemy(i, 2000 * PX)
+                        if let Some(j) = self.nearest_enemy(i, self.squads[i].pos, 2000 * PX)
                             && let Some(f) = (self.squads[j].pos - self.squads[i].pos).unit()
                         {
                             self.squads[i].home_face = f;
@@ -2379,19 +2380,15 @@ impl RtBattle {
         } else {
             300
         } * PX;
-        let leash = range + 200 * PX;
         if now >= s.next_think {
             self.squads[i].next_think = now + 1000;
-            let cur = self.squads[i].enemy.map(|e| e as usize).filter(|&e| {
-                self.squads[e].targetable()
-                    && self.squads[e].status != Status::Fleeing
-                    && self.gap(i, e) <= leash
-                    && self.squads[i].pos.dist(self.squads[i].home) <= 600 * PX
-            });
             // стрелки со стрелами стоят и бьют залпами: врукопашную — только вплотную
             let shoots = u.ranged && self.squads[i].arrows > 0 && !self.squads[i].hold;
             let r = if shoots { 16 * PX } else { range };
-            let e = cur.or_else(|| self.nearest_enemy(i, r));
+            // отряд игрока ищет вокруг своего места, ИИ — вокруг себя; ушёл враг из радиуса — забыт (`sq_idle.s`)
+            let s = &self.squads[i];
+            let at = if s.player { s.home } else { s.pos };
+            let e = self.nearest_enemy(i, at, r);
             self.squads[i].enemy = e.map(|e| e as u16);
         }
         if let Some(e) = self.squads[i].enemy {
