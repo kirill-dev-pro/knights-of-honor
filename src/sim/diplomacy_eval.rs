@@ -13,12 +13,15 @@
 use crate::data::politmap::ProvinceId;
 
 use super::army::{Battle, BattleKind, Side, Squad};
-use super::army_map::{REL_LAND, REL_SEA, REL_SEA_FAR};
+use super::army_map::{REL_LAND, SEA_COST_PX};
 use super::diplomacy::*;
 use super::family::{MemberId, Sex, Talent};
 use super::rng::{SimRng, Stream};
 use super::tables::{Difficulty, Feature, ReligionState, SimTables};
 use super::world::SimWorld;
+
+/// Морская соседка не дальше этого — держава рядом (`x:658460`).
+const NEAR_SEA_PX: i64 = 5000;
 
 /// Состояние пары (`+0x10`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,14 +212,14 @@ impl SimWorld {
         let land = |a: ProvinceId, b: ProvinceId| map.relation(a, b) & REL_LAND != 0;
         let all = || self.provinces.iter().map(|x| x.id);
         all()
-            .filter(|&q| q != p && map.relation(p, q) & (REL_LAND | REL_SEA | REL_SEA_FAR) != 0)
-            .map(|q| {
-                let strait = || {
-                    let seas = map.seas.get(p as usize).into_iter().flatten();
-                    seas.into_iter().any(|l| l.to == q && l.cost == 1)
-                        && !all().any(|x| land(p, x) && land(q, x))
-                };
-                (q, land(p, q) || strait())
+            .filter(|&q| q != p)
+            .filter_map(|q| {
+                // море меряют напрямую (`x:66a5f0`), даже если по суше через соседку ближе
+                let seas = map.seas.get(p as usize).into_iter().flatten();
+                let sea = seas.filter(|l| l.to == q).map(|l| l.cost).min();
+                let strait = || sea == Some(1) && !all().any(|x| land(p, x) && land(q, x));
+                (land(p, q) || sea.is_some_and(|c| c as i64 * SEA_COST_PX <= NEAR_SEA_PX))
+                    .then(|| (q, land(p, q) || strait()))
             })
             .collect()
     }

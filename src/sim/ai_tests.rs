@@ -706,7 +706,8 @@ fn passive_player() {
 #[test]
 #[ignore]
 fn world_pace() {
-    for seed in 1..=20 {
+    let seeds = std::env::var("KOH_SEEDS").map_or(20, |x| x.parse().unwrap());
+    for seed in 1..=seeds {
         let mut w = live(Period::High, seed, Difficulty::Normal);
         w.player = w.kingdoms.iter().position(|k| k.key == "England");
         let owners = |w: &SimWorld| w.provinces.iter().map(|p| p.owner).collect::<Vec<_>>();
@@ -946,4 +947,44 @@ fn army_growth() {
             );
         }
     }
+}
+
+/// Замер Q40: Европа на первой секунде и через 20 минут — держав рядом, войн, торговли, пактов. Живая игра
+/// (`docs/calibration/q38/`): по две записи начала на эпоху.
+#[test]
+#[ignore = "замер, не проверка"]
+fn settle_counts() {
+    let count = |w: &SimWorld| {
+        let (n, v) = (w.kingdoms.len(), w.ai_view(t()));
+        let near = (0..n).map(|a| (a + 1..n).filter(|&b| v.near(a, b)).count());
+        [
+            near.sum(),
+            w.wars.len(),
+            w.trade_agreements.len(),
+            w.diplomacy.relations.pacts().count(),
+        ]
+    };
+    let show = |what: &str, rows: &[[usize; 4]]| {
+        for (i, name) in ["рядом", "войн", "торговли", "пактов"].iter().enumerate() {
+            let c = || rows.iter().map(|r| r[i]);
+            let (lo, hi) = (c().min().unwrap(), c().max().unwrap());
+            let mean = c().sum::<usize>() as f64 / rows.len() as f64;
+            eprintln!("{what} {name}: {mean:.1} ({lo}…{hi})");
+        }
+    };
+    for period in [Period::Early, Period::High, Period::Late] {
+        let rows: Vec<_> = (1..=40)
+            .map(|seed| count(&live(period, seed, Difficulty::Normal)))
+            .collect();
+        show(&format!("{period:?} старт"), &rows);
+    }
+    let rows: Vec<_> = (1..=20)
+        .map(|seed| {
+            let mut w = live(Period::High, seed, Difficulty::Normal);
+            w.player = w.kingdoms.iter().position(|k| k.key == "England");
+            run_min(&mut w, 20);
+            count(&w)
+        })
+        .collect();
+    show("High 20 мин", &rows);
 }

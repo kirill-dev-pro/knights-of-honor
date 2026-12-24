@@ -117,6 +117,7 @@ impl ArmyMap {
     /// `castles` — замки, `shores` — вода у берега каждой провинции, мировые px.
     pub fn link_seas(&mut self, castles: &[Option<[i64; 2]>], shores: &[Vec<[i64; 2]>]) {
         let Some(water) = &self.water else { return };
+        let blocks = super::army_nav::SeaBlocks::new(water);
         let ports: Vec<(usize, [i64; 2])> = (0..self.berth.len())
             .filter(|&p| self.berth[p].is_some() && !shores[p].is_empty())
             .filter_map(|p| Some((p, castles[p]?)))
@@ -133,7 +134,7 @@ impl ArmyMap {
                     let at = shores[p].iter().min_by_key(|&&s| d2(s, mid)).unwrap();
                     at.map(|v| v * MPX)
                 });
-                let Some(px) = water.sail_px(from, to) else {
+                let Some(px) = blocks.sail_px(from, to) else {
                     continue;
                 };
                 let cost = (px / SEA_COST_PX + 1).min(254) as u8;

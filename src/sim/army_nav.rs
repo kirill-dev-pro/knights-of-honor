@@ -40,6 +40,100 @@ pub struct NavGrid {
 
 type Cell = (i64, i64);
 
+/// Крупная клетка дальних путей (`x:6445e0`), в клетках сетки: 256 px.
+const BLOCK_CELLS: i64 = 4;
+
+/// Вода крупными клетками: связный кусок воды в клетке [`BLOCK_CELLS`] — вершина, соседние куски — рёбра.
+/// Так exe меряет морской путь (`x:644d10`): не длиной, а числом клеток по 256 px, наискось — тоже одна.
+pub struct SeaBlocks<'a> {
+    grid: &'a NavGrid,
+    /// Вершина клетки сетки; `u32::MAX` — суша.
+    node: Vec<u32>,
+    /// Крупная клетка вершины.
+    at: Vec<Cell>,
+    ties: Vec<Vec<u32>>,
+}
+
+impl<'a> SeaBlocks<'a> {
+    pub fn new(grid: &'a NavGrid) -> Self {
+        let n = grid.side as i64;
+        let cell = |i: usize| (i as i64 % n, i as i64 / n);
+        let block = |c: Cell| (c.0 / BLOCK_CELLS, c.1 / BLOCK_CELLS);
+        let open = |c: Cell| grid.idx(c).filter(|&i| grid.prov[i] != BLOCKED);
+        let mut node = vec![u32::MAX; grid.prov.len()];
+        let mut at = Vec::new();
+        for i in 0..node.len() {
+            if grid.prov[i] == BLOCKED || node[i] != u32::MAX {
+                continue;
+            }
+            let (id, home) = (at.len() as u32, block(cell(i)));
+            at.push(home);
+            node[i] = id;
+            let mut todo = vec![cell(i)];
+            while let Some(c) = todo.pop() {
+                for (dx, dy) in AROUND {
+                    let q = (c.0 + dx, c.1 + dy);
+                    if let Some(j) = open(q).filter(|&j| node[j] == u32::MAX && block(q) == home) {
+                        node[j] = id;
+                        todo.push(q);
+                    }
+                }
+            }
+        }
+        let mut ties = vec![Vec::new(); at.len()];
+        for i in (0..node.len()).filter(|&i| node[i] != u32::MAX) {
+            let c = cell(i);
+            for (dx, dy) in AROUND {
+                if let Some(j) = open((c.0 + dx, c.1 + dy)).filter(|&j| node[j] != node[i]) {
+                    ties[node[i] as usize].push(node[j]);
+                }
+            }
+        }
+        for t in &mut ties {
+            t.sort_unstable();
+            t.dedup();
+        }
+        Self {
+            grid,
+            node,
+            at,
+            ties,
+        }
+    }
+
+    /// Длина пути по воде, мировые px: число крупных клеток на кратчайшем пути × 256.
+    pub fn sail_px(&self, from: [i64; 2], to: [i64; 2]) -> Option<i64> {
+        let find = |p: [i64; 2]| {
+            let c = (self.grid).snap(NavGrid::cell_of(p), &|c| self.grid.code(c) != BLOCKED)?;
+            Some(self.node[self.grid.idx(c)?] as usize)
+        };
+        let (s, g) = (find(from)?, find(to)?);
+        // (цена, клеток, вершина)
+        let mut best = vec![u32::MAX; self.at.len()];
+        let mut heap = BinaryHeap::from([Reverse((0u32, 1i64, s))]);
+        best[s] = 0;
+        while let Some(Reverse((d, steps, i))) = heap.pop() {
+            if i == g {
+                return Some(steps * BLOCK_CELLS * NAV_PX);
+            }
+            if d > best[i] {
+                continue;
+            }
+            for &j in &self.ties[i] {
+                let j = j as usize;
+                let (a, b) = (self.at[i], self.at[j]);
+                let diag = a.0 != b.0 && a.1 != b.1;
+                let next = d + if diag { 14 } else { 10 };
+                if next < best[j] {
+                    best[j] = next;
+                    heap.push(Reverse((next, steps + 1, j)));
+                }
+            }
+        }
+        None
+    }
+}
+
 /// Восемь соседей клетки: сперва прямые.
 const AROUND: [Cell; 8] = [
     (1, 0),
@@ -199,16 +293,6 @@ impl NavGrid {
         let mut out = self.straighten(&pts, &open);
         out.remove(0);
         Some(out)
-    }
-
-    /// Длина пути по воде, мировые px.
-    pub fn sail_px(&self, from: [i64; 2], to: [i64; 2]) -> Option<i64> {
-        let open = |c: Cell| self.code(c) != BLOCKED;
-        let s = self.snap(Self::cell_of(from), &open)?;
-        let g = self.snap(Self::cell_of(to), &open)?;
-        let way = self.astar(s, g, &open)?;
-        let mpx = |w: &[Cell]| dist_mpx(Self::center(w[0]), Self::center(w[1]));
-        Some(way.windows(2).map(mpx).sum::<i64>() / MPX)
     }
 
     fn astar(&self, s: Cell, g: Cell, open: &dyn Fn(Cell) -> bool) -> Option<Vec<Cell>> {
@@ -428,18 +512,30 @@ mod tests {
             }
             a = b;
         }
-        // 3 вниз, 4 вбок, 3 вверх: диагональ не режет угол мыса
-        assert_eq!(g.sail_px(at(0, 0), at(1, 0)), Some(64));
-        assert_eq!(g.sail_px(at(0, 0), at(0, 0)), Some(0));
-        let d = g.sail_px(at(0, 0), at(4, 0)).unwrap();
-        assert!((8 * 64..10 * 64).contains(&d), "{d}");
     }
 
     #[test]
     fn separate_seas_have_no_way() {
         let g = water(&[".#.", ".#.", ".#."]);
         assert!(g.sail(at(0, 0), at(2, 0)).is_none());
-        assert_eq!(g.sail_px(at(0, 0), at(2, 0)), None);
+        assert_eq!(SeaBlocks::new(&g).sail_px(at(0, 0), at(2, 0)), None);
+    }
+
+    /// Морской путь меряют клетками по 256 px, обе крайние в счёт, наискось — одна (`x:644d10`).
+    #[test]
+    fn sea_way_is_counted_in_blocks() {
+        let row = ".".repeat(16);
+        let open = water(&vec![row.as_str(); 16]);
+        let px = |a, b| SeaBlocks::new(&open).sail_px(a, b);
+        assert_eq!(px(at(0, 0), at(3, 3)), Some(256));
+        assert_eq!(px(at(0, 0), at(15, 0)), Some(4 * 256));
+        assert_eq!(px(at(0, 0), at(15, 15)), Some(4 * 256));
+        // мыс делит клетку надвое: вокруг него — через клетку ниже
+        let cape = "..#.............";
+        let mut rows = vec![row.as_str(); 16];
+        rows[..4].fill(cape);
+        let g = water(&rows);
+        assert_eq!(SeaBlocks::new(&g).sail_px(at(0, 0), at(3, 0)), Some(3 * 256));
     }
 
     #[test]
