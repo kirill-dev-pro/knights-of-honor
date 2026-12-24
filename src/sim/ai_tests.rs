@@ -711,11 +711,11 @@ fn world_pace() {
         let mut w = live(Period::High, seed, Difficulty::Normal);
         w.player = w.kingdoms.iter().position(|k| k.key == "England");
         let owners = |w: &SimWorld| w.provinces.iter().map(|p| p.owner).collect::<Vec<_>>();
-        let (mut last, mut per, mut wars) = (owners(&w), vec![], vec![]);
+        let (mut last, mut per, mut wars, mut storms) = (owners(&w), vec![], vec![], vec![]);
         // взятые города отдельно от отданных по миру (Q35)
         let (mut taken, mut sallies, mut seen) = (0, 0, 0);
         for _ in 0..8 {
-            let (mut n, war) = ([0; 2], w.ai.stats.wars);
+            let (mut n, war, was) = ([0; 2], w.ai.stats.wars, taken);
             for _ in 0..10 {
                 run_min(&mut w, 1);
                 let now = owners(&w);
@@ -733,6 +733,7 @@ fn world_pace() {
             }
             per.push(n);
             wars.push(w.ai.stats.wars - war);
+            storms.push(taken - was);
         }
         let left = |k: &str| {
             let k = w.kingdoms.iter().find(|x| x.key == k);
@@ -740,7 +741,7 @@ fn world_pace() {
         };
         let s = &w.ai.stats;
         eprintln!(
-            "семя {seed}: захватов/мятежей по 10′ {per:?}, из них взято {taken}, разбив вылазку {sallies}, войн {wars:?}, ушли из боя {}, посадок {}, высадок {}, Франция {}, Германия {}",
+            "семя {seed}: захватов/мятежей по 10′ {per:?}, из них взято {taken} {storms:?}, разбив вылазку {sallies}, войн {wars:?}, ушли из боя {}, посадок {}, высадок {}, Франция {}, Германия {}",
             s.retreats,
             s.boardings,
             s.landings,
@@ -946,6 +947,44 @@ fn army_growth() {
                 mean(&gold)
             );
         }
+    }
+}
+
+/// Замер Q40: где стоят полные полевые армии (8 отрядов и больше), дома, у врага, у прочих, и сколько боёв и
+/// осад идёт. Живая игра: `docs/calibration/q38/`, у врага 2–7 из 47–59.
+#[test]
+#[ignore = "замер, не проверка"]
+fn army_places() {
+    for seed in 1..=10 {
+        let mut w = live(Period::High, seed, Difficulty::Normal);
+        w.player = w.kingdoms.iter().position(|k| k.key == "England");
+        let mut line = format!("{seed}:");
+        for m in 1..=80 {
+            run_min(&mut w, 1);
+            if m % 5 != 0 {
+                continue;
+            }
+            // [годных к походу, у себя, у врага, прочее; миссий: набор, вторжение, оборона, прочее]
+            let mut n = [0; 8];
+            for a in w.armies.armies.values() {
+                let Some(k) = a.owner.filter(|_| SimWorld::ai_muster(t(), &a.squads) >= 7) else { continue };
+                n[0] += 1;
+                n[match w.province(a.province).and_then(|p| p.owner).filter(|_| !a.at_sea) {
+                    Some(o) if o == k => 1,
+                    Some(o) if w.at_war(o, k) => 2,
+                    _ => 3,
+                }] += 1;
+                n[match w.ai.mission(k, a.id) {
+                    Some(Mission::Recruit) | None => 4,
+                    Some(Mission::Invade { .. }) => 5,
+                    Some(Mission::Defend(_)) => 6,
+                    _ => 7,
+                }] += 1;
+            }
+            line += &format!("\n  {m:2}′ {n:?} войн {}", w.wars.len());
+        }
+        let s = &w.ai.stats;
+        eprintln!("{line} приказов: на армию {}, осад {}, грабежей {}, боёв {}", s.attacks, s.sieges, s.plunders, s.fights);
     }
 }
 
