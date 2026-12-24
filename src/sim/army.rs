@@ -836,7 +836,7 @@ pub struct Battle {
     pub defender_kingdom: Option<usize>,
     /// Гарнизон города провинции защищается (штурм, осада).
     pub garrison: bool,
-    /// Стража дозорной башни (штурм): потолок 10/20/30/40 по замку.
+    /// Стража замка (штурм), бойцов: отряды по 20 (`guard_squads`, Q38).
     pub town_guard: i64,
     /// Грабёж: индекс зоны.
     pub zone: Option<u16>,

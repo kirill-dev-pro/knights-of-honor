@@ -576,7 +576,8 @@ fn ai_assault_waits_twenty_seconds_and_needs_an_edge() {
     let t = t();
     let (mut w, _, paris, a) = siege_setup(&["palisade"], &["swordsman"; 6]);
     w.armies.armies.get_mut(&a).unwrap().squads.clear();
-    add_squads(&mut w, a, &["swordsman"; 6]);
+    // у замка ещё и стража (`guard_squads`)
+    add_squads(&mut w, a, &["swordsman"; 8]);
     w.player = None;
     let id = w
         .request_battle(t, BattleKind::Siege, paris, vec![a], vec![])

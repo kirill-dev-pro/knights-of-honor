@@ -132,9 +132,9 @@ pub(crate) struct View {
     borders: Vec<bool>,
     kin: Vec<bool>,
     /// Полевые армии держав: провинция и сила.
-    field: Vec<Vec<(ProvinceId, i64)>>,
+    pub field: Vec<Vec<(ProvinceId, i64)>>,
     /// Сила гарнизона провинции (индекс = id).
-    garrison: Vec<i64>,
+    pub garrison: Vec<i64>,
     pub wars: Vec<usize>,
     papacy: Option<usize>,
     rome: Option<usize>,
@@ -254,10 +254,12 @@ impl SimWorld {
             rome: self.province_by_key("Rome").and_then(|p| p.owner),
             byzantium: self.byzantium(),
         };
+        let guard_ctk = (t.army.unit("castle guard")).map_or(0, |u| t.army.def(u).ctk_melee);
         for ps in &self.provinces {
             let p = ps.id as usize;
-            v.garrison[p] =
-                (self.armies.garrisons.get(p - 1)).map_or(0, |g| squads_strength(t, &g.squads));
+            v.garrison[p] = (self.armies.garrisons.get(p - 1))
+                .map_or(0, |g| squads_strength(t, &g.squads))
+                + self.town_guard(t, ps.id) * guard_ctk;
             if mapless {
                 continue;
             }

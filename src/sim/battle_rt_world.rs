@@ -450,7 +450,10 @@ impl SimWorld {
             Side::Attacker => rt.axis,
             Side::Defender => P::default() - rt.axis,
         };
-        if late {
+        // на карте с замком сторона защитника вся внутри, подмога тоже: `x:566690` не различает, стоит ли армия с
+        // начала боя (`x:559ea0`: идёт бой, на карте замок, держава — обороняющаяся) (Q38)
+        let inside = side == Side::Defender && castle(&rt.map).is_some();
+        if late && !inside {
             // подкрепление выходит от своего края
             base = base - fwd.along(rt.size.x / 8);
         }
@@ -460,10 +463,8 @@ impl SimWorld {
             match f.fighters[i].src {
                 Src::Tower(_) => towers.push(i),
                 Src::Garrison(..) | Src::TownGuard if rt.wall.is_some() => walls.push(i),
-                // армия, что сидит в городе, обороняет его вместе с гарнизоном; маршал — в глубине
-                Src::Squad(..) if rt.wall.is_some() && side == Side::Defender && !late => {
-                    walls.push(i)
-                }
+                // армия обороняет город вместе с гарнизоном; маршал — в глубине
+                Src::Squad(..) if rt.wall.is_some() && inside => walls.push(i),
                 Src::Engine(..) if rt.wall.is_some() && side == Side::Attacker => {
                     let w = rt.wall.as_ref().unwrap();
                     let (gate, out) = (w.gate, w.gate_out);

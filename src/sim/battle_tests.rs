@@ -428,6 +428,9 @@ fn town_assault_with_garrison_guard_and_towers() {
             .complete(t, t.b("palisade"));
     }
     assert!(w.has_walls(t, paris));
+    let guard = w.guard_squads(t, paris);
+    w.armies.garrisons[paris as usize - 1].squads =
+        vec![Squad::full(&t.army, t.army.u("swordsman"))];
     add_squads(&mut w, a, &["feudal knight"; 9]);
     let id = w
         .request_battle(t, BattleKind::TownAssault, paris, vec![a], vec![])
@@ -445,7 +448,8 @@ fn town_assault_with_garrison_guard_and_towers() {
         .filter(|x| matches!(x.src, Src::Tower(_)))
         .count();
     assert!(garrison > 0, "гарнизон Парижа в бою");
-    assert!(f.fighters.iter().any(|x| x.src == Src::TownGuard));
+    let watch = f.fighters.iter().filter(|x| x.src == Src::TownGuard);
+    assert!(guard >= 2 && watch.count() == guard, "стража — отрядами");
     // Q17: башни штурма — по постройкам замка (`BUILDING_TOWERS`, exe-notes §17)
     assert_eq!(towers, w.fortification(t, paris).towers.len());
     run_battle(&mut w, t, id, 200);
@@ -503,8 +507,9 @@ fn assault_from_starving_siege_breaks_defender_morale() {
             town.complete(t, t.b("palisade"));
         }
         town.food = 1;
-        // силы почти равны (гвардия + отряд против отряда гарнизона и стражи): outnumber не мешает
-        add_squads(&mut w, a, &["swordsman"]);
+        // силы почти равны (гвардия + отряды против отряда гарнизона и стражи): outnumber не мешает
+        let guard = w.guard_squads(t, paris);
+        add_squads(&mut w, a, &vec!["swordsman"; guard]);
         let g = &mut w.armies.garrisons[paris as usize - 1].squads;
         g.clear();
         g.push(Squad::full(&t.army, t.army.u("swordsman")));

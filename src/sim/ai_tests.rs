@@ -374,8 +374,8 @@ fn ai_builds_hires_and_raises_armies() {
     let _ = tt;
 }
 
-/// Гарнизоны (`x:703e80`, `x:707b10`): бедная держава без маршала копит, пустой замок пополняют первым же
-/// ходом, крестьян меняют на настоящих солдат, полный гарнизон дорогих отрядов не трогают.
+/// Гарнизоны (`x:703e80`, `x:707b10`): бедная держава без маршала копит, крестьян берут, только когда больше некого, и
+/// меняют на настоящих солдат, полный гарнизон дорогих отрядов не трогают.
 #[test]
 fn garrisons_are_hired_as_in_the_exe() {
     let t = t();
@@ -404,7 +404,12 @@ fn garrisons_are_hired_as_in_the_exe() {
     };
     let militia = t.army.u("militia");
     w.armies.garrisons[i].squads.clear();
-    turn(&mut w, 1);
+    // гарнизон — одна из трат хода, не обязательно первая
+    for seed in 1..40 {
+        if w.armies.garrisons[i].squads.is_empty() {
+            turn(&mut w, seed);
+        }
+    }
     let g = &w.armies.garrisons[i].squads;
     assert!(
         (1..=3).contains(&g.len()),
@@ -886,4 +891,55 @@ fn four_armies_per_enemy_and_a_minute_in_camp() {
         }
     }
     assert!(camps >= 3 && invading > 1, "{camps} {invading}");
+}
+
+/// Рост войск мира — в той же раскладке, что снимки живой игры (`docs/calibration/q38/`): гарнизоны и
+/// полевые армии по числу отрядов, пакты и торговля.
+#[test]
+#[ignore = "замер, не проверка"]
+fn army_growth() {
+    let hist = |v: Vec<usize>| {
+        let mut m = std::collections::BTreeMap::new();
+        v.into_iter().for_each(|n| *m.entry(n).or_insert(0) += 1);
+        format!("{m:?}")
+    };
+    for seed in 1..=3 {
+        let mut w = live(Period::High, seed, Difficulty::Normal);
+        w.player = w.kingdoms.iter().position(|k| k.key == "England");
+        for m in 0..=20 {
+            if ![0, 1, 2, 5, 10, 15, 20].contains(&m) {
+                run_min(&mut w, 1);
+                continue;
+            }
+            if m > 0 {
+                run_min(&mut w, 1);
+            }
+            let v = w.ai_view(t());
+            let mean = |v: &[i64]| v.iter().sum::<i64>() / v.len().max(1) as i64;
+            let field: Vec<i64> = v.field.concat().iter().map(|x| x.1).collect();
+            let armies = || w.armies.armies.values().filter(|a| a.owner.is_some());
+            eprintln!(
+                "{seed} {m:>2} мин: гарнизоны {} {} | в поле {} по {} {} | пактов {}, торговли {}, войн {}",
+                mean(&v.garrison[1..]),
+                hist(w.armies.garrisons.iter().map(|g| g.squads.len()).collect()),
+                armies().count(),
+                mean(&field),
+                hist(armies().map(|a| a.squads.len() + 1).collect()),
+                w.diplomacy.relations.pacts().count(),
+                w.trade_agreements.len(),
+                w.wars.len(),
+            );
+            let mut kinds = std::collections::BTreeMap::new();
+            for s in armies().flat_map(|a| &a.squads) {
+                *kinds.entry(t().army.def(s.unit).id.as_str()).or_insert(0) += 1;
+            }
+            let ai = || w.kingdoms.iter().filter(|k| !k.provinces.is_empty());
+            let gold: Vec<i64> = ai().map(|k| k.treasury.gold).collect();
+            let marshals: usize = ai().map(|k| k.court.paid_count(Profession::Marshal)).sum();
+            eprintln!(
+                "{seed} {m:>2} мин: казна {}, маршалов {marshals}, отряды {kinds:?}",
+                mean(&gold)
+            );
+        }
+    }
 }

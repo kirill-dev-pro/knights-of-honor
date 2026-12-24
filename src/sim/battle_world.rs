@@ -602,24 +602,30 @@ impl SimWorld {
             if b.town_guard > 0
                 && let Some(u) = bt.castle_guard
             {
-                let men = b.town_guard as u32;
-                f.fighters.push(Fighter {
-                    side: Side::Defender,
-                    src: Src::TownGuard,
-                    unit: u,
-                    men,
-                    men0: men,
-                    level: 0,
-                    state: FState::Fighting,
-                    morale: bt.levels.base,
-                    kills: 0,
-                    kill_xp: 0,
-                    charged: false,
-                    joined_round: f.round,
-                    formation: Formation::default(),
-                    shock: 0,
-                    rout_until: 0,
-                });
+                // Q38: отрядами по полному составу, как в гарнизоне игры
+                let size = t.army.def(u).size.max(1);
+                let mut left = b.town_guard as u32;
+                while left > 0 {
+                    let men = left.min(size);
+                    left -= men;
+                    f.fighters.push(Fighter {
+                        side: Side::Defender,
+                        src: Src::TownGuard,
+                        unit: u,
+                        men,
+                        men0: men,
+                        level: 0,
+                        state: FState::Fighting,
+                        morale: bt.levels.base,
+                        kills: 0,
+                        kill_xp: 0,
+                        charged: false,
+                        joined_round: f.round,
+                        formation: Formation::default(),
+                        shock: 0,
+                        rout_until: 0,
+                    });
+                }
             }
         }
         let towers = matches!(

@@ -405,7 +405,7 @@ impl SimWorld {
             endgame: Default::default(),
             events: Vec::new(),
         };
-        w.init_garrisons(t, world);
+        w.init_garrisons();
         w.refresh(t);
         // Q8: стартовые преимущества — не «получены», события начального пересчёта не нужны
         w.events.clear();

@@ -20,12 +20,14 @@ use super::ai::{AiDifficulty, Mission};
 use super::ai_battle::pair_hash;
 use super::ai_eval::army_power;
 use super::army::{
-    ARMY_SQUADS, Army, ArmyId, ArmyState, Battle, BattleId, BattleKind, MPX, Order, Side, Squad,
-    Target, UnitId,
+    ARMY_SQUADS, Army, ArmyId, ArmyState, Battle, BattleId, BattleKind, GARRISON_SLOTS, MPX, Order,
+    Side, Squad, Target, UnitId,
 };
 use super::army_map::{REL_LAND, REL_LAND2, REL_SEA, REL_SEA_FAR, REL_SEA2, dist_mpx};
-use super::army_world::RecruitInto;
+use super::army_world::{RecruitBlock, RecruitInto, SquadRef};
 use super::court::Task;
+use super::knights::Skill;
+use super::knights_skills::UnitClass;
 use super::rng::SimRng;
 use super::tables::{Profession, SimTables};
 use super::world::SimWorld;
@@ -37,13 +39,20 @@ pub const AI_INVADERS_PER_ENEMY: usize = 4;
 pub const AI_CAMP_MS: u64 = 60_000;
 /// `AI_FIGHT_RADIUS`: на вражескую армию идут с этого расстояния, мировые px (`x:7083c0`: 300).
 pub const AI_FIGHT_RADIUS: i64 = 300;
-/// `AI_RECRUITS`: отрядов за ход на армию.
-pub const AI_RECRUITS_PER_TURN: usize = 2;
+/// `AI_RECRUITS`: отрядов за один приказ «набрать» (`x:7088b0`: до 8 выборов подряд).
+pub const AI_RECRUITS_PER_ORDER: usize = 8;
 /// `AI_DEFENDERS`: армий на одну угрожаемую провинцию.
 pub const AI_DEFENDERS_PER_PROVINCE: usize = 2;
-/// `AI_PEACE_ARMY`: в мирное время армия набирается до `min_invade_army_squads` и держит в казне
-/// резерв + столько.
-pub const AI_PEACE_ARMY_RESERVE: i64 = 1500;
+/// Отряд, который армия ИИ берёт в городе (`x:707b10`): нанять или забрать из гарнизона, на какое место.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArmyPick {
+    unit: UnitId,
+    /// Место в гарнизоне, если такой отряд там стоит (`x:705aa0` берёт его, а не нанимает).
+    garrison: Option<usize>,
+    /// Чьё место в армии он займёт (`x:705700`); нет — свободное.
+    instead: Option<usize>,
+}
+
 /// Действие маршала.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarshalAct {
@@ -90,12 +99,13 @@ impl SimWorld {
             self.ai_assign_mission(t, d, k, id, rng);
             self.ai_continue_trip(t, k, id);
             if let Some(act) = self.ai_marshal_choice(t, d, k, id, now, rng) {
-                self.ai_do(t, d, k, id, act, now);
+                self.ai_do(t, d, k, id, act, now, rng);
             }
         }
     }
 
-    /// Маршалы при дворе без армии (кроме короля, `AI_KING_HOME`) выводят армию у столицы.
+    /// Маршалы при дворе без армии, и король тоже, выводят армию у столицы: в памяти игры у каждой державы с
+    /// первых секунд в поле армия короля, через 5 с — и нанятых маршалов (Q38).
     fn ai_raise_armies(&mut self, t: &SimTables, k: usize, now: u64) {
         let Some(kt) = self.ai.kt.0.clone() else {
             return;
@@ -104,9 +114,7 @@ impl SimWorld {
             .court
             .knights
             .iter()
-            .filter(|(_, kn)| {
-                kn.profession == Profession::Marshal && kn.task == Task::Court && !kn.royal
-            })
+            .filter(|(_, kn)| kn.profession == Profession::Marshal && kn.task == Task::Court)
             .map(|(&id, _)| id)
             .filter(|&id| self.armies.led_by(k, id).is_none())
             .collect();
@@ -311,7 +319,7 @@ impl SimWorld {
         rng: &mut SimRng,
     ) {
         let Some(a) = self.armies.get(id) else { return };
-        let squads = a.squads.len();
+        let squads = Self::ai_muster(t, &a.squads);
         let cur = self.ai.mission(k, id).unwrap_or(Mission::Recruit);
         let threatened = self.ai_threatened(k);
         let keep = match cur {
@@ -394,35 +402,52 @@ impl SimWorld {
         }
     }
 
-    /// Сила армии для веса замка (`x:55a390`): отряд — (ступень + 2) × (бойцы + 1) / полный состав, гвардия
-    /// маршала — вполовину; машины не в счёт.
-    fn ai_strength(t: &SimTables, squads: &[Squad], guard: Option<(UnitId, u32)>) -> i64 {
-        let one = |unit: UnitId, level: i64, men: u32| -> i64 {
-            (level + 2) * (men as i64 + 1) / (t.army.def(unit).size.max(1) as i64)
-        };
-        let line: i64 = squads
-            .iter()
-            .filter(|s| s.men > 0 && !t.army.def(s.unit).siege)
-            .map(|s| 2 * one(s.unit, t.battle.xp.level(s.xp) as i64, s.men))
-            .sum();
-        let head = guard.map_or(0, |(u, men)| one(u, 0, men));
-        (line + head) / 2
+    /// Сила отрядов для весов боя и замка (`x:55a390` с 0): (ступень + 2) × (бойцы + 1) / полный состав, крестьяне —
+    /// вполовину; гвардия маршала и машины не в счёт.
+    fn ai_strength(t: &SimTables, squads: &[Squad]) -> i64 {
+        Self::ai_count(t, squads, |s| {
+            let level = t.battle.xp.level(s.xp) as i64;
+            (level + 2) * (s.men as i64 + 1) / t.army.def(s.unit).size.max(1) as i64
+        })
     }
 
-    /// Оборона замка для веса осады / штурма: 3 за стены + сила гарнизона и армий в городе (`x:708a90`).
+    /// Сколько в армии отрядов для похода и обороны (`x:55a390` с 1, Q38): где больше половины бойцов, крестьяне —
+    /// за полотряда. Армия из одних крестьян в поход не идёт: 9 таких отрядов — это 4.
+    pub fn ai_muster(t: &SimTables, squads: &[Squad]) -> usize {
+        Self::ai_count(t, squads, |s| (s.men > t.army.def(s.unit).size / 2) as i64) as usize
+    }
+
+    fn ai_count(t: &SimTables, squads: &[Squad], one: impl Fn(&Squad) -> i64) -> i64 {
+        let militia = t.army.unit("militia");
+        let line = (squads.iter()).filter(|s| s.men > 0 && !t.army.def(s.unit).siege);
+        line.map(|s| one(s) * if Some(s.unit) == militia { 1 } else { 2 })
+            .sum::<i64>()
+            / 2
+    }
+
+    /// Оборона замка для веса осады / штурма: 3 за уровень замка сверх первого, 3 за каменные стены, сила
+    /// гарнизона, стражи и армий в городе (`x:708a90`).
     fn ai_castle_defence(&self, t: &SimTables, p: ProvinceId) -> i64 {
         let owner = self.province(p).and_then(|x| x.owner);
         let g = self
             .armies
             .garrison(p)
-            .map_or(0, |g| Self::ai_strength(t, &g.squads, None));
+            .map_or(0, |g| Self::ai_strength(t, &g.squads));
+        let watch = t.army.unit("castle guard").map_or(0, |u| {
+            let s = Squad::full(&t.army, u);
+            Self::ai_strength(t, &vec![s; self.guard_squads(t, p)])
+        });
         let inside: i64 = self
             .armies
             .in_province(p)
             .filter(|a| a.in_town && a.owner == owner)
-            .map(|a| Self::ai_strength(t, &a.squads, Some((t.army.guard, a.guard))))
+            .map(|a| Self::ai_strength(t, &a.squads))
             .sum();
-        3 * self.has_walls(t, p) as i64 + g + inside
+        let town = self.province(p).map(|x| &x.town);
+        let level = town.map_or(0, |x| x.castle_level().max(1) as i64 - 1);
+        let stone =
+            town.is_some_and(|x| x.has_id(t, "stone wall") || x.has_id(t, "bulwark")) as i64;
+        3 * (level + stone) + g + watch + inside
     }
 
     /// Варианты маршала с весами — только те, что могут перебить нынешний приказ.
@@ -606,9 +631,7 @@ impl SimWorld {
             let mut w = if def == 0 {
                 d.empty_castle_weight
             } else {
-                Self::ai_strength(t, &a.squads, Some((t.army.guard, a.guard)))
-                    * d.attack_castle_weight
-                    / def
+                Self::ai_strength(t, &a.squads) * d.attack_castle_weight / def
             };
             let owner = self.province(here).and_then(|x| x.owner);
             if def > 0 && owner.is_some_and(|e| self.realm_attraction(k, e, here) < 2) {
@@ -631,13 +654,13 @@ impl SimWorld {
             ));
         }
 
-        // лагерь и укрепиться: не голодной армии хотя бы из двух отрядов; на ходу — только на земле врага
+        // лагерь и укрепиться: не голодной армии хотя бы из одного отряда сверх гвардии; на ходу — только на земле врага
         // и через раз
         if level <= 1
             && ashore
             && !low
             && !a.in_town
-            && squads > 1
+            && squads > 0
             && (!a.is_marching() || (invading && abroad && rng.chance_pct(50)))
         {
             opts.push((d.camp_weight, MarshalAct::Camp));
@@ -649,24 +672,22 @@ impl SimWorld {
             return opts;
         }
 
-        // набор
+        // набор — и в мире, и на войне (`x:708a90`): условия «воюем» там нет (Q38)
         let can_here =
-            own_here && !a.is_marching() && self.ai_recruit_picks(t, d, k, id, here, 1).len() == 1;
-        let peace = self.enemies_of(k).is_empty();
-        let want = if peace {
-            squads < d.min_invade_army_squads
-        } else {
-            squads < ARMY_SQUADS
-        };
-        if want {
-            let w = if matches!(mission, Mission::Recruit | Mission::Recall) {
+            own_here && !a.is_marching() && !self.ai_army_opts(t, d, k, id, here).is_empty();
+        // армия с миссией «набор» набирает и полная — меняет крестьян на солдат; прочие — пока есть место или отряд
+        // меньше половины (`x:566490`)
+        let drill = matches!(mission, Mission::Recruit | Mission::Recall);
+        let weak = (a.squads.iter()).any(|s| s.men * 2 < t.army.def(s.unit).size);
+        if drill || squads < ARMY_SQUADS || weak {
+            let w = if drill {
                 d.recruit_weight
             } else {
-                d.recruit_weight_per_slot * (ARMY_SQUADS - squads) as i64
+                d.recruit_weight_per_slot * ARMY_SQUADS.saturating_sub(squads).max(1) as i64
             };
             if can_here {
-                // уже в городе — добирает почти наверняка
-                let w = if a.in_town {
+                // уже в городе с другой миссией — добирает почти наверняка
+                let w = if a.in_town && !drill {
                     d.recruit_weight_deployed
                 } else {
                     w
@@ -774,65 +795,108 @@ impl SimWorld {
             .map(|x| x.1)
     }
 
-    /// До `n` лучших по силе за золото отрядов, которые армия может нанять в `p` сейчас (резерв казны:
-    /// в мире — + `AI_PEACE_ARMY_RESERVE`, на войне — половина). Машины — с `min_squads_for_siege_equipment`
-    /// отрядов, одна.
-    fn ai_recruit_picks(
+    /// Что армия может взять в городе `p` (`x:707b10`): отряды гарнизона (не стражу) и наём по карману — казна с
+    /// доходом за 6 тактов (`x:7037e0`). Машины — если отрядов больше `min_squads_for_siege_equipment`. Крестьяне —
+    /// лишь когда больше некого. Вес — бойцы × больший CTK × (звёзды маршала по роду войск + 1), × 3/2 — такого ещё нет.
+    fn ai_army_opts(
         &self,
         t: &SimTables,
         d: &AiDifficulty,
         k: usize,
         id: ArmyId,
         p: ProvinceId,
-        n: usize,
-    ) -> Vec<UnitId> {
-        let Some(a) = self.armies.get(id) else {
+    ) -> Vec<(u64, ArmyPick)> {
+        let (Some(a), Some(g)) = (self.armies.get(id), self.armies.garrison(p)) else {
             return Vec::new();
         };
-        let peace = self.enemies_of(k).is_empty();
-        let reserve = if peace {
-            self.ai_reserve(k) + AI_PEACE_ARMY_RESERVE
-        } else {
-            self.ai_reserve(k) / 2
-        };
-        let gold = self.kingdoms[k].treasury.gold - reserve;
-        if gold <= 0 {
-            return Vec::new();
-        }
-        let want_engine =
-            a.squads.len() >= d.min_squads_for_siege_equipment && a.engines.is_empty();
         let at = &t.army;
-        let mut opts: Vec<(i64, UnitId, bool, i64)> = self
-            .recruit_options(t, k, p, RecruitInto::Army(id))
-            .into_iter()
-            .filter(|o| o.ok() && o.gold <= gold)
-            .filter(|o| !at.def(o.unit).siege || want_engine)
-            .map(|o| {
-                let def = at.def(o.unit);
-                let score =
-                    (def.ctk_melee.max(def.ctk_ranged) + def.defence).max(1) * o.men as i64 * 1000
-                        / o.gold.max(1);
-                (-score, o.unit, def.siege, o.gold)
-            })
-            .collect();
-        opts.sort_unstable();
-        let mut out = Vec::new();
-        let mut left = gold;
-        let mut engine = false;
-        for (_, u, siege, g) in opts {
-            if out.len() >= n {
-                break;
+        let kd = &self.kingdoms[k];
+        let purse = kd.treasury.gold + 6 * (kd.balance.total + kd.balance.ai_bonus);
+        let engines = a.squads.len() > d.min_squads_for_siege_equipment;
+        let mut opts: Vec<ArmyPick> = Vec::new();
+        for (i, s) in g.squads.iter().enumerate() {
+            if let Some(instead) = Self::ai_squad_slot(t, &a.squads, ARMY_SQUADS, s.unit)
+                && opts.iter().all(|o| o.unit != s.unit)
+            {
+                opts.push(ArmyPick {
+                    unit: s.unit,
+                    garrison: Some(i),
+                    instead,
+                });
             }
-            if siege && engine {
+        }
+        for o in self.recruit_options(t, k, p, RecruitInto::Army(id)) {
+            let siege = at.def(o.unit).siege;
+            let free = (o.blocks.iter()).all(|b| {
+                matches!(b, RecruitBlock::NoGold) || !siege && matches!(b, RecruitBlock::Full)
+            });
+            if !free || o.gold > purse || siege && !engines || opts.iter().any(|x| x.unit == o.unit)
+            {
                 continue;
             }
-            if g <= left {
-                left -= g;
-                engine |= siege;
-                out.push(u);
+            let instead = if siege {
+                Some(None)
+            } else {
+                Self::ai_squad_slot(t, &a.squads, ARMY_SQUADS, o.unit)
+            };
+            if let Some(instead) = instead {
+                opts.push(ArmyPick {
+                    unit: o.unit,
+                    garrison: None,
+                    instead,
+                });
             }
         }
-        out
+        let militia = at.unit("militia");
+        if (opts.iter()).any(|o| Some(o.unit) != militia && !at.def(o.unit).siege) {
+            opts.retain(|o| Some(o.unit) != militia);
+        }
+        let knight = a.marshal.and_then(|m| kd.court.get(m));
+        let base = militia.map_or(1, |m| at.def(m).size as i64 * at.def(m).ctk_melee);
+        (opts.into_iter())
+            .map(|o| {
+                let u = at.def(o.unit);
+                let mut w = u.size as i64 * u.ctk_melee.max(u.ctk_ranged);
+                if w == 0 && u.siege {
+                    w = base;
+                }
+                let skill = (t.battle.units[o.unit as usize].class).map(|c| match c {
+                    UnitClass::Sword => Skill::Swordsman,
+                    UnitClass::Archer => Skill::Archer,
+                    UnitClass::Spear => Skill::Spearman,
+                    UnitClass::Cavalry => Skill::Cavalry,
+                });
+                if let (Some(kn), Some(s)) = (knight, skill) {
+                    w *= kn.skill_level(s) as i64 + 1;
+                }
+                let have = (a.squads.iter().chain(&a.engines)).any(|s| s.unit == o.unit);
+                (if have { w } else { w * 3 / 2 }.max(0) as u64, o)
+            })
+            .collect()
+    }
+
+    /// Взять отряд (`x:705aa0`): из гарнизона или нанять; вытесненный из армии — в гарнизон, если там есть место,
+    /// иначе расходится (`x:705a00`). Не по карману — ничего.
+    fn ai_take(&mut self, t: &SimTables, k: usize, id: ArmyId, p: ProvinceId, o: ArmyPick) -> bool {
+        let gold = (self.recruit_options(t, k, p, RecruitInto::Army(id)).iter())
+            .find(|x| x.unit == o.unit)
+            .map_or(i64::MAX, |x| x.gold);
+        if o.garrison.is_none() && gold > self.kingdoms[k].treasury.gold {
+            return false;
+        }
+        let gi = p as usize - 1;
+        let taken = (o.garrison).map(|i| self.armies.garrisons[gi].squads.remove(i));
+        let Some(a) = self.armies.armies.get_mut(&id) else {
+            return false;
+        };
+        let old = o.instead.map(|i| a.squads.remove(i));
+        let moved = taken.is_some();
+        a.squads.extend(taken);
+        let g = &mut self.armies.garrisons[gi].squads;
+        if g.len() < GARRISON_SLOTS {
+            g.extend(old);
+        }
+        moved || self.recruit(t, k, p, o.unit, RecruitInto::Army(id)).is_ok()
     }
 
     /// Ближайшая (до 4 по прямой) своя провинция, где армия могла бы набрать отряд.
@@ -852,7 +916,7 @@ impl SimWorld {
             .collect();
         provs.sort_unstable();
         provs.into_iter().take(4).map(|(_, p)| p).find(|&p| {
-            (a.at_sea || p != a.province) && !self.ai_recruit_picks(t, d, k, id, p, 1).is_empty()
+            (a.at_sea || p != a.province) && !self.ai_army_opts(t, d, k, id, p).is_empty()
         })
     }
 
@@ -865,6 +929,7 @@ impl SimWorld {
         id: ArmyId,
         act: MarshalAct,
         now: u64,
+        rng: &mut SimRng,
     ) {
         let trip = self.ai_trip(k, id);
         // всё, кроме дороги, поездку прерывает
@@ -937,11 +1002,20 @@ impl SimWorld {
                     }
                     return;
                 }
-                let picks = self.ai_recruit_picks(t, d, k, id, here, AI_RECRUITS_PER_TURN);
-                for u in picks {
-                    if self.recruit(t, k, here, u, RecruitInto::Army(id)).is_ok() {
-                        self.ai.stats.recruits += 1;
+                // `x:7088b0`: сперва пополнить отряды, где меньше 3/4 состава, потом — до 8 отрядов
+                for i in 0..a.squads.len() {
+                    let s = &self.armies.get(id).unwrap().squads[i];
+                    if s.men < t.army.def(s.unit).size * 3 / 4 {
+                        let _ = self.refill(t, k, here, SquadRef::Army(id, i));
                     }
+                }
+                for _ in 0..AI_RECRUITS_PER_ORDER {
+                    let opts = self.ai_army_opts(t, d, k, id, here);
+                    let Some(o) = pick(rng, &opts) else { break };
+                    if !self.ai_take(t, k, id, here, o) {
+                        break;
+                    }
+                    self.ai.stats.recruits += 1;
                 }
                 Ok(())
             }

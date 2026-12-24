@@ -20,6 +20,8 @@ pub const AI_RESERVE: i64 = 500;
 pub const AI_WAGE_TICKS: i64 = 200;
 /// `AI_HIRES`: рыцарей за ход не больше.
 pub const AI_HIRES_PER_TURN: usize = 1;
+/// Маршалов на жалованье — до 4: с королём не больше пяти (`x:70c0d0`, Q38).
+pub const AI_MARSHALS: usize = 4;
 impl SimWorld {
     /// Резерв казны державы (`AI_RESERVE`).
     pub fn ai_reserve(&self, k: usize) -> i64 {
@@ -37,20 +39,13 @@ impl SimWorld {
     // двор
     // -----------------------------------------------------------------------------------------
 
-    /// Сколько рыцарей каждой профессии хочет держава (`AI_COURT`, порядок [`Profession::ALL`]): маршалы
-    /// по числу провинций и черте (воинственный / захватчик +1, миролюбивый −1), купцы по договорам и
+    /// Сколько рыцарей каждой профессии хочет держава (`AI_COURT`, порядок [`Profession::ALL`]): маршалов —
+    /// до [`AI_MARSHALS`], сколько потянет казна ([`Self::ai_marshal_affordable`]), купцы по договорам и
     /// Жадности, клирик набожному, управляющий и зодчий — с 3 и 5 провинций, шпион при Шпионаже ≥ 75.
     pub fn ai_court_plan(&self, k: usize) -> [usize; 6] {
         let r = self.diplomacy.ruler(k);
         let sc = r.scales();
         let n = self.kingdoms[k].provinces.len();
-        let mut marshals = 1 + (n >= 4) as usize + (n >= 8) as usize;
-        if sc.expansionism >= 75 || r.trait_ == Trait::Militarist {
-            marshals += 1;
-        }
-        if r.trait_ == Trait::Pacifist && marshals > 1 {
-            marshals -= 1;
-        }
         let trades = self
             .trade_agreements
             .iter()
@@ -61,18 +56,22 @@ impl SimWorld {
         let landlord = (n >= 3) as usize;
         let builder = (n >= 5) as usize;
         let spy = (sc.espionage >= 75) as usize;
-        [marshals.min(4), merchants, cleric, landlord, builder, spy]
+        [AI_MARSHALS, merchants, cleric, landlord, builder, spy]
+    }
+
+    /// По средствам ли ещё один маршал (`x:70b4a0`, `x:70c0d0`): жалованье следующего — не больше половины дохода,
+    /// золота — на найм. Резерва казны на найм в exe нет.
+    fn ai_marshal_affordable(&self, t: &SimTables, k: usize) -> bool {
+        let kd = &self.kingdoms[k];
+        let next = kd.court.paid_count(Profession::Marshal) + 1;
+        2 * wage_for(t, Profession::Marshal, next) <= kd.balance.income
+            && hire_cost(t, Profession::Marshal) <= kd.treasury.gold
     }
 
     fn ai_hire(&mut self, t: &SimTables, k: usize, now: u64, rng: &mut SimRng) {
         let plan = self.ai_court_plan(k);
-        let at_war = !self.enemies_of(k).is_empty();
-        // порядок: маршал (на войне или без маршалов — первым), купец, остальные
-        let mut order: Vec<usize> = vec![0, 1, 3, 4, 2, 5];
-        let marshals = self.kingdoms[k].court.paid_count(Profession::Marshal);
-        if !at_war && marshals > 0 {
-            order = vec![1, 0, 3, 4, 2, 5];
-        }
+        // порядок: маршал — первым, как в `x:70c0d0`, потом купец и остальные
+        let order: [usize; 6] = [0, 1, 3, 4, 2, 5];
         let mut hired = 0;
         for pi in order {
             if hired >= AI_HIRES_PER_TURN || self.kingdoms[k].court.is_full() {
@@ -88,7 +87,12 @@ impl SimWorld {
             let wage_up = wage_for(t, prof, have + 1) - wage_for(t, prof, have);
             // жалованье: сальдо (с прибавкой ИИ) плюс казна на `AI_WAGE_TICKS` тактов вперёд
             let can_pay = kd.balance.total + kd.balance.ai_bonus + kd.treasury.gold / AI_WAGE_TICKS;
-            if kd.treasury.gold < cost + self.ai_reserve(k) || can_pay < wage_up {
+            let affordable = if prof == Profession::Marshal {
+                self.ai_marshal_affordable(t, k)
+            } else {
+                kd.treasury.gold >= cost + self.ai_reserve(k) && can_pay >= wage_up
+            };
+            if !affordable {
                 continue;
             }
             // с таблицами двора — кандидат окна найма (имя, лицо, внедрение чужого шпиона); нет кандидатов
@@ -284,15 +288,13 @@ impl SimWorld {
     }
 
     /// Ход провинций (`x:704640` → `x:703e80`): каждая провинция державы за экономический ход делает что-то одно —
-    /// закладывает постройку (вес 2), пополняет гарнизон (вес 1) или ждёт ([`SimWorld::ai_spend_pct`]). Пустой
-    /// гарнизон — прежде всего.
+    /// закладывает постройку (вес 2), пополняет гарнизон (вес 1) или ждёт ([`SimWorld::ai_spend_pct`]).
     pub(super) fn ai_provinces(&mut self, t: &SimTables, k: usize, now: u64, rng: &mut SimRng) {
         for p in self.kingdoms[k].provinces.clone() {
             let spend = self.ai_spend_pct(k);
             let build = self.ai_build_pick(t, k, p);
-            let empty = (self.armies.garrison(p)).is_some_and(|g| g.squads.is_empty());
-            let garrison = empty || self.ai_garrison_wants(t, k, p, rng);
-            let w = [2 * (build.is_some() && !empty) as i64, garrison as i64];
+            let garrison = self.ai_garrison_wants(t, k, p, rng);
+            let w = [2 * build.is_some() as i64, garrison as i64];
             let wait = (100 - spend) * (w[0] + w[1]) / spend;
             if w == [0, 0] {
                 continue;
@@ -354,15 +356,12 @@ impl SimWorld {
     // гарнизоны (`x:7036c0`, `x:703740`, `x:707b10`)
     // -----------------------------------------------------------------------------------------
 
-    /// Хочет ли провинция ещё отряд: есть кого нанять лучше крестьян; полный гарнизон без крестьян меняют
-    /// нечасто — 1/3 ходов, а если есть отряд дешевле типа 7 — 2/3.
+    /// Хочет ли провинция ещё отряд: есть кого нанять, хоть крестьян (`x:703730`, Q38: так гарнизоны игры ими
+    /// и полнятся); полный гарнизон без крестьян меняют нечасто — 1/3 ходов, а если есть отряд дешевле типа 7 — 2/3.
     fn ai_garrison_wants(&self, t: &SimTables, k: usize, p: ProvinceId, rng: &mut SimRng) -> bool {
         let at = &t.army;
         let militia = at.unit("militia");
-        if self
-            .ai_garrison_pick(t, k, p, rng)
-            .is_none_or(|(u, ..)| Some(u) == militia)
-        {
+        if self.ai_garrison_pick(t, k, p, rng).is_none() {
             return false;
         }
         let g = &self.armies.garrisons[p as usize - 1].squads;
@@ -397,7 +396,13 @@ impl SimWorld {
                     && (o.blocks.iter())
                         .all(|b| matches!(b, RecruitBlock::NoGold | RecruitBlock::Full))
             })
-            .filter_map(|o| Some((o.unit, o.gold, Self::ai_garrison_slot(t, g, o.unit)?)))
+            .filter_map(|o| {
+                Some((
+                    o.unit,
+                    o.gold,
+                    Self::ai_squad_slot(t, g, GARRISON_SLOTS, o.unit)?,
+                ))
+            })
             .collect();
         if opts.iter().any(|o| Some(o.0) != militia) {
             opts.retain(|o| Some(o.0) != militia);
@@ -416,11 +421,16 @@ impl SimWorld {
         Some(opts[rng.weighted(&weights)])
     }
 
-    /// Место в гарнизоне под отряд `u` (`x:7058e0`, `x:705700`): свободное (`Some(None)`) или самого дешёвого
+    /// Место из `slots` в гарнизоне или в армии под отряд `u` (`x:7058e0`, `x:705700`): свободное (`Some(None)`) или самого дешёвого
     /// отряда — крестьян меняют на любых, прочих на более дорогих того же рода, иного рода — на вдвое дороже.
-    fn ai_garrison_slot(t: &SimTables, g: &[Squad], u: UnitId) -> Option<Option<usize>> {
+    pub(super) fn ai_squad_slot(
+        t: &SimTables,
+        g: &[Squad],
+        slots: usize,
+        u: UnitId,
+    ) -> Option<Option<usize>> {
         let at = &t.army;
-        if g.len() < GARRISON_SLOTS {
+        if g.len() < slots {
             return Some(None);
         }
         let (i, old) = (g.iter().enumerate()).min_by_key(|(_, s)| (at.def(s.unit).gold, s.men))?;
@@ -437,9 +447,11 @@ impl SimWorld {
     /// Наём в гарнизон (`x:703740`): отряд и, пока есть места или крестьяне, ещё до двух. Не по карману — ждут.
     fn ai_garrison(&mut self, t: &SimTables, k: usize, p: ProvinceId, rng: &mut SimRng) {
         let militia = t.army.unit("militia");
+        let mut first = None;
         for i in 0..3 {
             let g = &self.armies.garrisons[p as usize - 1].squads;
-            let room = g.len() < GARRISON_SLOTS || g.iter().any(|s| Some(s.unit) == militia);
+            let room = g.len() < GARRISON_SLOTS
+                || first != militia && g.iter().any(|s| Some(s.unit) == militia);
             if i > 0 && !room {
                 return;
             }
@@ -449,6 +461,7 @@ impl SimWorld {
             if gold > self.kingdoms[k].treasury.gold {
                 return;
             }
+            first = first.or(Some(u));
             if let Some(i) = slot {
                 self.armies.garrisons[p as usize - 1].squads.remove(i);
             }

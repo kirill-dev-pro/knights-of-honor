@@ -892,6 +892,39 @@ fn every_land_battle_kind_can_be_led_to_the_end() {
     }
 }
 
+/// `x:566690`, `x:559ea0` (Q38): подмога защитникам штурма выходит внутри города, как и те, кто был там с начала боя:
+/// пехота — на стену, конница и маршал — за воротами.
+#[test]
+fn help_to_the_defenders_enters_inside_the_town() {
+    let t = t();
+    let (mut w, id) = at_paris(BattleKind::TownAssault, &["palisade"], &[]);
+    w.fight_deploy(id);
+    w.advance(t, 5_000);
+    let paris = w.armies.battles[&id].province;
+    let tag = RebelTag {
+        against: w.provinces[paris as usize - 1].owner.unwrap(),
+        loyalist: false,
+        famous: false,
+        patron: None,
+    };
+    let help = w.spawn_rebel_army(t, paris, 2, tag).unwrap();
+    add_squads(&mut w, help, &["archer", "swordsman", "feudal knight"]);
+    let from = w.rt_battle(id).unwrap().squads.len();
+    w.join_battle(t, id, help, Side::Defender).unwrap();
+    w.advance(t, 100);
+    let rt = w.rt_battle(id).unwrap();
+    let c = castle(&rt.map).unwrap();
+    let new = &rt.squads[from..];
+    assert!(new.len() >= 4 && new.iter().all(|s| s.army == Some(help)));
+    for s in new {
+        let foot = !t.battle.rt(s.unit).mounted && !s.guard;
+        assert_eq!(s.up, foot, "{}", t.army.def(s.unit).id);
+        let gate = c.gate_piece();
+        let far = (s.pos - gate.pos).dot(gate.out());
+        assert!(s.up || far < 0, "{}: перед воротами", t.army.def(s.unit).id);
+    }
+}
+
 /// Нападение на лагерь: защитники — в палатках карты, каждый в своей, маршал — в `tent_noble`; к началу боя
 /// ИИ их поднимает, когда враг близко.
 #[test]

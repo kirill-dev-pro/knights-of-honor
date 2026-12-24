@@ -18,7 +18,6 @@ use super::town::POP_SCALE;
 use super::world::{SimEvent, SimWorld};
 use super::zones::ZoneKind;
 use crate::data::politmap::ProvinceId;
-use crate::data::world::WorldData;
 use std::sync::Arc;
 
 /// Не дальше этого от причала, мировые px, — уже на нём (Q32).
@@ -179,29 +178,10 @@ impl SimWorld {
         &self.army_map.0
     }
 
-    /// Стартовые гарнизоны (`realms.ini [castle][army]`: тип `army_units [unit_N]`, бойцы `count`).
-    pub(crate) fn init_garrisons(&mut self, t: &SimTables, world: &WorldData) {
-        let at = &t.army;
+    /// Стартовые гарнизоны: нанятых отрядов нет, только стража замка ([`Self::guard_squads`]). `[castle][army]`
+    /// из `realms.ini` (тип 2, 10 бойцов) — гвардия маршала в поле, а не гарнизон (память игры, Q38).
+    pub(crate) fn init_garrisons(&mut self) {
         self.armies.garrisons = vec![Garrison::default(); self.provinces.len()];
-        for p in &world.provinces {
-            let Some(g) = self
-                .armies
-                .garrisons
-                .get_mut((p.id as usize).wrapping_sub(1))
-            else {
-                continue;
-            };
-            for s in p.garrison.iter().take(GARRISON_SLOTS) {
-                if let Some(&u) = at.slot_unit.get(&s.unit_type) {
-                    let size = at.def(u).size.max(1);
-                    g.squads.push(Squad {
-                        unit: u,
-                        men: s.count.clamp(1, size),
-                        xp: 0,
-                    });
-                }
-            }
-        }
     }
 
     /// Снимок бонусов маршалов (Стратег, Снабженец, Грабитель, Тактика, Адмирал, Инженерия).
@@ -782,17 +762,22 @@ impl SimWorld {
         Ok(())
     }
 
-    /// Городская стража (дозорная башня): потолок 10/20/30/40 по замку, без башни — 0. Появляется при
-    /// штурме (Q17).
+    /// Отряды стражи замка (`castle guard`) сверх шести нанятых (`x:586c40`, Q38): один есть всегда, с
+    /// «Дозорной башней» — уровень замка + 1 (2…5).
+    pub fn guard_squads(&self, t: &SimTables, province: ProvinceId) -> usize {
+        self.province(province).map_or(0, |p| {
+            if p.town.has_id(t, "town watch") {
+                p.town.castle_level().max(1) as usize + 1
+            } else {
+                1
+            }
+        })
+    }
+
+    /// Бойцов стражи замка: отряды [`Self::guard_squads`] в полном составе (`x:586c40` пополняет их).
     pub fn town_guard(&self, t: &SimTables, province: ProvinceId) -> i64 {
-        let Some(p) = self.province(province) else {
-            return 0;
-        };
-        if p.town.has_id(t, "town watch") {
-            t.army.guard_cap(p.town.castle_level())
-        } else {
-            0
-        }
+        let size = (t.army.unit("castle guard")).map_or(0, |u| t.army.def(u).size as i64);
+        self.guard_squads(t, province) as i64 * size
     }
 
     pub fn has_walls(&self, t: &SimTables, province: ProvinceId) -> bool {

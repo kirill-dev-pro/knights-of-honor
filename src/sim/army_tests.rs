@@ -210,28 +210,25 @@ fn recruit_lists_by_culture_train_units() {
 }
 
 #[test]
-fn start_garrisons_from_realms_ini() {
+fn garrisons_start_empty() {
+    // Q38: `realms.ini [castle][army]` (тип 2, 10 бойцов) — гвардия маршала, которому дают армию в этом замке; в живой
+    // игре гарнизоны к 2-й секунде пусты, стоит только стража
     let w = high();
-    let at = &t().army;
     assert_eq!(w.armies.garrisons.len(), 168);
-    for (i, g) in w.armies.garrisons.iter().enumerate() {
-        assert_eq!(g.squads.len(), 1, "провинция {}", i + 1);
-        assert_eq!(g.squads[0].unit, at.u("swordsman"));
-        assert_eq!(g.squads[0].men, 10);
-    }
+    assert!(w.armies.garrisons.iter().all(|g| g.squads.is_empty()));
 }
 
 #[test]
-fn town_guard_cap_by_castle_level() {
+fn town_guard_is_squads_of_twenty() {
     let (mut w, _, cap, _) = england();
     let t = t();
     let lvl = w.provinces[cap as usize - 1].town.castle_level();
-    assert_eq!(w.town_guard(t, cap), 10 * lvl as i64);
-    // без дозорной башни стражи нет
+    // `x:586c40`: отряд всегда, с дозорной башней — ещё по одному за уровень замка
+    assert_eq!(w.town_guard(t, cap), 20 * (lvl as i64 + 1));
     let other = pid(&w, "Cornwall");
     let town = &mut w.provinces[other as usize - 1].town;
     town.built.retain(|&b| b != t.b("town watch"));
-    assert_eq!(w.town_guard(t, other), 0);
+    assert_eq!(w.town_guard(t, other), 20);
 }
 
 #[test]
@@ -489,7 +486,10 @@ fn refill_dilutes_experience_and_doubles_for_foreign() {
 #[test]
 fn garrison_transfers_both_ways() {
     let (mut w, _, cap, a) = england();
-    let n = w.armies.garrison(cap).unwrap().squads.len();
+    let t = t();
+    let g = &mut w.armies.garrisons[cap as usize - 1].squads;
+    g.push(Squad::full(&t.army, t.army.u("swordsman")));
+    let n = g.len();
     w.from_garrison(a, 0).unwrap();
     assert_eq!(w.armies.get(a).unwrap().squads.len(), 1);
     assert_eq!(w.armies.garrison(cap).unwrap().squads.len(), n - 1);
@@ -951,7 +951,7 @@ fn town_assault_with_garrison_guard_and_conquest() {
     assert_eq!(bt.kind, BattleKind::TownAssault);
     assert!(bt.garrison);
     let lvl = w.provinces[paris as usize - 1].town.castle_level();
-    assert_eq!(bt.town_guard, 10 * lvl as i64);
+    assert_eq!(bt.town_guard, 20 * (lvl as i64 + 1));
     assert_eq!(bt.defender_kingdom, Some(fr));
     // заглушка авторасчёта: 9 отрядов мечников сильнее гарнизона
     let winner = w.stub_resolve(t, bt.id).unwrap();

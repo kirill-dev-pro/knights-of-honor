@@ -594,7 +594,8 @@ impl SimWorld {
         let garrison = self
             .armies
             .garrison(province)
-            .is_some_and(|g| g.squads.iter().any(|s| s.men > 0));
+            .is_some_and(|g| g.squads.iter().any(|s| s.men > 0))
+            || self.guard_squads(t, province) > 0;
         let armies = defenders
             .iter()
             .any(|a| self.armies.get(*a).is_some_and(|x| x.men() > 0));
@@ -693,10 +694,9 @@ impl SimWorld {
                 .sum()
         };
         let great = |k: Option<usize>| 100 + k.map_or(0, |k| self.great_nation_defence_bonus(t, k));
-        let garrison: i64 = self
-            .armies
-            .garrison(b.province)
-            .map_or(0, |g| g.squads.iter().map(|s| squad_power(t, s)).sum());
+        let garrison: i64 = self.armies.garrison(b.province).map_or(0, |g| {
+            g.squads.iter().map(|s| squad_power(t, s)).sum::<i64>()
+        }) + self.town_guard(t, b.province) * 120;
         let att = armies(&b.attackers) * great(b.attacker_kingdom) / 100;
         let def = (armies(&b.defenders) + garrison) * great(b.defender_kingdom) / 100;
         if att >= def {
